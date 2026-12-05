@@ -70,11 +70,11 @@ Status legend: `[x]` done | `[~]` in progress | `[ ]` pending | `[!]` blocked
 
 ## Phase 8: Optional Plugins
 
-- [ ] Browser-profile sources: Naukri, Cuttshort (with caps & human delays)
-- [ ] LinkedIn jobs-only optional module (OFF by default, `/jobs/*` only, strict limits, UI disclaimer)
-- [ ] `packages/channels`: Inkbox SDK plugin (`@inkbox/sdk`, off by default)
-- [ ] `packages/plugins`: Composio plugin (`@composio/core`, off by default, registry)
-- [ ] Phase 8 tests, lint, typecheck
+- [x] Browser-profile sources: Naukri, Cuttshort (with caps & human delays)
+- [x] LinkedIn jobs-only optional module (OFF by default, `/jobs/*` only, strict limits, UI disclaimer)
+- [x] `packages/channels`: Inkbox SDK plugin (`@inkbox/sdk`, off by default)
+- [x] `packages/plugins`: Composio plugin (`@composio/core`, off by default, registry)
+- [x] Phase 8 tests, lint, typecheck
 
 ## Phase 9: Hardening & Documentation
 

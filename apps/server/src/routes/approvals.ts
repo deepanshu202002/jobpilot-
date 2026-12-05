@@ -98,5 +98,56 @@ export function createApprovalsAndConnectionsRouter(ctx: ServerContext): Router 
     });
   });
 
+  router.put('/connections/linkedin', async (req, res) => {
+    const body = parseBody(z.object({ enabled: z.boolean() }), req.body);
+    ctx.repos.settings.set('linkedin_enabled', { enabled: body.enabled });
+    await ctx.auditLogger.log({
+      actor: 'user',
+      action: 'linkedin.toggle',
+      target: 'linkedin',
+      payload: { enabled: body.enabled },
+    });
+    res.json({ enabled: body.enabled });
+  });
+
+  router.put('/connections/plugins', async (req, res) => {
+    const body = parseBody(
+      z.object({
+        plugin: z.enum(['inkbox', 'composio']),
+        enabled: z.boolean(),
+        apiKey: z.string().max(300).optional(),
+        agentHandle: z.string().max(120).optional(),
+        recipientEmail: z.string().email().optional(),
+        toolSlug: z.string().max(120).optional(),
+      }),
+      req.body,
+    );
+    if (body.apiKey) ctx.auditLogger.registerSecretForRedaction(body.apiKey);
+
+    if (body.plugin === 'inkbox') {
+      ctx.inkboxChannel.saveConfig({
+        enabled: body.enabled,
+        apiKey: body.apiKey,
+        agentHandle: body.agentHandle,
+        recipientEmail: body.recipientEmail,
+      });
+    } else {
+      ctx.composioPlugin.saveConfig({
+        enabled: body.enabled,
+        apiKey: body.apiKey,
+        toolSlug: body.toolSlug,
+      });
+    }
+
+    await ctx.auditLogger.log({
+      actor: 'user',
+      action: 'plugin.configure',
+      target: body.plugin,
+      payload: { enabled: body.enabled },
+    });
+
+    res.json({ plugin: body.plugin, enabled: body.enabled });
+  });
+
   return router;
 }

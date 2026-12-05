@@ -29,9 +29,21 @@ import { GmailAlertsSource, GmailClient, OutreachService, ReplyTracker } from '@
 import { JobScorer } from '@jobpilot/matching';
 import { EmbeddingService, FactRetriever } from '@jobpilot/rag';
 import { PipelineOrchestrator } from '@jobpilot/agents';
-import { AnswerBankResolver, ApplicationRunner, BrowserManager } from '@jobpilot/apply';
-import { ApprovalManager, TelegramChannel } from '@jobpilot/channels';
-import { type SourceRegistry, createDefaultSourceRegistry } from '@jobpilot/sources';
+import {
+  AnswerBankResolver,
+  ApplicationRunner,
+  BrowserManager,
+  PersistentBrowserJobScraper,
+} from '@jobpilot/apply';
+import { ApprovalManager, InkboxChannel, TelegramChannel } from '@jobpilot/channels';
+import { ComposioLoggingPlugin, PluginRegistry } from '@jobpilot/plugins';
+import {
+  CuttshortSource,
+  LinkedInJobsSource,
+  NaukriSource,
+  type SourceRegistry,
+  createDefaultSourceRegistry,
+} from '@jobpilot/sources';
 import { TailorService } from '@jobpilot/tailor';
 
 export interface ServerContext {
@@ -52,6 +64,9 @@ export interface ServerContext {
   tailorService: TailorService;
   approvalManager: ApprovalManager;
   telegramChannel: TelegramChannel;
+  inkboxChannel: InkboxChannel;
+  pluginRegistry: PluginRegistry;
+  composioPlugin: ComposioLoggingPlugin;
   browserManager: BrowserManager;
   answerResolver: AnswerBankResolver;
   applicationRunner: ApplicationRunner;
@@ -159,7 +174,25 @@ export async function createServerContext(
   );
   approvalManager.registerChannel(telegramChannel);
 
+  const inkboxChannel = new InkboxChannel(repos.settings, vault);
+  approvalManager.registerChannel(inkboxChannel);
+
+  const pluginRegistry = new PluginRegistry();
+  const composioPlugin = new ComposioLoggingPlugin(repos.settings, vault);
+  pluginRegistry.register(composioPlugin);
+
   const browserManager = new BrowserManager(config.paths.browserProfileDir);
+  const browserScraper = new PersistentBrowserJobScraper(browserManager);
+  sourceRegistry.register(new NaukriSource(policyGuard, browserScraper));
+  sourceRegistry.register(new CuttshortSource(policyGuard, browserScraper));
+  sourceRegistry.register(
+    new LinkedInJobsSource(
+      policyGuard,
+      () => repos.settings.get<{ enabled?: boolean }>('linkedin_enabled')?.enabled ?? false,
+      browserScraper,
+    ),
+  );
+
   const answerResolver = new AnswerBankResolver({
     answerRepo: repos.answers,
     embeddings,
@@ -180,9 +213,17 @@ export async function createServerContext(
   });
 
   approvalManager.setOnApproved(async (jobId) => {
-    void applicationRunner.applyToJob(jobId).catch((err) => {
-      logger.error({ err, jobId }, 'Background applier execution failed');
-    });
+    void applicationRunner
+      .applyToJob(jobId)
+      .then(async (application) => {
+        const job = repos.jobs.getById(jobId);
+        if (job) {
+          await pluginRegistry.notifyApplicationRecorded({ application, job });
+        }
+      })
+      .catch((err) => {
+        logger.error({ err, jobId }, 'Background applier execution failed');
+      });
   });
 
   const gmailClient = new GmailClient(repos.settings, vault);
@@ -276,6 +317,9 @@ export async function createServerContext(
     tailorService,
     approvalManager,
     telegramChannel,
+    inkboxChannel,
+    pluginRegistry,
+    composioPlugin,
     browserManager,
     answerResolver,
     applicationRunner,

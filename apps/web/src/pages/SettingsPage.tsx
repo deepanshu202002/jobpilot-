@@ -18,6 +18,7 @@ export function SettingsPage() {
 
   const [wipeOpen, setWipeOpen] = useState(false);
   const [liveConfirmOpen, setLiveConfirmOpen] = useState(false);
+  const [linkedinConfirmOpen, setLinkedinConfirmOpen] = useState(false);
   const [selectedPresetId, setSelectedPresetId] = useState('groq');
   const [apiKeyInput, setApiKeyInput] = useState('');
   const [rpmLimit, setRpmLimit] = useState('30');
@@ -88,6 +89,28 @@ export function SettingsPage() {
         title: res.ok ? 'Gmail connected' : 'Gmail connection failed',
         description: res.fixHint ?? res.message,
         variant: res.ok ? 'success' : 'danger',
+      });
+    },
+  });
+
+  const linkedinMutation = useMutation({
+    mutationFn: apiClient.toggleLinkedIn,
+    onSuccess: (res) => {
+      void queryClient.invalidateQueries({ queryKey: ['connections'] });
+      pushToast({
+        title: res.enabled ? 'LinkedIn jobs-only module enabled' : 'LinkedIn module disabled',
+        variant: res.enabled ? 'warning' : 'info',
+      });
+    },
+  });
+
+  const pluginMutation = useMutation({
+    mutationFn: apiClient.configurePlugin,
+    onSuccess: (res) => {
+      void queryClient.invalidateQueries({ queryKey: ['connections'] });
+      pushToast({
+        title: `${res.plugin} ${res.enabled ? 'enabled' : 'disabled'}`,
+        variant: 'info',
       });
     },
   });
@@ -472,6 +495,61 @@ export function SettingsPage() {
         </div>
       </Card>
 
+      <Card
+        title="Optional Sources & Plugins (Off by Default)"
+        description="These integrations require no keys unless enabled."
+      >
+        <div className="space-y-4">
+          <div className="flex items-center justify-between gap-4">
+            <div>
+              <p className="text-sm font-medium">LinkedIn Jobs-Only Module</p>
+              <p className="text-xs text-fg-muted">
+                Restricted strictly to /jobs/* first page with tight caps and delays. Use at your
+                own risk per site Terms of Service.
+              </p>
+            </div>
+            <Switch
+              checked={connectionsQuery.data?.linkedin.enabled ?? false}
+              onCheckedChange={(checked) => {
+                if (checked) {
+                  setLinkedinConfirmOpen(true);
+                } else {
+                  linkedinMutation.mutate(false);
+                }
+              }}
+            />
+          </div>
+
+          <div className="flex items-center justify-between gap-4 border-t border-border pt-4">
+            <div>
+              <p className="text-sm font-medium">Inkbox Channel Plugin</p>
+              <p className="text-xs text-fg-muted">
+                Optional email / iMessage notifications via @inkbox/sdk (set INKBOX_API_KEY in
+                .env).
+              </p>
+            </div>
+            <Switch
+              checked={connectionsQuery.data?.inkbox.enabled ?? false}
+              onCheckedChange={(enabled) => pluginMutation.mutate({ plugin: 'inkbox', enabled })}
+            />
+          </div>
+
+          <div className="flex items-center justify-between gap-4 border-t border-border pt-4">
+            <div>
+              <p className="text-sm font-medium">Composio Logging Plugin</p>
+              <p className="text-xs text-fg-muted">
+                Optional Sheets/Notion application logging via @composio/core (set COMPOSIO_API_KEY
+                in .env).
+              </p>
+            </div>
+            <Switch
+              checked={connectionsQuery.data?.composio.enabled ?? false}
+              onCheckedChange={(enabled) => pluginMutation.mutate({ plugin: 'composio', enabled })}
+            />
+          </div>
+        </div>
+      </Card>
+
       <Card title="Data Portability & Reset">
         <div className="flex flex-wrap gap-3">
           <Button
@@ -509,6 +587,15 @@ export function SettingsPage() {
             savePrefsMutation.mutate({ ...prefs, liveMode: true });
           }
         }}
+      />
+
+      <ConfirmDialog
+        open={linkedinConfirmOpen}
+        onOpenChange={setLinkedinConfirmOpen}
+        title="Enable Optional LinkedIn Jobs-Only Module?"
+        description="Automated access to LinkedIn may violate LinkedIn's User Agreement and carries account-restriction risk. jobpilot restricts this module to /jobs/* first-page discovery with tight caps. Enable only if you accept this responsibility."
+        confirmLabel="Enable at My Own Risk"
+        onConfirm={() => linkedinMutation.mutate(true)}
       />
 
       <ConfirmDialog

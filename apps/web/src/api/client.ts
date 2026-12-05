@@ -364,6 +364,25 @@ export const apiClient = {
   syncEmails: () =>
     request<{ synced: number; emails: EmailRecord[] }>('/emails/sync', { method: 'POST' }),
 
+  toggleLinkedIn: (enabled: boolean) =>
+    request<{ enabled: boolean }>('/connections/linkedin', {
+      method: 'PUT',
+      body: JSON.stringify({ enabled }),
+    }),
+
+  configurePlugin: (body: {
+    plugin: 'inkbox' | 'composio';
+    enabled: boolean;
+    apiKey?: string;
+    agentHandle?: string;
+    recipientEmail?: string;
+    toolSlug?: string;
+  }) =>
+    request<{ plugin: string; enabled: boolean }>('/connections/plugins', {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+
   getSources: () =>
     request<{
       sources: Array<{ id: string; name: string; allowedHosts: string[] }>;

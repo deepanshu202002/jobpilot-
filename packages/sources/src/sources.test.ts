@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
+import { PolicyViolationError } from '@jobpilot/shared';
 import { PolicyGuard } from '@jobpilot/core';
 import {
   GreenhouseSource,
   LeverSource,
+  LinkedInJobsSource,
   canonicalizeUrl,
   computeDedupeHash,
   createDefaultSourceRegistry,
@@ -87,5 +89,37 @@ describe('@jobpilot/sources', () => {
     });
     expect(combined.jobs).toHaveLength(2);
     expect(combined.errors).toHaveLength(0);
+  });
+
+  it('keeps LinkedIn disabled by default and blocks non-/jobs/* URLs', async () => {
+    const guard = new PolicyGuard();
+    const li = new LinkedInJobsSource(guard, () => false, {
+      scrapeFirstPage: async () => [
+        {
+          title: 'AI Engineer',
+          company: 'Acme',
+          location: 'Remote',
+          url: 'https://www.linkedin.com/jobs/view/123',
+          snippet: 'Build AI',
+        },
+      ],
+    });
+
+    const offJobs = await li.fetchRecent({
+      lookbackHours: 24,
+      keywords: ['AI'],
+      config: { greenhouseBoards: [], leverSites: [], ashbyBoards: [] },
+    });
+    expect(offJobs).toHaveLength(0);
+
+    expect(() => li.assertJobsOnlyUrl('https://www.linkedin.com/feed/')).toThrow(
+      PolicyViolationError,
+    );
+    expect(() => li.assertJobsOnlyUrl('https://www.linkedin.com/in/someone')).toThrow(
+      PolicyViolationError,
+    );
+    expect(li.assertJobsOnlyUrl('https://www.linkedin.com/jobs/search/?keywords=AI').pathname).toBe(
+      '/jobs/search/',
+    );
   });
 });

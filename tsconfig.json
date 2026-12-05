@@ -12,6 +12,7 @@
     { "path": "packages/channels" },
     { "path": "packages/apply" },
     { "path": "packages/mail" },
+    { "path": "packages/plugins" },
     { "path": "packages/agents" },
     { "path": "apps/server" },
     { "path": "apps/cli" }

@@ -18,6 +18,7 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@inkbox/sdk": "^0.7.47",
     "@jobpilot/core": "workspace:*",
     "@jobpilot/db": "workspace:*",
     "@jobpilot/shared": "workspace:*",
