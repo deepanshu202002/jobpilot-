@@ -178,28 +178,31 @@ export async function parseResumeWithLlm(
     return { parsed: heuristicParseResume(text), usedFallback: true };
   }
 
-  const chunks = chunkText(text, 7000);
-  const combinedInput = chunks.slice(0, 2).join('\n\n--- NEXT SECTION ---\n\n');
+  const compact = text
+    .replace(/[ \t]+/g, ' ')
+    .trim()
+    .slice(0, 6000);
 
   try {
     const res = await llm.completeJson(
       {
         localOnlyMode: options?.localOnlyMode,
         temperature: 0,
-        maxTokens: 2048,
+        maxTokens: 1400,
         messages: [
           {
             role: 'system',
             content:
-              'Extract structured resume facts accurately. Never invent employers, dates, skills, or credentials. Return ONLY valid JSON matching: {fullName?, email?, phone?, location?, summary?, skills:[], experiences:[{company,title,startDate?,endDate?,location?,bullets:[]}], projects:[{name,description?,technologies:[],bullets:[]}], education:[{institution,degree?,field?,graduationDate?}], certifications:[], achievements:[], links:[]}.',
+              'Extract resume JSON accurately without inventing anything. Keep bullets concise. Return ONLY JSON: {fullName?, email?, phone?, location?, skills:[], experiences:[{company,title,startDate?,endDate?,bullets:[]}], projects:[{name,technologies:[],bullets:[]}], education:[{institution,degree?,field?,graduationDate?}], certifications:[], achievements:[], links:[]}.',
           },
           {
             role: 'user',
-            content: combinedInput,
+            content: compact,
           },
         ],
       },
       parsedResumeSchema,
+      1,
     );
     return { parsed: res.data, usedFallback: false };
   } catch (err) {

@@ -52,7 +52,7 @@ function defaultClientFactory(provider: ProviderConfig, apiKey: string): OpenAI 
   return new OpenAI({
     baseURL: provider.baseUrl,
     apiKey,
-    timeout: provider.localOnly ? 180_000 : 60_000,
+    timeout: provider.localOnly ? 300_000 : 60_000,
     maxRetries: 0,
     defaultHeaders: headers,
   });

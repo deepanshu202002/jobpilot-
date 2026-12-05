@@ -55,6 +55,7 @@ export async function startServer(options?: { host?: string; port?: number }) {
 
   const server = await new Promise<Server>((resolve) => {
     const s = app.listen(config.port, config.host, () => resolve(s));
+    s.requestTimeout = 360_000;
   });
 
   if (ctx.telegramChannel.getStatus().hasToken) {
