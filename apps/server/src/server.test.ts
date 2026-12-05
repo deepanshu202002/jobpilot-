@@ -24,9 +24,23 @@ describe('@jobpilot/server', () => {
   }> {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'jp-srv-'));
     const config = loadConfig({ homeOverride: tmpDir });
+    config.ollamaBaseUrl = 'http://127.0.0.1:1/v1';
     const ctx = await createServerContext(config, {
       disableKeytar: true,
       disableFileLogs: true,
+    });
+    // Keep route integration tests deterministic and isolated from local Ollama daemon
+    ctx.repos.providers.upsert({
+      id: 'ollama',
+      name: 'Ollama (Test Stub)',
+      baseUrl: 'http://127.0.0.1:1/v1',
+      model: 'llama3.1:8b',
+      embeddingModel: null,
+      priority: 1,
+      enabled: false,
+      localOnly: true,
+      rpmLimit: 120,
+      dailyLimit: 5000,
     });
     const { app } = createApp(ctx);
     ctx.approvalManager.setOnApproved(async () => {

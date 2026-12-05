@@ -22,6 +22,7 @@ export interface LlmCompletionOptions {
   maxTokens?: number;
   localOnlyMode?: boolean;
   providerId?: string;
+  jsonMode?: boolean;
 }
 
 export interface LlmCompletionResult {
@@ -51,7 +52,7 @@ function defaultClientFactory(provider: ProviderConfig, apiKey: string): OpenAI 
   return new OpenAI({
     baseURL: provider.baseUrl,
     apiKey,
-    timeout: 45_000,
+    timeout: provider.localOnly ? 180_000 : 60_000,
     maxRetries: 0,
     defaultHeaders: headers,
   });
@@ -172,12 +173,28 @@ export class LlmService {
 
       try {
         const client = this.clientFactory(provider, apiKey);
-        const response = await client.chat.completions.create({
-          model: provider.model,
-          messages: options.messages,
-          temperature: options.temperature ?? 0.2,
-          ...(options.maxTokens ? { max_tokens: options.maxTokens } : {}),
-        });
+        const response = await client.chat.completions
+          .create({
+            model: provider.model,
+            messages: options.messages,
+            temperature: options.temperature ?? 0.2,
+            ...(options.maxTokens ? { max_tokens: options.maxTokens } : {}),
+            ...(options.jsonMode ? { response_format: { type: 'json_object' } } : {}),
+          })
+          .catch(async (err) => {
+            if (
+              options.jsonMode &&
+              /response_format/i.test(err instanceof Error ? err.message : '')
+            ) {
+              return client.chat.completions.create({
+                model: provider.model,
+                messages: options.messages,
+                temperature: options.temperature ?? 0.2,
+                ...(options.maxTokens ? { max_tokens: options.maxTokens } : {}),
+              });
+            }
+            throw err;
+          });
 
         const content = response.choices[0]?.message?.content ?? '';
         const tokensUsed = response.usage?.total_tokens ?? 0;
@@ -229,7 +246,11 @@ export class LlmService {
     let currentMessages = [...options.messages];
 
     for (let attempt = 0; attempt <= maxRepairAttempts; attempt++) {
-      const res = await this.complete({ ...options, messages: currentMessages });
+      const res = await this.complete({
+        ...options,
+        jsonMode: true,
+        messages: currentMessages,
+      });
       totalTokens += res.tokensUsed;
       lastRaw = res.content;
 

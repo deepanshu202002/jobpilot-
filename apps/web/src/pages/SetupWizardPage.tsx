@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { CheckCircle2, ArrowRight } from 'lucide-react';
+import { ArrowRight, CheckCircle2, RefreshCw } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { apiClient } from '../api/client.js';
 import { Badge } from '../components/ui/Badge.js';
@@ -61,8 +61,23 @@ export function SetupWizardPage() {
       void queryClient.invalidateQueries({ queryKey: ['facts'] });
       pushToast({
         title: 'Resume uploaded',
-        description: `Extracted ${res.factsExtracted} verified facts.`,
-        variant: 'success',
+        description: res.usedFallbackParser
+          ? `Extracted ${res.factsExtracted} facts via heuristic fallback${res.parserError ? ` (${res.parserError})` : ''}.`
+          : `Extracted ${res.factsExtracted} verified facts with AI.`,
+        variant: res.usedFallbackParser ? 'warning' : 'success',
+      });
+    },
+  });
+
+  const reparseMutation = useMutation({
+    mutationFn: apiClient.reparseResume,
+    onSuccess: (res) => {
+      void queryClient.invalidateQueries({ queryKey: ['resumes'] });
+      void queryClient.invalidateQueries({ queryKey: ['facts'] });
+      pushToast({
+        title: res.usedFallbackParser ? 'Reparsed with fallback' : 'Reparsed with AI',
+        description: `Extracted ${res.factsExtracted} facts.${res.parserError ? ` (${res.parserError})` : ''}`,
+        variant: res.usedFallbackParser ? 'warning' : 'success',
       });
     },
   });
@@ -175,6 +190,30 @@ export function SetupWizardPage() {
                 <ArrowRight className="h-4 w-4" />
               </Button>
             </div>
+            {resumes.length > 0 && (
+              <div className="space-y-2 border-t border-border pt-3">
+                {resumes.map((r) => (
+                  <div
+                    key={r.id}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-border px-3 py-2 text-xs"
+                  >
+                    <span>
+                      <strong>{r.filename}</strong> · {r.roleTag} · Skills:{' '}
+                      {r.parsed?.skills.length ?? 0} · Exp: {r.parsed?.experiences.length ?? 0}
+                    </span>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      loading={reparseMutation.isPending}
+                      onClick={() => reparseMutation.mutate(r.id)}
+                    >
+                      <RefreshCw className="h-3 w-3" />
+                      Reparse with AI
+                    </Button>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </Card>
       )}

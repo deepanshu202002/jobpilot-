@@ -65,13 +65,16 @@ describe('@jobpilot/rag', () => {
     expect(chunks.length).toBeGreaterThan(2);
 
     const parsed = heuristicParseResume(
-      'Ada Lovelace\nada@example.com\nhttps://github.com/ada\nSkills: TypeScript, Python, SQL',
+      'Ada Lovelace\nada@example.com\ngithub.com/ada\nTechnical Skills\nTypeScript, Python, SQL\nExperience\nBuilt scalable LLM inference services at Analytical Engines Inc.',
     );
     expect(parsed.email).toBe('ada@example.com');
     expect(parsed.skills).toContain('TypeScript');
+    expect(parsed.links).toContain('https://github.com/ada');
+    expect(parsed.experiences.length).toBeGreaterThan(0);
 
     const facts = factsFromParsedResume(parsed, 'res-1');
     expect(facts.some((f) => f.kind === 'skill')).toBe(true);
     expect(facts.some((f) => f.kind === 'link')).toBe(true);
+    expect(facts.some((f) => f.kind === 'experience')).toBe(true);
   });
 });

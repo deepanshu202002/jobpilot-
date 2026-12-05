@@ -59,7 +59,14 @@ export function chunkText(text: string, maxChars = 6000): string[] {
 export function heuristicParseResume(text: string): ParsedResume {
   const emailMatch = text.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i);
   const phoneMatch = text.match(/(\+?\d[\d\s\-().]{7,}\d)/);
-  const urlMatches = text.match(/https?:\/\/[^\s)>\]]+/gi) ?? [];
+  const fullUrls = text.match(/https?:\/\/[^\s)>\]]+/gi) ?? [];
+  const bareLinks =
+    text.match(/\b(?:github\.com|linkedin\.com\/in|kaggle\.com|huggingface\.co)\/[^\s,)>]+/gi) ??
+    [];
+  const links = Array.from(new Set([...fullUrls, ...bareLinks.map((l) => `https://${l}`)])).slice(
+    0,
+    12,
+  );
 
   const lines = text
     .split('\n')
@@ -67,25 +74,98 @@ export function heuristicParseResume(text: string): ParsedResume {
     .filter(Boolean);
   const firstLine = lines[0] && lines[0].length < 80 ? lines[0] : undefined;
 
-  const skillSection = text.match(/skills?\s*[:\n]+([^\n]+(?:\n[^\n]+){0,3})/i);
-  const skills = skillSection?.[1]
-    ? skillSection[1]
-        .split(/[,|•·/]+/)
-        .map((s) => s.trim())
-        .filter((s) => s.length >= 2 && s.length <= 40)
-    : [];
+  const skillSection = text.match(
+    /(?:technical\s+)?skills?|technologies|core\s+competencies|tools\s*(?:&|and)?\s*frameworks?/i,
+  );
+  let skills: string[] = [];
+  if (skillSection && skillSection.index !== undefined) {
+    const slice = text.slice(skillSection.index, skillSection.index + 900);
+    const skillLines = slice.split('\n').slice(0, 8).join(', ');
+    skills = skillLines
+      .replace(/^(?:technical\s+)?skills?[:\s]*/i, '')
+      .split(/[,|•·/]+/)
+      .map((s) => s.trim())
+      .filter((s) => s.length >= 2 && s.length <= 45 && !/^\d+$/.test(s));
+  }
+
+  // Extract section-based lines for experience, projects, education, certifications
+  const experiences: ParsedResume['experiences'] = [];
+  const projects: ParsedResume['projects'] = [];
+  const education: ParsedResume['education'] = [];
+  const certifications: string[] = [];
+  const achievements: string[] = [];
+
+  type Section =
+    'none' | 'experience' | 'projects' | 'education' | 'certifications' | 'achievements';
+  let current: Section = 'none';
+  const expBullets: string[] = [];
+  const projBullets: string[] = [];
+
+  for (const line of lines) {
+    if (line.length < 45 && /^(?:work\s+)?experience|employment/i.test(line)) {
+      current = 'experience';
+      continue;
+    }
+    if (line.length < 45 && /^projects?/i.test(line)) {
+      current = 'projects';
+      continue;
+    }
+    if (line.length < 45 && /^education|academic/i.test(line)) {
+      current = 'education';
+      continue;
+    }
+    if (line.length < 45 && /^certifications?|licenses?/i.test(line)) {
+      current = 'certifications';
+      continue;
+    }
+    if (line.length < 45 && /^achievements?|awards?|honors?/i.test(line)) {
+      current = 'achievements';
+      continue;
+    }
+    if (line.length < 45 && /^(?:technical\s+)?skills?|summary|profile/i.test(line)) {
+      current = 'none';
+      continue;
+    }
+
+    if (current === 'experience' && line.length > 15 && expBullets.length < 15) {
+      expBullets.push(line.replace(/^[•\-*]\s*/, ''));
+    } else if (current === 'projects' && line.length > 15 && projBullets.length < 12) {
+      projBullets.push(line.replace(/^[•\-*]\s*/, ''));
+    } else if (current === 'education' && line.length > 8 && education.length < 4) {
+      education.push({ institution: line });
+    } else if (current === 'certifications' && line.length > 5 && certifications.length < 8) {
+      certifications.push(line.replace(/^[•\-*]\s*/, ''));
+    } else if (current === 'achievements' && line.length > 8 && achievements.length < 8) {
+      achievements.push(line.replace(/^[•\-*]\s*/, ''));
+    }
+  }
+
+  if (expBullets.length > 0) {
+    experiences.push({
+      company: 'Extracted Experience',
+      title: 'Role History',
+      bullets: expBullets,
+    });
+  }
+  if (projBullets.length > 0) {
+    projects.push({
+      name: 'Extracted Projects',
+      technologies: [],
+      bullets: projBullets,
+    });
+  }
 
   return parsedResumeSchema.parse({
     fullName: firstLine,
     email: emailMatch?.[0],
     phone: phoneMatch?.[0]?.trim(),
-    skills: Array.from(new Set(skills)).slice(0, 30),
-    links: Array.from(new Set(urlMatches)).slice(0, 10),
-    experiences: [],
-    projects: [],
-    education: [],
-    certifications: [],
-    achievements: [],
+    skills: Array.from(new Set(skills)).slice(0, 35),
+    links,
+    experiences,
+    projects,
+    education,
+    certifications,
+    achievements,
   });
 }
 
@@ -93,12 +173,12 @@ export async function parseResumeWithLlm(
   text: string,
   llm?: LlmService,
   options?: { localOnlyMode?: boolean },
-): Promise<{ parsed: ParsedResume; usedFallback: boolean }> {
+): Promise<{ parsed: ParsedResume; usedFallback: boolean; errorReason?: string }> {
   if (!llm) {
     return { parsed: heuristicParseResume(text), usedFallback: true };
   }
 
-  const chunks = chunkText(text, 9000);
+  const chunks = chunkText(text, 7000);
   const combinedInput = chunks.slice(0, 2).join('\n\n--- NEXT SECTION ---\n\n');
 
   try {
@@ -106,11 +186,12 @@ export async function parseResumeWithLlm(
       {
         localOnlyMode: options?.localOnlyMode,
         temperature: 0,
+        maxTokens: 2048,
         messages: [
           {
             role: 'system',
             content:
-              'Extract structured resume facts accurately. Never invent employers, dates, skills, or credentials. Return ONLY valid JSON matching the schema: {fullName?, email?, phone?, location?, summary?, skills:[], experiences:[{company,title,startDate?,endDate?,location?,bullets:[]}], projects:[{name,description?,technologies:[],bullets:[]}], education:[{institution,degree?,field?,graduationDate?}], certifications:[], achievements:[], links:[]}.',
+              'Extract structured resume facts accurately. Never invent employers, dates, skills, or credentials. Return ONLY valid JSON matching: {fullName?, email?, phone?, location?, summary?, skills:[], experiences:[{company,title,startDate?,endDate?,location?,bullets:[]}], projects:[{name,description?,technologies:[],bullets:[]}], education:[{institution,degree?,field?,graduationDate?}], certifications:[], achievements:[], links:[]}.',
           },
           {
             role: 'user',
@@ -121,8 +202,12 @@ export async function parseResumeWithLlm(
       parsedResumeSchema,
     );
     return { parsed: res.data, usedFallback: false };
-  } catch {
-    return { parsed: heuristicParseResume(text), usedFallback: true };
+  } catch (err) {
+    return {
+      parsed: heuristicParseResume(text),
+      usedFallback: true,
+      errorReason: err instanceof Error ? err.message : String(err),
+    };
   }
 }
 

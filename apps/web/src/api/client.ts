@@ -174,7 +174,12 @@ export const apiClient = {
   getResumes: () => request<{ resumes: Resume[] }>('/resumes'),
 
   uploadResume: (formData: FormData) =>
-    request<{ resume: Resume; factsExtracted: number; usedFallbackParser: boolean }>('/resumes', {
+    request<{
+      resume: Resume;
+      factsExtracted: number;
+      usedFallbackParser: boolean;
+      parserError?: string;
+    }>('/resumes', {
       method: 'POST',
       body: formData,
     }),
@@ -189,10 +194,12 @@ export const apiClient = {
     request<{ deleted: boolean }>(`/resumes/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
   reparseResume: (id: string) =>
-    request<{ resume: Resume; factsExtracted: number; usedFallbackParser: boolean }>(
-      `/resumes/${encodeURIComponent(id)}/reparse`,
-      { method: 'POST' },
-    ),
+    request<{
+      resume: Resume;
+      factsExtracted: number;
+      usedFallbackParser: boolean;
+      parserError?: string;
+    }>(`/resumes/${encodeURIComponent(id)}/reparse`, { method: 'POST' }),
 
   getFacts: (kind?: FactKind) =>
     request<{ facts: ProfileFact[] }>(kind ? `/facts?kind=${encodeURIComponent(kind)}` : '/facts'),

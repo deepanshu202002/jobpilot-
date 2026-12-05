@@ -152,48 +152,61 @@ export const profileSchema = profileInputSchema.extend({
 });
 export type Profile = z.infer<typeof profileSchema>;
 
+const optStr = z
+  .string()
+  .nullish()
+  .transform((v) => (v && v.trim().length > 0 ? v : undefined));
+
+const optStrArray = z
+  .array(z.string())
+  .nullish()
+  .transform((v) => v ?? []);
+
 export const parsedResumeSchema = z.object({
-  fullName: z.string().optional(),
-  email: z.string().optional(),
-  phone: z.string().optional(),
-  location: z.string().optional(),
-  summary: z.string().optional(),
-  skills: z.array(z.string()).default([]),
+  fullName: optStr,
+  email: optStr,
+  phone: optStr,
+  location: optStr,
+  summary: optStr,
+  skills: optStrArray,
   experiences: z
     .array(
       z.object({
         company: z.string(),
         title: z.string(),
-        startDate: z.string().optional(),
-        endDate: z.string().optional(),
-        location: z.string().optional(),
-        bullets: z.array(z.string()).default([]),
+        startDate: optStr,
+        endDate: optStr,
+        location: optStr,
+        bullets: optStrArray,
       }),
     )
-    .default([]),
+    .nullish()
+    .transform((v) => v ?? []),
   projects: z
     .array(
       z.object({
         name: z.string(),
-        description: z.string().optional(),
-        technologies: z.array(z.string()).default([]),
-        bullets: z.array(z.string()).default([]),
+        description: optStr,
+        technologies: optStrArray,
+        bullets: optStrArray,
       }),
     )
-    .default([]),
+    .nullish()
+    .transform((v) => v ?? []),
   education: z
     .array(
       z.object({
         institution: z.string(),
-        degree: z.string().optional(),
-        field: z.string().optional(),
-        graduationDate: z.string().optional(),
+        degree: optStr,
+        field: optStr,
+        graduationDate: optStr,
       }),
     )
-    .default([]),
-  certifications: z.array(z.string()).default([]),
-  achievements: z.array(z.string()).default([]),
-  links: z.array(z.string()).default([]),
+    .nullish()
+    .transform((v) => v ?? []),
+  certifications: optStrArray,
+  achievements: optStrArray,
+  links: optStrArray,
 });
 export type ParsedResume = z.infer<typeof parsedResumeSchema>;
 

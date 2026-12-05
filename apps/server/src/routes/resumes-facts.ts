@@ -86,7 +86,7 @@ export function createResumesAndFactsRouter(ctx: ServerContext): Router {
     const text = await extractResumeText(file.buffer, fileKind);
 
     const prefs = ctx.repos.profile.getProfile()?.preferences;
-    const { parsed, usedFallback } = await parseResumeWithLlm(text, ctx.llm, {
+    const { parsed, usedFallback, errorReason } = await parseResumeWithLlm(text, ctx.llm, {
       localOnlyMode: prefs?.localOnlyMode,
     });
 
@@ -144,6 +144,7 @@ export function createResumesAndFactsRouter(ctx: ServerContext): Router {
       resume,
       factsExtracted: createdFacts.length,
       usedFallbackParser: usedFallback,
+      ...(errorReason ? { parserError: errorReason } : {}),
     });
   });
 
@@ -195,7 +196,7 @@ export function createResumesAndFactsRouter(ctx: ServerContext): Router {
     const kind = await detectResumeKind(buffer, existing.filename);
     const text = await extractResumeText(buffer, kind);
     const prefs = ctx.repos.profile.getProfile()?.preferences;
-    const { parsed, usedFallback } = await parseResumeWithLlm(text, ctx.llm, {
+    const { parsed, usedFallback, errorReason } = await parseResumeWithLlm(text, ctx.llm, {
       localOnlyMode: prefs?.localOnlyMode,
     });
 
@@ -211,6 +212,7 @@ export function createResumesAndFactsRouter(ctx: ServerContext): Router {
       resume: updated,
       factsExtracted: extracted.length,
       usedFallbackParser: usedFallback,
+      ...(errorReason ? { parserError: errorReason } : {}),
     });
   });
 
