@@ -10,6 +10,9 @@
     { "path": "../../packages/core" },
     { "path": "../../packages/db" },
     { "path": "../../packages/llm" },
-    { "path": "../../packages/rag" }
+    { "path": "../../packages/rag" },
+    { "path": "../../packages/sources" },
+    { "path": "../../packages/matching" },
+    { "path": "../../packages/agents" }
   ]
 }

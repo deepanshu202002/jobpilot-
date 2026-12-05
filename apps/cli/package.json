@@ -14,6 +14,7 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@jobpilot/agents": "workspace:*",
     "@jobpilot/core": "workspace:*",
     "@jobpilot/db": "workspace:*",
     "@jobpilot/llm": "workspace:*",

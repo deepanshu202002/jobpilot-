@@ -10,6 +10,7 @@
     { "path": "../../packages/core" },
     { "path": "../../packages/db" },
     { "path": "../../packages/llm" },
+    { "path": "../../packages/agents" },
     { "path": "../../apps/server" }
   ]
 }

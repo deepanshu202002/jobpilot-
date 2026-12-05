@@ -6,6 +6,8 @@ import { AppShell } from './components/AppShell.js';
 import { Skeleton } from './components/ui/States.js';
 import { useSSE } from './hooks/useSSE.js';
 import { AuditPage } from './pages/AuditPage.js';
+import { JobDetailPage } from './pages/JobDetailPage.js';
+import { JobsPage } from './pages/JobsPage.js';
 import { LoginPage } from './pages/LoginPage.js';
 import { ModulePendingPage } from './pages/ModulePendingPage.js';
 import { OverviewPage } from './pages/OverviewPage.js';
@@ -51,15 +53,8 @@ function AuthenticatedRoutes() {
       <Routes>
         <Route path="/" element={<OverviewPage />} />
         <Route path="/setup" element={<SetupWizardPage />} />
-        <Route
-          path="/jobs"
-          element={
-            <ModulePendingPage
-              title="Jobs"
-              description="Job discovery, scoring, and tailored resume diffs are implemented in Phases 3 & 4."
-            />
-          }
-        />
+        <Route path="/jobs" element={<JobsPage />} />
+        <Route path="/jobs/:id" element={<JobDetailPage />} />
         <Route
           path="/approvals"
           element={

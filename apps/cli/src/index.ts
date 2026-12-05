@@ -197,9 +197,8 @@ export function buildCli(): Command {
       const config = loadConfig();
       const ctx = await createServerContext(config);
       try {
-        const run = ctx.repos.runs.createRun('manual');
-        ctx.repos.runs.finishRun(run.id, 'completed', { note: 'Run executed' });
-        console.log(`Run ${run.id} completed.`);
+        const { runId, stats } = await ctx.orchestrator.runOnce('manual');
+        console.log(`Run ${runId} completed:`, JSON.stringify(stats));
       } finally {
         ctx.dbHandle.close();
       }

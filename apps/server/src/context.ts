@@ -25,7 +25,10 @@ import {
   createSqliteDatabase,
 } from '@jobpilot/db';
 import { LlmService, seedDefaultProviders } from '@jobpilot/llm';
+import { JobScorer } from '@jobpilot/matching';
 import { EmbeddingService, FactRetriever } from '@jobpilot/rag';
+import { PipelineOrchestrator } from '@jobpilot/agents';
+import { type SourceRegistry, createDefaultSourceRegistry } from '@jobpilot/sources';
 
 export interface ServerContext {
   config: AppConfig;
@@ -40,6 +43,9 @@ export interface ServerContext {
   llm: LlmService;
   embeddings: EmbeddingService;
   factRetriever: FactRetriever;
+  sourceRegistry: SourceRegistry;
+  scorer: JobScorer;
+  orchestrator: PipelineOrchestrator;
   repos: {
     settings: SettingsRepository;
     providers: ProviderRepository;
@@ -113,8 +119,21 @@ export async function createServerContext(
   const llm = new LlmService(repos.providers, repos.settings, vault, eventBus);
   const embeddings = new EmbeddingService(repos.providers, repos.settings, vault);
   const factRetriever = new FactRetriever(repos.profile, embeddings);
+  const sourceRegistry = createDefaultSourceRegistry(policyGuard);
+  const scorer = new JobScorer(repos.jobs, llm, embeddings);
+  const orchestrator = new PipelineOrchestrator({
+    runLock,
+    eventBus,
+    auditLogger,
+    runRepo: repos.runs,
+    jobRepo: repos.jobs,
+    profileRepo: repos.profile,
+    settingsRepo: repos.settings,
+    sourceRegistry,
+    scorer,
+  });
 
-  return {
+  const ctx: ServerContext = {
     config,
     logger,
     dbHandle,
@@ -127,6 +146,15 @@ export async function createServerContext(
     llm,
     embeddings,
     factRetriever,
+    sourceRegistry,
+    scorer,
+    orchestrator,
     repos,
+    triggerRun: async (trigger) => {
+      const { runId } = await orchestrator.runOnce(trigger);
+      return runId;
+    },
   };
+
+  return ctx;
 }

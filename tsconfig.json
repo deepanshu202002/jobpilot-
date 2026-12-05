@@ -6,6 +6,9 @@
     { "path": "packages/db" },
     { "path": "packages/llm" },
     { "path": "packages/rag" },
+    { "path": "packages/sources" },
+    { "path": "packages/matching" },
+    { "path": "packages/agents" },
     { "path": "apps/server" },
     { "path": "apps/cli" }
   ]

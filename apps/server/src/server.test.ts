@@ -41,7 +41,7 @@ describe('@jobpilot/server', () => {
   }
 
   it('requires authentication for protected routes and sets httpOnly cookie on login', async () => {
-    const { app, passcode } = await setupTestApp();
+    const { app, ctx, passcode } = await setupTestApp();
 
     const health = await request(app).get('/api/health');
     expect(health.status).toBe(200);
@@ -116,5 +116,38 @@ describe('@jobpilot/server', () => {
       .field('roleTag', 'AI Engineer')
       .attach('file', Buffer.from('NOT_A_REAL_PDF'), 'spoofed.pdf');
     expect(fakePdf.status).toBe(400);
+
+    // Sources & Jobs API
+    const sourcesRes = await agent.get('/api/sources');
+    expect(sourcesRes.status).toBe(200);
+    expect(sourcesRes.body.sources.length).toBeGreaterThanOrEqual(5);
+
+    const cfgRes = await agent.put('/api/sources/config').send({
+      greenhouseBoards: ['acme'],
+      leverSites: [],
+      ashbyBoards: [],
+      adzunaQueries: [],
+    });
+    expect(cfgRes.status).toBe(200);
+
+    const seededJob = ctx.repos.jobs.upsertByDedupeHash({
+      source: 'greenhouse',
+      externalId: 'j-101',
+      url: 'https://boards.greenhouse.io/acme/jobs/101',
+      company: 'Acme AI',
+      title: 'AI Engineer',
+      location: 'Remote',
+      remote: true,
+      description: 'Build production TypeScript and LLM agents with RAG.',
+      dedupeHash: 'srv-test-hash-1',
+    });
+
+    const jobsList = await agent.get('/api/jobs');
+    expect(jobsList.status).toBe(200);
+    expect(jobsList.body.total).toBe(1);
+
+    const skipRes = await agent.post(`/api/jobs/${seededJob.job.id}/skip`);
+    expect(skipRes.status).toBe(200);
+    expect(skipRes.body.job.status).toBe('skipped');
   });
 });

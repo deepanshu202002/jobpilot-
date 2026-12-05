@@ -25,13 +25,13 @@ Status legend: `[x]` done | `[~]` in progress | `[ ]` pending | `[!]` blocked
 
 ## Phase 3: Discovery and Scoring
 
-- [ ] `packages/sources`: `JobSource` interface, normalizer, `dedupe_hash`, SSRF/allowlist guard
-- [ ] Source adapters: Greenhouse, Lever, Ashby, Adzuna, Remotive
-- [ ] `packages/matching`: keyword + embedding prefilter, LLM scorer (0-100, reasons, hard mismatches), resume selector
-- [ ] `packages/agents`: `AgentRuntime` interface, Pi (`@earendil-works/pi-agent-core`) adapter, orchestrator, Scout/Matcher/Tailor/Applier/Tracker agents, `skills/*.md` playbooks
-- [ ] Scheduler (`croner`) + `runs` tracking + SSE live log stream
-- [ ] Jobs & Job Detail pages
-- [ ] Phase 3 tests, lint, typecheck
+- [x] `packages/sources`: `JobSource` interface, normalizer, `dedupe_hash`, SSRF/allowlist guard
+- [x] Source adapters: Greenhouse, Lever, Ashby, Adzuna, Remotive
+- [x] `packages/matching`: keyword + embedding prefilter, LLM scorer (0-100, reasons, hard mismatches), resume selector
+- [x] `packages/agents`: `AgentRuntime` interface, Pi (`@earendil-works/pi-agent-core`) adapter, orchestrator, Scout/Matcher/Tailor/Applier/Tracker agents, `skills/*.md` playbooks
+- [x] Scheduler (`croner`) + `runs` tracking + SSE live log stream
+- [x] Jobs & Job Detail pages
+- [x] Phase 3 tests, lint, typecheck
 
 ## Phase 4: Tailoring
 

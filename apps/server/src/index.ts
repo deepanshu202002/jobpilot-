@@ -32,6 +32,17 @@ export async function startServer(options?: { host?: string; port?: number }) {
     }
   });
 
+  // Pipeline schedule
+  const profile = ctx.repos.profile.getProfile();
+  const pipelineCron = profile?.preferences.scheduleCron ?? config.scheduleCron;
+  ctx.scheduler.schedule('pipeline', pipelineCron, async () => {
+    try {
+      await ctx.triggerRun?.('schedule');
+    } catch (err) {
+      ctx.logger.error({ err }, 'Scheduled pipeline run failed');
+    }
+  });
+
   const server = await new Promise<Server>((resolve) => {
     const s = app.listen(config.port, config.host, () => resolve(s));
   });

@@ -19,11 +19,14 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@jobpilot/agents": "workspace:*",
     "@jobpilot/core": "workspace:*",
     "@jobpilot/db": "workspace:*",
     "@jobpilot/llm": "workspace:*",
+    "@jobpilot/matching": "workspace:*",
     "@jobpilot/rag": "workspace:*",
     "@jobpilot/shared": "workspace:*",
+    "@jobpilot/sources": "workspace:*",
     "express": "^5.0.1",
     "express-rate-limit": "^7.5.0",
     "file-type": "^19.6.0",

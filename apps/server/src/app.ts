@@ -29,6 +29,7 @@ import {
   errorMiddleware,
   parseBody,
 } from './middleware.js';
+import { createJobsAndSourcesRouter } from './routes/jobs.js';
 import { createResumesAndFactsRouter } from './routes/resumes-facts.js';
 
 export function createApp(
@@ -137,6 +138,7 @@ export function createApp(
   // Protected routes below
   api.use(requireAuth);
   api.use(createResumesAndFactsRouter(ctx));
+  api.use(createJobsAndSourcesRouter(ctx));
 
   // Setup status
   api.get('/setup/status', (_req, res) => {

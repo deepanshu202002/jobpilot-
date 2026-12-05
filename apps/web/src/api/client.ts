@@ -1,10 +1,15 @@
 import type {
+  Application,
+  Approval,
   AuditLogEntry,
   AuthLoginInput,
   AuthMe,
   ErrorEnvelope,
   FactInput,
   FactKind,
+  Job,
+  JobScore,
+  JobStatus,
   Profile,
   ProfileFact,
   ProfileInput,
@@ -15,6 +20,7 @@ import type {
   Resume,
   RunRecord,
   SetupStatus,
+  TailoredDocument,
 } from '@jobpilot/shared';
 
 export class ApiError extends Error {
@@ -199,4 +205,77 @@ export const apiClient = {
 
   deleteFact: (id: string) =>
     request<{ deleted: boolean }>(`/facts/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
+  getJobs: (params?: {
+    status?: JobStatus;
+    source?: string;
+    minScore?: number;
+    search?: string;
+    sortBy?: string;
+    sortDir?: string;
+    page?: number;
+    pageSize?: number;
+  }) => {
+    const sp = new URLSearchParams();
+    if (params?.status) sp.set('status', params.status);
+    if (params?.source) sp.set('source', params.source);
+    if (params?.minScore !== undefined) sp.set('minScore', String(params.minScore));
+    if (params?.search) sp.set('search', params.search);
+    if (params?.sortBy) sp.set('sortBy', params.sortBy);
+    if (params?.sortDir) sp.set('sortDir', params.sortDir);
+    if (params?.page) sp.set('page', String(params.page));
+    if (params?.pageSize) sp.set('pageSize', String(params.pageSize));
+    const qs = sp.toString();
+    return request<{
+      items: Array<Job & { latestScore: JobScore | null }>;
+      total: number;
+      page: number;
+      pageSize: number;
+    }>(qs ? `/jobs?${qs}` : '/jobs');
+  },
+
+  getJob: (id: string) =>
+    request<{
+      job: Job;
+      latestScore: JobScore | null;
+      chosenResume: Resume | null;
+      tailoredDocument: (TailoredDocument & { isStale?: boolean }) | null;
+      approval: Approval | null;
+      application: Application | null;
+    }>(`/jobs/${encodeURIComponent(id)}`),
+
+  scoreJob: (id: string) =>
+    request<{ job: Job; score: JobScore }>(`/jobs/${encodeURIComponent(id)}/score`, {
+      method: 'POST',
+    }),
+
+  skipJob: (id: string) =>
+    request<{ job: Job }>(`/jobs/${encodeURIComponent(id)}/skip`, {
+      method: 'POST',
+    }),
+
+  getSources: () =>
+    request<{
+      sources: Array<{ id: string; name: string; allowedHosts: string[] }>;
+      enabledSources: string[];
+      config: {
+        greenhouseBoards: string[];
+        leverSites: string[];
+        ashbyBoards: string[];
+        adzunaCountry?: string;
+        adzunaQueries: string[];
+      };
+    }>('/sources'),
+
+  saveSourcesConfig: (config: {
+    greenhouseBoards: string[];
+    leverSites: string[];
+    ashbyBoards: string[];
+    adzunaCountry?: string;
+    adzunaQueries: string[];
+  }) =>
+    request<{ config: unknown }>('/sources/config', {
+      method: 'PUT',
+      body: JSON.stringify(config),
+    }),
 };
