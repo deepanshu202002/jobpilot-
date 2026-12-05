@@ -1,0 +1,98 @@
+import { useEffect } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
+import type { SSEEvent } from '@jobpilot/shared';
+import { useUiStore } from '../store/ui.js';
+
+export function useSSE(enabled: boolean): void {
+  const queryClient = useQueryClient();
+  const pushLog = useUiStore((s) => s.pushLog);
+  const pushToast = useUiStore((s) => s.pushToast);
+
+  useEffect(() => {
+    if (!enabled) return;
+
+    const es = new EventSource('/api/events', { withCredentials: true });
+
+    const handleEvent = (raw: MessageEvent<string>) => {
+      try {
+        const evt = JSON.parse(raw.data) as SSEEvent;
+        switch (evt.type) {
+          case 'run.started':
+            pushLog({
+              ts: evt.ts,
+              runId: evt.runId,
+              level: 'info',
+              stage: 'run',
+              message: `Run started (${evt.trigger})`,
+            });
+            void queryClient.invalidateQueries({ queryKey: ['runs'] });
+            void queryClient.invalidateQueries({ queryKey: ['metrics'] });
+            break;
+          case 'run.log':
+            pushLog({
+              ts: evt.ts,
+              runId: evt.runId,
+              level: evt.level,
+              stage: evt.stage,
+              message: evt.message,
+            });
+            break;
+          case 'run.finished':
+            pushLog({
+              ts: evt.ts,
+              runId: evt.runId,
+              level: evt.status === 'failed' ? 'error' : 'info',
+              stage: 'run',
+              message: `Run finished (${evt.status})`,
+            });
+            void queryClient.invalidateQueries({ queryKey: ['runs'] });
+            void queryClient.invalidateQueries({ queryKey: ['metrics'] });
+            void queryClient.invalidateQueries({ queryKey: ['audit'] });
+            break;
+          case 'approval.requested':
+          case 'approval.decided':
+            void queryClient.invalidateQueries({ queryKey: ['approvals'] });
+            void queryClient.invalidateQueries({ queryKey: ['metrics'] });
+            break;
+          case 'job.updated':
+            void queryClient.invalidateQueries({ queryKey: ['jobs'] });
+            void queryClient.invalidateQueries({ queryKey: ['metrics'] });
+            break;
+          case 'application.updated':
+            void queryClient.invalidateQueries({ queryKey: ['applications'] });
+            void queryClient.invalidateQueries({ queryKey: ['metrics'] });
+            break;
+          case 'provider.alert':
+            pushToast({
+              title: `Provider alert (${evt.providerId})`,
+              description: evt.message,
+              variant: 'warning',
+            });
+            void queryClient.invalidateQueries({ queryKey: ['providers'] });
+            break;
+        }
+      } catch {
+        // ignore malformed SSE payloads
+      }
+    };
+
+    const eventTypes = [
+      'run.started',
+      'run.log',
+      'run.finished',
+      'approval.requested',
+      'approval.decided',
+      'job.updated',
+      'application.updated',
+      'provider.alert',
+    ] as const;
+
+    for (const type of eventTypes) {
+      es.addEventListener(type, handleEvent);
+    }
+
+    return () => {
+      es.close();
+    };
+  }, [enabled, pushLog, pushToast, queryClient]);
+}

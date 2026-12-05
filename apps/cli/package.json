@@ -1,0 +1,25 @@
+{
+  "name": "@jobpilot/cli",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "jobpilot": "./dist/index.js"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "scripts": {
+    "build": "tsc -b",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@jobpilot/core": "workspace:*",
+    "@jobpilot/db": "workspace:*",
+    "@jobpilot/llm": "workspace:*",
+    "@jobpilot/server": "workspace:*",
+    "@jobpilot/shared": "workspace:*",
+    "commander": "^13.0.0",
+    "zod": "^3.24.1"
+  }
+}

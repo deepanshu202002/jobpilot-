@@ -1,0 +1,356 @@
+import { useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { AlertTriangle, CheckCircle2, Download, Trash2 } from 'lucide-react';
+import { PROVIDER_PRESETS, type ProviderConfigInput } from '@jobpilot/shared';
+import { apiClient } from '../api/client.js';
+import { Badge } from '../components/ui/Badge.js';
+import { Button } from '../components/ui/Button.js';
+import { Card } from '../components/ui/Card.js';
+import { ConfirmDialog } from '../components/ui/ConfirmDialog.js';
+import { Input } from '../components/ui/Input.js';
+import { Switch } from '../components/ui/Switch.js';
+import { ErrorState, Skeleton } from '../components/ui/States.js';
+import { useUiStore } from '../store/ui.js';
+
+export function SettingsPage() {
+  const queryClient = useQueryClient();
+  const pushToast = useUiStore((s) => s.pushToast);
+
+  const [wipeOpen, setWipeOpen] = useState(false);
+  const [liveConfirmOpen, setLiveConfirmOpen] = useState(false);
+  const [selectedPresetId, setSelectedPresetId] = useState('groq');
+  const [apiKeyInput, setApiKeyInput] = useState('');
+  const [rpmLimit, setRpmLimit] = useState('30');
+  const [dailyLimit, setDailyLimit] = useState('1000');
+
+  const providersQuery = useQuery({
+    queryKey: ['providers'],
+    queryFn: apiClient.getProviders,
+  });
+
+  const usageQuery = useQuery({
+    queryKey: ['providerUsage'],
+    queryFn: () => apiClient.getProviderUsage(new Date().toISOString().slice(0, 10)),
+  });
+
+  const prefsQuery = useQuery({
+    queryKey: ['preferences'],
+    queryFn: apiClient.getPreferences,
+  });
+
+  const saveProviderMutation = useMutation({
+    mutationFn: (input: ProviderConfigInput) => apiClient.saveProvider(input),
+    onSuccess: () => {
+      setApiKeyInput('');
+      void queryClient.invalidateQueries({ queryKey: ['providers'] });
+      pushToast({ title: 'Provider saved', variant: 'success' });
+    },
+    onError: (err) => {
+      pushToast({
+        title: 'Failed to save provider',
+        description: err instanceof Error ? err.message : 'Error',
+        variant: 'danger',
+      });
+    },
+  });
+
+  const testProviderMutation = useMutation({
+    mutationFn: (id: string) => apiClient.testProvider(id),
+    onSuccess: (res) => {
+      pushToast({
+        title: res.ok ? `Connected (${res.latencyMs}ms)` : 'Connection failed',
+        description: res.fixHint ?? res.message,
+        variant: res.ok ? 'success' : 'danger',
+      });
+    },
+  });
+
+  const savePrefsMutation = useMutation({
+    mutationFn: apiClient.savePreferences,
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['preferences'] });
+      pushToast({ title: 'Preferences updated', variant: 'success' });
+    },
+  });
+
+  const wipeMutation = useMutation({
+    mutationFn: apiClient.wipeData,
+    onSuccess: (res) => {
+      pushToast({
+        title: 'All data wiped',
+        description: res.newPasscode ? `New passcode: ${res.newPasscode}` : undefined,
+        variant: 'warning',
+      });
+      void queryClient.invalidateQueries();
+    },
+  });
+
+  if (providersQuery.isLoading || prefsQuery.isLoading) {
+    return <Skeleton className="h-64" />;
+  }
+
+  if (providersQuery.isError) {
+    return (
+      <ErrorState
+        message={providersQuery.error.message}
+        onRetry={() => void providersQuery.refetch()}
+      />
+    );
+  }
+
+  const providers = providersQuery.data?.providers ?? [];
+  const usageList = usageQuery.data?.usage ?? [];
+  const prefs = prefsQuery.data?.preferences;
+  const preset = PROVIDER_PRESETS.find((p) => p.id === selectedPresetId) ?? PROVIDER_PRESETS[0]!;
+
+  return (
+    <div className="space-y-6">
+      <h1 className="text-xl font-bold text-fg">Settings</h1>
+
+      <Card
+        title="LLM Providers & Failover"
+        description="Requests try enabled providers in priority order, automatically failing over on 429/5xx/timeouts."
+      >
+        <div className="mb-4 rounded-sm border border-warning/30 bg-warning/10 p-3 text-xs text-fg">
+          <div className="flex items-start gap-2">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
+            <div>
+              <p className="font-semibold">Free-tier privacy notice</p>
+              <p className="mt-0.5 text-fg-muted">
+                Some cloud free-tier APIs (such as OpenRouter :free or Google AI Studio free tier)
+                may log prompts for product improvement. Enable <strong>Local-Only Mode</strong>{' '}
+                below to restrict all AI calls to Ollama on your own machine.
+              </p>
+            </div>
+          </div>
+        </div>
+
+        <div className="space-y-3">
+          {providers.map((p) => {
+            const todayUsage = usageList.find((u) => u.providerId === p.id);
+            return (
+              <div
+                key={p.id}
+                className="flex flex-wrap items-center justify-between gap-3 rounded-sm border border-border p-3"
+              >
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2">
+                    <span className="text-sm font-semibold">{p.name}</span>
+                    <Badge variant={p.localOnly ? 'success' : 'info'}>
+                      {p.localOnly ? 'Local' : 'Cloud'}
+                    </Badge>
+                    <Badge variant={p.enabled ? 'success' : 'neutral'}>
+                      {p.enabled ? `Priority ${p.priority}` : 'Disabled'}
+                    </Badge>
+                  </div>
+                  <p className="font-mono text-xs text-fg-muted">
+                    {p.model} · {p.baseUrl}
+                  </p>
+                  <p className="text-xs text-fg-muted">
+                    Today: {todayUsage?.requests ?? 0}/{p.dailyLimit} reqs ·{' '}
+                    {todayUsage?.tokens ?? 0} tokens · {todayUsage?.errors ?? 0} errors
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    loading={testProviderMutation.isPending}
+                    onClick={() => testProviderMutation.mutate(p.id)}
+                  >
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    Test
+                  </Button>
+                  <Switch
+                    checked={p.enabled}
+                    onCheckedChange={(enabled) =>
+                      saveProviderMutation.mutate({
+                        id: p.id,
+                        name: p.name,
+                        baseUrl: p.baseUrl,
+                        model: p.model,
+                        embeddingModel: p.embeddingModel,
+                        priority: p.priority,
+                        enabled,
+                        localOnly: p.localOnly,
+                        rpmLimit: p.rpmLimit,
+                        dailyLimit: p.dailyLimit,
+                      })
+                    }
+                  />
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        {/* Add/Update provider form */}
+        <form
+          className="mt-5 grid grid-cols-1 gap-3 border-t border-border pt-4 sm:grid-cols-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            saveProviderMutation.mutate({
+              id: preset.id,
+              name: preset.name,
+              baseUrl: preset.defaultBaseUrl,
+              model: preset.defaultModel,
+              embeddingModel: preset.defaultEmbeddingModel,
+              priority: preset.isLocal ? 1 : 10,
+              enabled: true,
+              localOnly: preset.isLocal,
+              apiKey: apiKeyInput || undefined,
+              rpmLimit: Number(rpmLimit) || preset.suggestedRpmLimit,
+              dailyLimit: Number(dailyLimit) || preset.suggestedDailyLimit,
+            });
+          }}
+        >
+          <div>
+            <label htmlFor="preset-select" className="mb-1 block text-xs font-medium text-fg">
+              Add / Update Provider Preset
+            </label>
+            <select
+              id="preset-select"
+              value={selectedPresetId}
+              onChange={(e) => {
+                const nextId = e.target.value;
+                setSelectedPresetId(nextId);
+                const next = PROVIDER_PRESETS.find((x) => x.id === nextId);
+                if (next) {
+                  setRpmLimit(String(next.suggestedRpmLimit));
+                  setDailyLimit(String(next.suggestedDailyLimit));
+                }
+              }}
+              className="h-9 w-full rounded-sm border border-border bg-surface px-3 text-sm text-fg"
+            >
+              {PROVIDER_PRESETS.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name} ({p.defaultModel})
+                </option>
+              ))}
+            </select>
+            <p className="mt-1 text-xs text-fg-muted">{preset.privacyNotice}</p>
+          </div>
+
+          <Input
+            label="API Key (stored AES-256-GCM encrypted)"
+            type="password"
+            value={apiKeyInput}
+            onChange={(e) => setApiKeyInput(e.target.value)}
+            placeholder={preset.requiresApiKey ? 'Paste API key...' : 'Optional for Ollama'}
+            hint={preset.freeTierHint}
+          />
+
+          <Input
+            label="RPM Limit Hint (editable)"
+            type="number"
+            value={rpmLimit}
+            onChange={(e) => setRpmLimit(e.target.value)}
+          />
+          <Input
+            label="Daily Request Limit Hint (editable)"
+            type="number"
+            value={dailyLimit}
+            onChange={(e) => setDailyLimit(e.target.value)}
+          />
+
+          <div className="sm:col-span-2">
+            <Button type="submit" size="sm" loading={saveProviderMutation.isPending}>
+              Save Provider Configuration
+            </Button>
+          </div>
+        </form>
+      </Card>
+
+      {prefs && (
+        <Card title="Safety & Privacy Controls">
+          <div className="space-y-4">
+            <div className="flex items-center justify-between gap-4">
+              <div>
+                <p className="text-sm font-medium">Local-Only Mode (Ollama only)</p>
+                <p className="text-xs text-fg-muted">
+                  Blocks all cloud LLM providers so resumes and job descriptions stay on your
+                  laptop.
+                </p>
+              </div>
+              <Switch
+                checked={prefs.localOnlyMode}
+                onCheckedChange={(localOnlyMode) =>
+                  savePrefsMutation.mutate({ ...prefs, localOnlyMode })
+                }
+              />
+            </div>
+
+            <div className="flex items-center justify-between gap-4 border-t border-border pt-4">
+              <div>
+                <p className="text-sm font-medium">Live Submission Mode</p>
+                <p className="text-xs text-fg-muted">
+                  When OFF (default), the applier fills forms and takes screenshots without
+                  submitting.
+                </p>
+              </div>
+              <Switch
+                checked={prefs.liveMode}
+                onCheckedChange={(checked) => {
+                  if (checked) {
+                    setLiveConfirmOpen(true);
+                  } else {
+                    savePrefsMutation.mutate({ ...prefs, liveMode: false });
+                  }
+                }}
+              />
+            </div>
+          </div>
+        </Card>
+      )}
+
+      <Card title="Data Portability & Reset">
+        <div className="flex flex-wrap gap-3">
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={async () => {
+              const data = await apiClient.exportData();
+              const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+              const url = URL.createObjectURL(blob);
+              const a = document.createElement('a');
+              a.href = url;
+              a.download = `jobpilot-export-${new Date().toISOString().slice(0, 10)}.json`;
+              a.click();
+              URL.revokeObjectURL(url);
+            }}
+          >
+            <Download className="h-3.5 w-3.5" />
+            Export JSON Backup
+          </Button>
+          <Button variant="danger" size="sm" onClick={() => setWipeOpen(true)}>
+            <Trash2 className="h-3.5 w-3.5" />
+            Wipe All Local Data
+          </Button>
+        </div>
+      </Card>
+
+      <ConfirmDialog
+        open={liveConfirmOpen}
+        onOpenChange={setLiveConfirmOpen}
+        title="Enable Live Application Submissions?"
+        description="In Live Mode, approved jobs will submit real ATS applications instead of stopping at dry-run screenshots. You are responsible for reviewing tailored resumes and complying with each site's terms."
+        confirmLabel="Enable Live Mode"
+        onConfirm={() => {
+          if (prefs) {
+            savePrefsMutation.mutate({ ...prefs, liveMode: true });
+          }
+        }}
+      />
+
+      <ConfirmDialog
+        open={wipeOpen}
+        onOpenChange={setWipeOpen}
+        title="Wipe all jobpilot data?"
+        description="This permanently deletes all jobs, tailored documents, profile facts, audit logs, and provider configs from your local database."
+        confirmLabel="Wipe Everything"
+        onConfirm={() => wipeMutation.mutate()}
+      />
+    </div>
+  );
+}

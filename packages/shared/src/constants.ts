@@ -1,0 +1,167 @@
+export const JOB_STATUSES = [
+  'new',
+  'scored',
+  'below_threshold',
+  'pending_approval',
+  'approved',
+  'skipped',
+  'applied',
+  'failed',
+  'expired',
+] as const;
+
+export const FACT_KINDS = [
+  'experience',
+  'project',
+  'skill',
+  'education',
+  'achievement',
+  'certification',
+  'link',
+  'other',
+] as const;
+
+export const APPROVAL_STATUSES = ['pending', 'approved', 'skipped', 'expired'] as const;
+
+export const APPLICATION_MODES = ['dry_run', 'submitted'] as const;
+
+export const APPLICATION_STATUSES = ['filled', 'submitted', 'blocked', 'failed'] as const;
+
+export const VALIDATION_STATUSES = ['passed', 'failed'] as const;
+
+export const EMAIL_CLASSIFICATIONS = [
+  'interview',
+  'assessment',
+  'rejection',
+  'alert',
+  'other',
+] as const;
+
+export const OUTREACH_STATUSES = ['drafted', 'approved', 'sent', 'discarded'] as const;
+
+export const AUDIT_ACTORS = ['system', 'agent', 'user'] as const;
+
+export const RUN_TRIGGERS = ['schedule', 'manual'] as const;
+
+export const RUN_STATUSES = ['running', 'completed', 'failed', 'cancelled'] as const;
+
+export const UNTRUSTED_DATA_START = '<<<UNTRUSTED_DATA_START>>>';
+export const UNTRUSTED_DATA_END = '<<<UNTRUSTED_DATA_END>>>';
+
+export interface ProviderPreset {
+  id: string;
+  name: string;
+  defaultBaseUrl: string;
+  defaultModel: string;
+  defaultEmbeddingModel: string | null;
+  requiresApiKey: boolean;
+  isLocal: boolean;
+  suggestedRpmLimit: number;
+  suggestedDailyLimit: number;
+  freeTierHint: string;
+  privacyNotice: string;
+}
+
+export const PROVIDER_PRESETS: readonly ProviderPreset[] = [
+  {
+    id: 'ollama',
+    name: 'Ollama (Local)',
+    defaultBaseUrl: 'http://127.0.0.1:11434/v1',
+    defaultModel: 'llama3.1:8b',
+    defaultEmbeddingModel: 'nomic-embed-text',
+    requiresApiKey: false,
+    isLocal: true,
+    suggestedRpmLimit: 120,
+    suggestedDailyLimit: 5000,
+    freeTierHint: 'Runs 100% locally on your hardware with no API quotas.',
+    privacyNotice: 'Local-only: prompts and resumes never leave your machine.',
+  },
+  {
+    id: 'groq',
+    name: 'Groq',
+    defaultBaseUrl: 'https://api.groq.com/openai/v1',
+    defaultModel: 'llama-3.3-70b-versatile',
+    defaultEmbeddingModel: null,
+    requiresApiKey: true,
+    isLocal: false,
+    suggestedRpmLimit: 30,
+    suggestedDailyLimit: 1000,
+    freeTierHint: 'Editable hint: free tier is typically rate-limited per minute and day.',
+    privacyNotice:
+      'Cloud free tier: check provider terms; prompts may be logged or used for product improvement depending on plan.',
+  },
+  {
+    id: 'openrouter',
+    name: 'OpenRouter (:free)',
+    defaultBaseUrl: 'https://openrouter.ai/api/v1',
+    defaultModel: 'meta-llama/llama-3.3-70b-instruct:free',
+    defaultEmbeddingModel: null,
+    requiresApiKey: true,
+    isLocal: false,
+    suggestedRpmLimit: 20,
+    suggestedDailyLimit: 200,
+    freeTierHint: 'Editable hint: :free models have provider-enforced daily and per-minute caps.',
+    privacyNotice:
+      'Cloud free tier: some :free model endpoints log prompts for model/product improvement. Enable local-only mode if undesired.',
+  },
+  {
+    id: 'nvidia-nim',
+    name: 'NVIDIA NIM',
+    defaultBaseUrl: 'https://integrate.api.nvidia.com/v1',
+    defaultModel: 'meta/llama-3.1-70b-instruct',
+    defaultEmbeddingModel: null,
+    requiresApiKey: true,
+    isLocal: false,
+    suggestedRpmLimit: 40,
+    suggestedDailyLimit: 1000,
+    freeTierHint: 'Editable hint: free developer credits are subject to NVIDIA trial quotas.',
+    privacyNotice: 'Cloud API: data is transmitted to NVIDIA endpoints.',
+  },
+  {
+    id: 'gemini',
+    name: 'Google Gemini',
+    defaultBaseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai/',
+    defaultModel: 'gemini-2.5-flash',
+    defaultEmbeddingModel: 'text-embedding-004',
+    requiresApiKey: true,
+    isLocal: false,
+    suggestedRpmLimit: 15,
+    suggestedDailyLimit: 1500,
+    freeTierHint: 'Editable hint: Gemini free tier limits vary by model and region.',
+    privacyNotice:
+      'Cloud free tier: Google AI Studio free tier may use prompts to improve products unless on a paid billing tier.',
+  },
+  {
+    id: 'openai',
+    name: 'OpenAI',
+    defaultBaseUrl: 'https://api.openai.com/v1',
+    defaultModel: 'gpt-4o-mini',
+    defaultEmbeddingModel: 'text-embedding-3-small',
+    requiresApiKey: true,
+    isLocal: false,
+    suggestedRpmLimit: 60,
+    suggestedDailyLimit: 2000,
+    freeTierHint: 'Paid API key required; configure budget-safe daily request limits.',
+    privacyNotice: 'Cloud API: data sent to OpenAI per API data usage policy.',
+  },
+  {
+    id: 'anthropic',
+    name: 'Anthropic Claude',
+    defaultBaseUrl: 'https://api.anthropic.com/v1',
+    defaultModel: 'claude-3-5-sonnet-latest',
+    defaultEmbeddingModel: null,
+    requiresApiKey: true,
+    isLocal: false,
+    suggestedRpmLimit: 50,
+    suggestedDailyLimit: 1000,
+    freeTierHint: 'Paid API key required; configure budget-safe daily request limits.',
+    privacyNotice: 'Cloud API: data sent to Anthropic per commercial API terms.',
+  },
+] as const;
+
+export const ALLOWED_RESUME_MIME_TYPES = [
+  'application/pdf',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+] as const;
+
+export const MAX_RESUME_BYTES = 10 * 1024 * 1024; // 10 MB

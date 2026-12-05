@@ -1,0 +1,57 @@
+import type { Server } from 'node:http';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { loadConfig } from '@jobpilot/core';
+import { createApp } from './app.js';
+import { createServerContext } from './context.js';
+
+export * from './app.js';
+export * from './auth.js';
+export * from './context.js';
+export * from './middleware.js';
+
+export async function startServer(options?: { host?: string; port?: number }) {
+  const config = loadConfig();
+  if (options?.host) config.host = options.host;
+  if (options?.port) config.port = options.port;
+
+  const ctx = await createServerContext(config);
+
+  const __dirname = path.dirname(fileURLToPath(import.meta.url));
+  const webDistDir = path.resolve(__dirname, '../../web/dist');
+
+  const { app } = createApp(ctx, { webDistDir });
+
+  // Nightly backup at 02:30 local time
+  ctx.scheduler.schedule('nightly-backup', '30 2 * * *', async () => {
+    try {
+      const backupFile = await ctx.dbHandle.backup(ctx.config.paths.backupsDir, 'nightly');
+      ctx.logger.info({ backupFile }, 'Nightly SQLite backup completed');
+    } catch (err) {
+      ctx.logger.error({ err }, 'Nightly backup failed');
+    }
+  });
+
+  const server = await new Promise<Server>((resolve) => {
+    const s = app.listen(config.port, config.host, () => resolve(s));
+  });
+
+  ctx.logger.info({ url: `http://${config.host}:${config.port}` }, 'jobpilot server listening');
+
+  const shutdown = async () => {
+    ctx.scheduler.stopAll();
+    server.close(() => {
+      ctx.dbHandle.close();
+      process.exit(0);
+    });
+  };
+
+  process.on('SIGINT', () => void shutdown());
+  process.on('SIGTERM', () => void shutdown());
+
+  return { ctx, server, url: `http://${config.host}:${config.port}` };
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
+  void startServer();
+}

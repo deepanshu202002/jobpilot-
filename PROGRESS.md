@@ -1,0 +1,84 @@
+# jobpilot Progress Checklist
+
+Status legend: `[x]` done | `[~]` in progress | `[ ]` pending | `[!]` blocked
+
+## Phase 1: Foundation
+
+- [x] Monorepo setup, tooling (TypeScript project references, ESLint, Prettier, Vitest, Husky, lint-staged, gitleaks)
+- [x] `packages/shared`: Zod schemas, TypeScript types, constants, AppError classes
+- [x] `packages/core`: config loader, secrets vault (AES-256-GCM + keytar + env fallback), policy guard, audit logger, event bus, run lock, scheduler
+- [x] `packages/db`: Drizzle schema (SQLite + Postgres adapter), migrations, repositories, nightly backup, dev seed
+- [x] `packages/llm`: provider registry (Ollama, Groq, OpenRouter, NVIDIA NIM, Gemini, OpenAI, Anthropic), OpenAI-compatible client, failover, rate limiter, usage tracking, structured output with repair-retry
+- [x] `apps/server`: Express 5 app, auth/session middleware, CSRF/Helmet/rate-limit, SSE hub, health/metrics, core routes
+- [x] `apps/cli`: Commander CLI (`init`, `start`, `doctor`, `backup`, `reset-passcode`, `run-once`, `export-data`, `eval`)
+- [x] `apps/web`: React 18 + Vite + Tailwind + Radix design system shell, Login page, Overview skeleton
+- [x] Phase 1 tests, lint, typecheck, build verification
+
+## Phase 2: Profile and RAG
+
+- [ ] Resume upload (PDF via `unpdf`/`pdf-parse`, DOCX via `mammoth`), validation (size, magic bytes, filename sanitization)
+- [ ] LLM structured resume extraction & profile facts extraction
+- [ ] `packages/rag`: embedding service (Ollama / cloud), vector store (`sqlite-vec` with cosine fallback + pgvector), fact retrieval, citation checker
+- [ ] Profile & Facts editor API + UI, Resume Vault UI
+- [ ] Setup Wizard UI (7-step guided onboarding)
+- [ ] Phase 2 tests, lint, typecheck
+
+## Phase 3: Discovery and Scoring
+
+- [ ] `packages/sources`: `JobSource` interface, normalizer, `dedupe_hash`, SSRF/allowlist guard
+- [ ] Source adapters: Greenhouse, Lever, Ashby, Adzuna, Remotive
+- [ ] `packages/matching`: keyword + embedding prefilter, LLM scorer (0-100, reasons, hard mismatches), resume selector
+- [ ] `packages/agents`: `AgentRuntime` interface, Pi (`@earendil-works/pi-agent-core`) adapter, orchestrator, Scout/Matcher/Tailor/Applier/Tracker agents, `skills/*.md` playbooks
+- [ ] Scheduler (`croner`) + `runs` tracking + SSE live log stream
+- [ ] Jobs & Job Detail pages
+- [ ] Phase 3 tests, lint, typecheck
+
+## Phase 4: Tailoring
+
+- [ ] `packages/tailor`: RAG-grounded resume rewriter & cover-letter writer
+- [ ] Strict fact-grounding validator (citation check + entity/employer/title/date/number/skill/credential verification) + retry loop
+- [ ] HTML templates + Playwright `page.pdf()` renderer + stale document marking on fact edits
+- [ ] DiffViewer & PdfPreview components integrated into Job Detail
+- [ ] Eval suite (`fixtures/` + CLI/CI eval runner)
+- [ ] Phase 4 tests, lint, typecheck
+
+## Phase 5: Channels and Approvals
+
+- [ ] `packages/channels`: `Channel` interface, notification templates, approval flow with expiry
+- [ ] Telegram bot (`grammy` long polling, inline Apply/Skip buttons, OTP & missing-data replies)
+- [ ] Approvals queue page & SSE real-time updates
+- [ ] Phase 5 tests, lint, typecheck
+
+## Phase 6: Applying
+
+- [ ] `packages/apply`: Playwright persistent browser profile manager, URL allowlist guard, dry-run engine, screenshot capture
+- [ ] Form-field mapper, Answer Bank resolver (facts -> answer bank -> Telegram prompt -> save)
+- [ ] ATS appliers: Greenhouse, Lever, Workday-assisted
+- [ ] Applications page (timeline, screenshots), Answer Bank page, Live-mode confirmation & caps in Settings
+- [ ] Local mock ATS HTML fixtures + e2e dry-run tests + UI e2e tests
+- [ ] Phase 6 tests, lint, typecheck
+
+## Phase 7: Gmail and Tracking
+
+- [ ] `packages/mail`: Gmail IMAP (`imapflow` + `mailparser`) & OAuth (`googleapis`) client
+- [ ] Gmail job-alert parser source (`gmail-alerts`)
+- [ ] Reply classifier (`interview`, `assessment`, `rejection`, `other`) & application linking
+- [ ] Daily summary notifications
+- [ ] Recruiter outreach templates, JD-adapted drafting (fact-grounded), Gmail draft creation, daily cap
+- [ ] Email Templates & Outreach UI
+- [ ] Phase 7 tests, lint, typecheck
+
+## Phase 8: Optional Plugins
+
+- [ ] Browser-profile sources: Naukri, Cuttshort (with caps & human delays)
+- [ ] LinkedIn jobs-only optional module (OFF by default, `/jobs/*` only, strict limits, UI disclaimer)
+- [ ] `packages/channels`: Inkbox SDK plugin (`@inkbox/sdk`, off by default)
+- [ ] `packages/plugins`: Composio plugin (`@composio/core`, off by default, registry)
+- [ ] Phase 8 tests, lint, typecheck
+
+## Phase 9: Hardening & Documentation
+
+- [ ] `Dockerfile`, `docker-compose.yml`, `.dockerignore`
+- [ ] `.github/workflows/ci.yml`, `release.yml`, issue/PR templates, Dependabot, `CHANGELOG.md`
+- [ ] Full docs (`ARCHITECTURE.md`, `DECISIONS.md`, `API.md`, `SECURITY.md`, `ADDING-A-SOURCE.md`, `ADDING-AN-APPLIER.md`, `PROVIDERS.md`, `TROUBLESHOOTING.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `README.md`)
+- [ ] Security audit, gitleaks check, `pnpm audit`, full end-to-end verification

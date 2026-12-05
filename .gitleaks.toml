@@ -1,0 +1,12 @@
+title = "jobpilot gitleaks config"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Allow test fixtures and example env placeholders"
+paths = [
+  '''^\.env\.example$''',
+  '''^fixtures/''',
+  '''\.test\.ts$'''
+]

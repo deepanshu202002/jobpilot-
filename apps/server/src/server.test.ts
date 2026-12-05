@@ -1,0 +1,100 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import request from 'supertest';
+import { afterEach, describe, expect, it } from 'vitest';
+import { loadConfig } from '@jobpilot/core';
+import { resetPasscode } from './auth.js';
+import { createApp } from './app.js';
+import { createServerContext, type ServerContext } from './context.js';
+
+describe('@jobpilot/server', () => {
+  const cleanups: Array<() => void> = [];
+
+  afterEach(() => {
+    while (cleanups.length > 0) {
+      cleanups.pop()?.();
+    }
+  });
+
+  async function setupTestApp(): Promise<{
+    app: ReturnType<typeof createApp>['app'];
+    ctx: ServerContext;
+    passcode: string;
+  }> {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'jp-srv-'));
+    const config = loadConfig({ homeOverride: tmpDir });
+    const ctx = await createServerContext(config, {
+      disableKeytar: true,
+      disableFileLogs: true,
+    });
+    const { app } = createApp(ctx);
+    const passcode = resetPasscode(ctx.repos.settings, ctx.repos.sessions);
+
+    cleanups.push(() => {
+      ctx.scheduler.stopAll();
+      ctx.dbHandle.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    });
+
+    return { app, ctx, passcode };
+  }
+
+  it('requires authentication for protected routes and sets httpOnly cookie on login', async () => {
+    const { app, passcode } = await setupTestApp();
+
+    const health = await request(app).get('/api/health');
+    expect(health.status).toBe(200);
+    expect(health.body.status).toBe('ok');
+
+    const unauth = await request(app).get('/api/providers');
+    expect(unauth.status).toBe(401);
+    expect(unauth.body.error.code).toBe('UNAUTHORIZED');
+
+    const badLogin = await request(app)
+      .post('/api/auth/login')
+      .send({ passcode: 'wrong-passcode' });
+    expect(badLogin.status).toBe(401);
+
+    const agent = request.agent(app);
+    const login = await agent.post('/api/auth/login').send({ passcode });
+    expect(login.status).toBe(200);
+    expect(login.body.authenticated).toBe(true);
+    expect(login.headers['set-cookie']?.[0]).toContain('HttpOnly');
+
+    const providers = await agent.get('/api/providers');
+    expect(providers.status).toBe(200);
+    expect(providers.body.providers.length).toBeGreaterThanOrEqual(1);
+
+    // Secrets saved via API must never be echoed back
+    const putProvider = await agent.put('/api/providers').send({
+      id: 'groq',
+      name: 'Groq',
+      baseUrl: 'https://api.groq.com/openai/v1',
+      model: 'llama-3.3-70b-versatile',
+      priority: 2,
+      enabled: true,
+      localOnly: false,
+      apiKey: 'gsk_super_secret_123',
+      rpmLimit: 30,
+      dailyLimit: 1000,
+    });
+    expect(putProvider.status).toBe(200);
+    expect(JSON.stringify(putProvider.body)).not.toContain('gsk_super_secret_123');
+    expect(putProvider.body.provider.hasApiKey).toBe(true);
+
+    // CSRF check blocks mismatched Origin
+    const csrfBlocked = await agent
+      .post('/api/runs')
+      .set('Origin', 'https://evil.example.com')
+      .set('Host', '127.0.0.1:4310');
+    expect(csrfBlocked.status).toBe(403);
+
+    const runRes = await agent.post('/api/runs');
+    expect(runRes.status).toBe(202);
+
+    const metrics = await agent.get('/api/metrics');
+    expect(metrics.status).toBe(200);
+    expect(metrics.body.jobsByStatus).toBeDefined();
+  });
+});
