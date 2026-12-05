@@ -5,6 +5,7 @@ import { apiClient } from './api/client.js';
 import { AppShell } from './components/AppShell.js';
 import { Skeleton } from './components/ui/States.js';
 import { useSSE } from './hooks/useSSE.js';
+import { ApprovalsPage } from './pages/ApprovalsPage.js';
 import { AuditPage } from './pages/AuditPage.js';
 import { JobDetailPage } from './pages/JobDetailPage.js';
 import { JobsPage } from './pages/JobsPage.js';
@@ -55,15 +56,7 @@ function AuthenticatedRoutes() {
         <Route path="/setup" element={<SetupWizardPage />} />
         <Route path="/jobs" element={<JobsPage />} />
         <Route path="/jobs/:id" element={<JobDetailPage />} />
-        <Route
-          path="/approvals"
-          element={
-            <ModulePendingPage
-              title="Approvals Queue"
-              description="Telegram and dashboard approval queue is implemented in Phase 5."
-            />
-          }
-        />
+        <Route path="/approvals" element={<ApprovalsPage />} />
         <Route
           path="/applications"
           element={

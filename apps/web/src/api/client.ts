@@ -260,6 +260,37 @@ export const apiClient = {
       { method: 'POST' },
     ),
 
+  requestJobApproval: (id: string) =>
+    request<{ approval: Approval }>(`/jobs/${encodeURIComponent(id)}/request-approval`, {
+      method: 'POST',
+    }),
+
+  getApprovals: (status?: Approval['status']) =>
+    request<{
+      approvals: Array<Approval & { job: Job | null; score: JobScore | null }>;
+    }>(status ? `/approvals?status=${encodeURIComponent(status)}` : '/approvals'),
+
+  decideApproval: (id: string, decision: 'approved' | 'skipped') =>
+    request<{ approval: Approval }>(`/approvals/${encodeURIComponent(id)}/decide`, {
+      method: 'POST',
+      body: JSON.stringify({ decision }),
+    }),
+
+  getConnections: () =>
+    request<{
+      telegram: { hasToken: boolean; chatId: string | null; running: boolean };
+      gmail: { configured: boolean; user: string | null };
+      linkedin: { enabled: boolean };
+      inkbox: { enabled: boolean };
+      composio: { enabled: boolean };
+    }>('/connections'),
+
+  linkTelegram: (body: { botToken: string; chatId?: string }) =>
+    request<{ ok: boolean; botUsername?: string }>('/connections/telegram/link', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
   getSources: () =>
     request<{
       sources: Array<{ id: string; name: string; allowedHosts: string[] }>;

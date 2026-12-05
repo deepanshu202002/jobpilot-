@@ -62,6 +62,15 @@ export function JobDetailPage() {
     },
   });
 
+  const requestApprovalMutation = useMutation({
+    mutationFn: () => apiClient.requestJobApproval(id),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['job', id] });
+      void queryClient.invalidateQueries({ queryKey: ['approvals'] });
+      pushToast({ title: 'Sent to approvals queue', variant: 'success' });
+    },
+  });
+
   if (jobQuery.isLoading) return <Skeleton className="h-64" />;
   if (jobQuery.isError) {
     return <ErrorState message={jobQuery.error.message} onRetry={() => void jobQuery.refetch()} />;
@@ -109,6 +118,14 @@ export function JobDetailPage() {
           >
             <Sparkles className="h-3.5 w-3.5" />
             Tailor Resume & Cover Letter
+          </Button>
+          <Button
+            variant="secondary"
+            size="sm"
+            loading={requestApprovalMutation.isPending}
+            onClick={() => requestApprovalMutation.mutate()}
+          >
+            Request Approval
           </Button>
           <Button
             variant="secondary"

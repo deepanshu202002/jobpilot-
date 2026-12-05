@@ -22,6 +22,8 @@ export function SettingsPage() {
   const [apiKeyInput, setApiKeyInput] = useState('');
   const [rpmLimit, setRpmLimit] = useState('30');
   const [dailyLimit, setDailyLimit] = useState('1000');
+  const [tgToken, setTgToken] = useState('');
+  const [tgChatId, setTgChatId] = useState('');
 
   const providersQuery = useQuery({
     queryKey: ['providers'],
@@ -36,6 +38,31 @@ export function SettingsPage() {
   const prefsQuery = useQuery({
     queryKey: ['preferences'],
     queryFn: apiClient.getPreferences,
+  });
+
+  const connectionsQuery = useQuery({
+    queryKey: ['connections'],
+    queryFn: apiClient.getConnections,
+  });
+
+  const linkTgMutation = useMutation({
+    mutationFn: apiClient.linkTelegram,
+    onSuccess: (res) => {
+      setTgToken('');
+      void queryClient.invalidateQueries({ queryKey: ['connections'] });
+      pushToast({
+        title: `Telegram linked (@${res.botUsername ?? 'bot'})`,
+        description: 'Send /start to your bot in Telegram if Chat ID is not yet set.',
+        variant: 'success',
+      });
+    },
+    onError: (err) => {
+      pushToast({
+        title: 'Telegram link failed',
+        description: err instanceof Error ? err.message : 'Error',
+        variant: 'danger',
+      });
+    },
   });
 
   const saveProviderMutation = useMutation({
@@ -303,6 +330,54 @@ export function SettingsPage() {
           </div>
         </Card>
       )}
+
+      <Card
+        title="Telegram Approval Channel"
+        description="Webhook-free long polling via grammy. Create a bot with @BotFather, paste its token, then send /start to the bot."
+      >
+        <div className="mb-3 flex flex-wrap items-center gap-2 text-xs">
+          <Badge variant={connectionsQuery.data?.telegram.hasToken ? 'success' : 'neutral'}>
+            Token: {connectionsQuery.data?.telegram.hasToken ? 'Saved' : 'Not set'}
+          </Badge>
+          <Badge variant={connectionsQuery.data?.telegram.chatId ? 'success' : 'warning'}>
+            Chat ID: {connectionsQuery.data?.telegram.chatId ?? 'Send /start to bot'}
+          </Badge>
+        </div>
+        <form
+          className="grid grid-cols-1 gap-3 sm:grid-cols-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            linkTgMutation.mutate({
+              botToken: tgToken,
+              chatId: tgChatId || undefined,
+            });
+          }}
+        >
+          <Input
+            label="Bot Token"
+            type="password"
+            value={tgToken}
+            onChange={(e) => setTgToken(e.target.value)}
+            placeholder="123456:ABC-DEF..."
+          />
+          <Input
+            label="Chat ID (optional — auto-captured on /start)"
+            value={tgChatId}
+            onChange={(e) => setTgChatId(e.target.value)}
+            placeholder="e.g. 987654321"
+          />
+          <div className="sm:col-span-2">
+            <Button
+              type="submit"
+              size="sm"
+              disabled={!tgToken.trim()}
+              loading={linkTgMutation.isPending}
+            >
+              Verify & Link Telegram Bot
+            </Button>
+          </div>
+        </form>
+      </Card>
 
       <Card title="Data Portability & Reset">
         <div className="flex flex-wrap gap-3">

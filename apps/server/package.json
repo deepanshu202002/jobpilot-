@@ -20,6 +20,7 @@
   },
   "dependencies": {
     "@jobpilot/agents": "workspace:*",
+    "@jobpilot/channels": "workspace:*",
     "@jobpilot/core": "workspace:*",
     "@jobpilot/db": "workspace:*",
     "@jobpilot/llm": "workspace:*",

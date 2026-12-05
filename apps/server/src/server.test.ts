@@ -149,5 +149,24 @@ describe('@jobpilot/server', () => {
     const skipRes = await agent.post(`/api/jobs/${seededJob.job.id}/skip`);
     expect(skipRes.status).toBe(200);
     expect(skipRes.body.job.status).toBe('skipped');
+
+    // Approvals & Connections API
+    const reqApp = await agent.post(`/api/jobs/${seededJob.job.id}/request-approval`);
+    expect(reqApp.status).toBe(201);
+    const approvalId = reqApp.body.approval.id as string;
+
+    const appList = await agent.get('/api/approvals?status=pending');
+    expect(appList.status).toBe(200);
+    expect(appList.body.approvals.some((a: { id: string }) => a.id === approvalId)).toBe(true);
+
+    const decideRes = await agent
+      .post(`/api/approvals/${approvalId}/decide`)
+      .send({ decision: 'approved' });
+    expect(decideRes.status).toBe(200);
+    expect(decideRes.body.approval.status).toBe('approved');
+
+    const connRes = await agent.get('/api/connections');
+    expect(connRes.status).toBe(200);
+    expect(connRes.body.telegram).toBeDefined();
   });
 });

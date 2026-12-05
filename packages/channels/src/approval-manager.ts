@@ -1,0 +1,187 @@
+import {
+  type Approval,
+  ConflictError,
+  ExternalServiceError,
+  type Job,
+  type JobScore,
+  NotFoundError,
+  type Resume,
+} from '@jobpilot/shared';
+import type { AuditLogger, EventBus } from '@jobpilot/core';
+import type { ApprovalRepository, JobRepository } from '@jobpilot/db';
+import { formatMissingDataPrompt, formatOtpPrompt } from './templates.js';
+import type { Channel } from './types.js';
+
+export type ApprovalApprovedCallback = (jobId: string) => Promise<void>;
+
+export class ApprovalManager {
+  private readonly channels: Channel[] = [];
+  private onApproved?: ApprovalApprovedCallback;
+
+  constructor(
+    private readonly deps: {
+      approvalRepo: ApprovalRepository;
+      jobRepo: JobRepository;
+      eventBus: EventBus;
+      auditLogger: AuditLogger;
+    },
+  ) {}
+
+  registerChannel(channel: Channel): void {
+    if (!this.channels.some((c) => c.id === channel.id)) {
+      this.channels.push(channel);
+    }
+  }
+
+  setOnApproved(handler: ApprovalApprovedCallback): void {
+    this.onApproved = handler;
+  }
+
+  async requestApproval(params: {
+    job: Job;
+    score: JobScore | null;
+    resume: Resume | null;
+    channelId?: string;
+  }): Promise<Approval> {
+    const existing = this.deps.approvalRepo.getLatestByJobId(params.job.id);
+    if (existing && existing.status === 'pending') {
+      return existing;
+    }
+
+    const activeChannel =
+      this.channels.find((c) =>
+        params.channelId ? c.id === params.channelId : c.isConfigured(),
+      ) ?? null;
+
+    const approval = this.deps.approvalRepo.create({
+      jobId: params.job.id,
+      channel: activeChannel?.id ?? 'dashboard',
+    });
+
+    this.deps.jobRepo.updateStatus(params.job.id, 'pending_approval');
+
+    if (activeChannel && activeChannel.isConfigured()) {
+      try {
+        const msgRef = await activeChannel.sendApprovalRequest({
+          approvalId: approval.id,
+          job: params.job,
+          score: params.score,
+          resume: params.resume,
+        });
+        if (msgRef) {
+          this.deps.approvalRepo.updateMessageRef(approval.id, msgRef);
+          approval.messageRef = msgRef;
+        }
+      } catch (err) {
+        this.deps.eventBus.emit({
+          type: 'run.log',
+          ts: new Date().toISOString(),
+          runId: null,
+          level: 'warn',
+          stage: 'channel',
+          message: `Channel ${activeChannel.name} send failed (${err instanceof Error ? err.message : String(err)}); approval queued in dashboard.`,
+        });
+      }
+    }
+
+    this.deps.eventBus.emit({
+      type: 'approval.requested',
+      ts: new Date().toISOString(),
+      approvalId: approval.id,
+      jobId: params.job.id,
+    });
+    this.deps.eventBus.emit({
+      type: 'job.updated',
+      ts: new Date().toISOString(),
+      jobId: params.job.id,
+      status: 'pending_approval',
+    });
+    await this.deps.auditLogger.log({
+      actor: 'agent',
+      action: 'approval.requested',
+      target: params.job.id,
+      payload: { approvalId: approval.id, channel: approval.channel },
+    });
+
+    return approval;
+  }
+
+  async decideApproval(approvalId: string, decision: 'approved' | 'skipped'): Promise<Approval> {
+    const existing = this.deps.approvalRepo.getById(approvalId);
+    if (!existing) {
+      throw new NotFoundError('Approval not found');
+    }
+    if (existing.status !== 'pending') {
+      throw new ConflictError(`Approval already ${existing.status}`);
+    }
+
+    const updated = this.deps.approvalRepo.decide(approvalId, decision)!;
+    const nextJobStatus = decision === 'approved' ? 'approved' : 'skipped';
+    this.deps.jobRepo.updateStatus(existing.jobId, nextJobStatus);
+
+    this.deps.eventBus.emit({
+      type: 'approval.decided',
+      ts: new Date().toISOString(),
+      approvalId: updated.id,
+      status: decision,
+    });
+    this.deps.eventBus.emit({
+      type: 'job.updated',
+      ts: new Date().toISOString(),
+      jobId: existing.jobId,
+      status: nextJobStatus,
+    });
+    await this.deps.auditLogger.log({
+      actor: 'user',
+      action: `approval.${decision}`,
+      target: existing.jobId,
+      payload: { approvalId },
+    });
+
+    if (decision === 'approved' && this.onApproved) {
+      await this.onApproved(existing.jobId);
+    }
+
+    return updated;
+  }
+
+  expireStaleApprovals(expiryHours: number): number {
+    const cutoff = new Date(Date.now() - expiryHours * 3600 * 1000).toISOString();
+    return this.deps.approvalRepo.expireOlderThan(cutoff);
+  }
+
+  async notify(message: string): Promise<void> {
+    for (const ch of this.channels) {
+      if (ch.isConfigured()) {
+        try {
+          await ch.sendNotification(message);
+        } catch {
+          // ignore transient offline channel failures during notifications
+        }
+      }
+    }
+  }
+
+  async askMissingField(
+    job: Pick<Job, 'company' | 'title'>,
+    question: string,
+    timeoutMs = 120_000,
+  ): Promise<string> {
+    const ch = this.channels.find((c) => c.isConfigured());
+    if (!ch) {
+      throw new ExternalServiceError(
+        'No interactive chat channel configured to ask for missing form field',
+      );
+    }
+    return ch.askQuestion(formatMissingDataPrompt(job.company, job.title, question), timeoutMs);
+  }
+
+  async askOtp(job: Pick<Job, 'company'>, site: string, timeoutMs = 120_000): Promise<string> {
+    const ch = this.channels.find((c) => c.isConfigured());
+    if (!ch) {
+      throw new ExternalServiceError('No interactive chat channel configured for OTP prompt');
+    }
+    // Never log or persist OTP value
+    return ch.askQuestion(formatOtpPrompt(job.company, site), timeoutMs);
+  }
+}

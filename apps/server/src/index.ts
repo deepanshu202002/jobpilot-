@@ -47,10 +47,15 @@ export async function startServer(options?: { host?: string; port?: number }) {
     const s = app.listen(config.port, config.host, () => resolve(s));
   });
 
+  if (ctx.telegramChannel.getStatus().hasToken) {
+    await ctx.telegramChannel.start();
+  }
+
   ctx.logger.info({ url: `http://${config.host}:${config.port}` }, 'jobpilot server listening');
 
   const shutdown = async () => {
     ctx.scheduler.stopAll();
+    await ctx.telegramChannel.stop();
     server.close(() => {
       ctx.dbHandle.close();
       process.exit(0);

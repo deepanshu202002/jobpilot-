@@ -28,6 +28,7 @@ import { LlmService, seedDefaultProviders } from '@jobpilot/llm';
 import { JobScorer } from '@jobpilot/matching';
 import { EmbeddingService, FactRetriever } from '@jobpilot/rag';
 import { PipelineOrchestrator } from '@jobpilot/agents';
+import { ApprovalManager, TelegramChannel } from '@jobpilot/channels';
 import { type SourceRegistry, createDefaultSourceRegistry } from '@jobpilot/sources';
 import { TailorService } from '@jobpilot/tailor';
 
@@ -47,6 +48,8 @@ export interface ServerContext {
   sourceRegistry: SourceRegistry;
   scorer: JobScorer;
   tailorService: TailorService;
+  approvalManager: ApprovalManager;
+  telegramChannel: TelegramChannel;
   orchestrator: PipelineOrchestrator;
   repos: {
     settings: SettingsRepository;
@@ -132,6 +135,22 @@ export async function createServerContext(
     auditLogger,
   });
 
+  const approvalManager = new ApprovalManager({
+    approvalRepo: repos.approvals,
+    jobRepo: repos.jobs,
+    eventBus,
+    auditLogger,
+  });
+
+  const telegramChannel = new TelegramChannel(
+    repos.settings,
+    vault,
+    async (approvalId, decision) => {
+      await approvalManager.decideApproval(approvalId, decision);
+    },
+  );
+  approvalManager.registerChannel(telegramChannel);
+
   const orchestrator = new PipelineOrchestrator({
     runLock,
     eventBus,
@@ -151,12 +170,27 @@ export async function createServerContext(
           resumes[0];
         if (!resume) return;
         const facts = repos.profile.listFacts().map(({ embedding: _e, ...rest }) => rest);
-        await tailorService.tailorForJob({
+        const profile = repos.profile.getProfile();
+        const tailored = await tailorService.tailorForJob({
           job,
           resume,
-          profile: repos.profile.getProfile(),
+          profile,
           allFacts: facts,
         });
+        if (tailored.document.validationStatus === 'passed') {
+          const latestScore = repos.jobs.getLatestScore(job.id);
+          await approvalManager.requestApproval({
+            job,
+            score: latestScore,
+            resume,
+          });
+        }
+      },
+      onPostScoring: async () => {
+        const prefs = repos.profile.getProfile()?.preferences;
+        approvalManager.expireStaleApprovals(
+          prefs?.approvalExpiryHours ?? config.approvalExpiryHours,
+        );
       },
     },
   });
@@ -177,6 +211,8 @@ export async function createServerContext(
     sourceRegistry,
     scorer,
     tailorService,
+    approvalManager,
+    telegramChannel,
     orchestrator,
     repos,
     triggerRun: async (trigger) => {

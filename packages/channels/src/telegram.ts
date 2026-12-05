@@ -1,0 +1,209 @@
+import { Bot, InlineKeyboard } from 'grammy';
+import type { SecretsVault } from '@jobpilot/core';
+import type { SettingsRepository } from '@jobpilot/db';
+import { formatApprovalText } from './templates.js';
+import type { ApprovalRequestPayload, Channel } from './types.js';
+
+export interface TelegramConfig {
+  token: string;
+  chatId?: string;
+}
+
+export type DecisionHandler = (
+  approvalId: string,
+  decision: 'approved' | 'skipped',
+) => Promise<void>;
+
+export class TelegramChannel implements Channel {
+  readonly id = 'telegram';
+  readonly name = 'Telegram';
+
+  private bot: Bot | null = null;
+  private running = false;
+  private pendingAnswerResolve: ((text: string) => void) | null = null;
+  private pendingAnswerReject: ((err: Error) => void) | null = null;
+
+  constructor(
+    private readonly settingsRepo: SettingsRepository,
+    private readonly vault: SecretsVault,
+    private readonly onDecision: DecisionHandler,
+  ) {}
+
+  private loadConfig(): TelegramConfig | null {
+    const storedToken = this.settingsRepo.get<{ ciphertext: string }>('telegram_bot_token');
+    const token = storedToken?.ciphertext
+      ? this.vault.decrypt(storedToken.ciphertext)
+      : process.env.TELEGRAM_BOT_TOKEN;
+    if (!token) return null;
+
+    const storedChat = this.settingsRepo.get<{ chatId: string }>('telegram_chat_id');
+    const chatId = storedChat?.chatId ?? process.env.TELEGRAM_CHAT_ID;
+    return { token, chatId };
+  }
+
+  isConfigured(): boolean {
+    const cfg = this.loadConfig();
+    return Boolean(cfg?.token && cfg?.chatId);
+  }
+
+  getStatus(): { hasToken: boolean; chatId: string | null; running: boolean } {
+    const cfg = this.loadConfig();
+    return {
+      hasToken: Boolean(cfg?.token),
+      chatId: cfg?.chatId ?? null,
+      running: this.running,
+    };
+  }
+
+  saveCredentials(token: string, chatId?: string): void {
+    this.settingsRepo.set('telegram_bot_token', {
+      ciphertext: this.vault.encrypt(token.trim()),
+    });
+    if (chatId && chatId.trim().length > 0) {
+      this.settingsRepo.set('telegram_chat_id', { chatId: chatId.trim() });
+    }
+  }
+
+  async testConnection(
+    tokenOverride?: string,
+  ): Promise<{ ok: boolean; username?: string; error?: string }> {
+    const cfg = this.loadConfig();
+    const token = tokenOverride?.trim() || cfg?.token;
+    if (!token) {
+      return { ok: false, error: 'Telegram bot token is not configured' };
+    }
+    try {
+      const bot = new Bot(token);
+      const me = await bot.api.getMe();
+      return { ok: true, username: me.username };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  async start(): Promise<void> {
+    if (this.running) return;
+    const cfg = this.loadConfig();
+    if (!cfg?.token) return;
+
+    const bot = new Bot(cfg.token);
+    this.bot = bot;
+
+    bot.command('start', async (ctx) => {
+      const chatId = String(ctx.chat.id);
+      this.settingsRepo.set('telegram_chat_id', { chatId });
+      await ctx.reply(
+        `jobpilot linked to chat ${chatId}. You will receive job approvals and prompts here.`,
+      );
+    });
+
+    bot.command('link', async (ctx) => {
+      const chatId = String(ctx.chat.id);
+      this.settingsRepo.set('telegram_chat_id', { chatId });
+      await ctx.reply(`Linked chat ${chatId} to jobpilot.`);
+    });
+
+    bot.callbackQuery(/^(approve|skip):(.+)$/, async (ctx) => {
+      const action = ctx.match[1] as 'approve' | 'skip';
+      const approvalId = ctx.match[2]!;
+      const decision = action === 'approve' ? 'approved' : 'skipped';
+      try {
+        await this.onDecision(approvalId, decision);
+        await ctx.answerCallbackQuery({
+          text: decision === 'approved' ? 'Approved!' : 'Skipped.',
+        });
+        await ctx.editMessageReplyMarkup({ reply_markup: undefined });
+      } catch (err) {
+        await ctx.answerCallbackQuery({
+          text: err instanceof Error ? err.message : 'Decision failed',
+        });
+      }
+    });
+
+    bot.on('message:text', async (ctx) => {
+      const cfgNow = this.loadConfig();
+      if (cfgNow?.chatId && String(ctx.chat.id) !== cfgNow.chatId) {
+        return;
+      }
+      if (this.pendingAnswerResolve) {
+        const resolve = this.pendingAnswerResolve;
+        this.pendingAnswerResolve = null;
+        this.pendingAnswerReject = null;
+        resolve(ctx.message.text.trim());
+      }
+    });
+
+    bot.catch((err) => {
+      console.error('Telegram bot error:', err.message);
+    });
+
+    this.running = true;
+    // Webhook-free long polling in background
+    void bot.start({ drop_pending_updates: false }).catch(() => {
+      this.running = false;
+    });
+  }
+
+  async stop(): Promise<void> {
+    if (this.pendingAnswerReject) {
+      this.pendingAnswerReject(new Error('Telegram channel stopped'));
+      this.pendingAnswerResolve = null;
+      this.pendingAnswerReject = null;
+    }
+    if (this.bot && this.running) {
+      await this.bot.stop();
+    }
+    this.running = false;
+    this.bot = null;
+  }
+
+  async sendApprovalRequest(payload: ApprovalRequestPayload): Promise<string | null> {
+    const cfg = this.loadConfig();
+    if (!cfg?.token || !cfg.chatId) return null;
+    const bot = this.bot ?? new Bot(cfg.token);
+
+    const keyboard = new InlineKeyboard()
+      .text('Apply', `approve:${payload.approvalId}`)
+      .text('Skip', `skip:${payload.approvalId}`);
+
+    const msg = await bot.api.sendMessage(cfg.chatId, formatApprovalText(payload), {
+      reply_markup: keyboard,
+    });
+    return String(msg.message_id);
+  }
+
+  async sendNotification(message: string): Promise<void> {
+    const cfg = this.loadConfig();
+    if (!cfg?.token || !cfg.chatId) return;
+    const bot = this.bot ?? new Bot(cfg.token);
+    await bot.api.sendMessage(cfg.chatId, message);
+  }
+
+  async askQuestion(prompt: string, timeoutMs = 120_000): Promise<string> {
+    const cfg = this.loadConfig();
+    if (!cfg?.token || !cfg.chatId) {
+      throw new Error('Telegram channel is not linked');
+    }
+    const bot = this.bot ?? new Bot(cfg.token);
+    await bot.api.sendMessage(cfg.chatId, prompt);
+
+    return new Promise<string>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        if (this.pendingAnswerReject) {
+          this.pendingAnswerResolve = null;
+          this.pendingAnswerReject = null;
+          reject(new Error('Timed out waiting for Telegram reply'));
+        }
+      }, timeoutMs);
+
+      this.pendingAnswerResolve = (val: string) => {
+        clearTimeout(timer);
+        resolve(val);
+      };
+      this.pendingAnswerReject = (err: Error) => {
+        clearTimeout(timer);
+        reject(err);
+      };
+    });
+  }
+}

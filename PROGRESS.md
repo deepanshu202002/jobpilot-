@@ -44,10 +44,10 @@ Status legend: `[x]` done | `[~]` in progress | `[ ]` pending | `[!]` blocked
 
 ## Phase 5: Channels and Approvals
 
-- [ ] `packages/channels`: `Channel` interface, notification templates, approval flow with expiry
-- [ ] Telegram bot (`grammy` long polling, inline Apply/Skip buttons, OTP & missing-data replies)
-- [ ] Approvals queue page & SSE real-time updates
-- [ ] Phase 5 tests, lint, typecheck
+- [x] `packages/channels`: `Channel` interface, notification templates, approval flow with expiry
+- [x] Telegram bot (`grammy` long polling, inline Apply/Skip buttons, OTP & missing-data replies)
+- [x] Approvals queue page & SSE real-time updates
+- [x] Phase 5 tests, lint, typecheck
 
 ## Phase 6: Applying
 
