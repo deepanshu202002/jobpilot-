@@ -43,6 +43,16 @@ export async function startServer(options?: { host?: string; port?: number }) {
     }
   });
 
+  // Daily summary at 19:00 local time
+  ctx.scheduler.schedule('daily-summary', '0 19 * * *', async () => {
+    try {
+      const summary = ctx.replyTracker.buildDailySummary();
+      await ctx.approvalManager.notify(summary);
+    } catch (err) {
+      ctx.logger.error({ err }, 'Daily summary dispatch failed');
+    }
+  });
+
   const server = await new Promise<Server>((resolve) => {
     const s = app.listen(config.port, config.host, () => resolve(s));
   });

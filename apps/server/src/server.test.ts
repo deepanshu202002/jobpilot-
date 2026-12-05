@@ -185,5 +185,23 @@ describe('@jobpilot/server', () => {
 
     const appsList = await agent.get('/api/applications');
     expect(appsList.status).toBe(200);
+
+    // Templates, Outreach, and Emails tracking API
+    const tplRes = await agent.post('/api/templates').send({
+      roleTag: 'AI Engineer',
+      subjectTemplate: 'Hello {{company}}',
+      bodyTemplate: 'Applying for {{title}}: {{facts}}',
+    });
+    expect(tplRes.status).toBe(201);
+
+    const outRes = await agent
+      .post(`/api/jobs/${seededJob.job.id}/outreach`)
+      .send({ toEmail: 'recruiter@acme.ai', templateId: tplRes.body.template.id });
+    expect(outRes.status).toBe(201);
+    expect(outRes.body.outreach.status).toBe('drafted');
+
+    const emailsRes = await agent.get('/api/emails');
+    expect(emailsRes.status).toBe(200);
+    expect(emailsRes.body.dailySummary).toContain('jobpilot Daily Summary');
   });
 });

@@ -60,13 +60,13 @@ Status legend: `[x]` done | `[~]` in progress | `[ ]` pending | `[!]` blocked
 
 ## Phase 7: Gmail and Tracking
 
-- [ ] `packages/mail`: Gmail IMAP (`imapflow` + `mailparser`) & OAuth (`googleapis`) client
-- [ ] Gmail job-alert parser source (`gmail-alerts`)
-- [ ] Reply classifier (`interview`, `assessment`, `rejection`, `other`) & application linking
-- [ ] Daily summary notifications
-- [ ] Recruiter outreach templates, JD-adapted drafting (fact-grounded), Gmail draft creation, daily cap
-- [ ] Email Templates & Outreach UI
-- [ ] Phase 7 tests, lint, typecheck
+- [x] `packages/mail`: Gmail IMAP (`imapflow` + `mailparser`) & OAuth (`googleapis`) client
+- [x] Gmail job-alert parser source (`gmail-alerts`)
+- [x] Reply classifier (`interview`, `assessment`, `rejection`, `other`) & application linking
+- [x] Daily summary notifications
+- [x] Recruiter outreach templates, JD-adapted drafting (fact-grounded), Gmail draft creation, daily cap
+- [x] Email Templates & Outreach UI
+- [x] Phase 7 tests, lint, typecheck
 
 ## Phase 8: Optional Plugins
 

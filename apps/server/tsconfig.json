@@ -16,6 +16,7 @@
     { "path": "../../packages/tailor" },
     { "path": "../../packages/channels" },
     { "path": "../../packages/apply" },
+    { "path": "../../packages/mail" },
     { "path": "../../packages/agents" }
   ]
 }

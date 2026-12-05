@@ -25,6 +25,7 @@ import {
   createSqliteDatabase,
 } from '@jobpilot/db';
 import { LlmService, seedDefaultProviders } from '@jobpilot/llm';
+import { GmailAlertsSource, GmailClient, OutreachService, ReplyTracker } from '@jobpilot/mail';
 import { JobScorer } from '@jobpilot/matching';
 import { EmbeddingService, FactRetriever } from '@jobpilot/rag';
 import { PipelineOrchestrator } from '@jobpilot/agents';
@@ -54,6 +55,9 @@ export interface ServerContext {
   browserManager: BrowserManager;
   answerResolver: AnswerBankResolver;
   applicationRunner: ApplicationRunner;
+  gmailClient: GmailClient;
+  replyTracker: ReplyTracker;
+  outreachService: OutreachService;
   orchestrator: PipelineOrchestrator;
   repos: {
     settings: SettingsRepository;
@@ -181,6 +185,30 @@ export async function createServerContext(
     });
   });
 
+  const gmailClient = new GmailClient(repos.settings, vault);
+  sourceRegistry.register(new GmailAlertsSource(gmailClient));
+
+  const replyTracker = new ReplyTracker({
+    gmail: gmailClient,
+    mailRepo: repos.mail,
+    appRepo: repos.applications,
+    jobRepo: repos.jobs,
+    approvalRepo: repos.approvals,
+    llm,
+    approvalManager,
+  });
+
+  const outreachService = new OutreachService({
+    mailRepo: repos.mail,
+    jobRepo: repos.jobs,
+    profileRepo: repos.profile,
+    factRetriever,
+    policyGuard,
+    auditLogger,
+    gmail: gmailClient,
+    llm,
+  });
+
   const orchestrator = new PipelineOrchestrator({
     runLock,
     eventBus,
@@ -222,6 +250,11 @@ export async function createServerContext(
           prefs?.approvalExpiryHours ?? config.approvalExpiryHours,
         );
       },
+      onTrack: async () => {
+        if (gmailClient.isConfigured()) {
+          await replyTracker.syncFromGmail(25);
+        }
+      },
     },
   });
 
@@ -246,6 +279,9 @@ export async function createServerContext(
     browserManager,
     answerResolver,
     applicationRunner,
+    gmailClient,
+    replyTracker,
+    outreachService,
     orchestrator,
     repos,
     triggerRun: async (trigger) => {

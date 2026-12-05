@@ -25,6 +25,7 @@
     "@jobpilot/core": "workspace:*",
     "@jobpilot/db": "workspace:*",
     "@jobpilot/llm": "workspace:*",
+    "@jobpilot/mail": "workspace:*",
     "@jobpilot/matching": "workspace:*",
     "@jobpilot/rag": "workspace:*",
     "@jobpilot/shared": "workspace:*",

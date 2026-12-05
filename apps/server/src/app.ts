@@ -32,6 +32,7 @@ import {
 import { createApplyAndAnswersRouter } from './routes/apply.js';
 import { createApprovalsAndConnectionsRouter } from './routes/approvals.js';
 import { createJobsAndSourcesRouter } from './routes/jobs.js';
+import { createMailAndOutreachRouter } from './routes/mail.js';
 import { createResumesAndFactsRouter } from './routes/resumes-facts.js';
 
 export function createApp(
@@ -143,6 +144,7 @@ export function createApp(
   api.use(createJobsAndSourcesRouter(ctx));
   api.use(createApprovalsAndConnectionsRouter(ctx));
   api.use(createApplyAndAnswersRouter(ctx));
+  api.use(createMailAndOutreachRouter(ctx));
 
   // Setup status
   api.get('/setup/status', (_req, res) => {

@@ -12,7 +12,7 @@ import { AuditPage } from './pages/AuditPage.js';
 import { JobDetailPage } from './pages/JobDetailPage.js';
 import { JobsPage } from './pages/JobsPage.js';
 import { LoginPage } from './pages/LoginPage.js';
-import { ModulePendingPage } from './pages/ModulePendingPage.js';
+import { OutreachPage } from './pages/OutreachPage.js';
 import { OverviewPage } from './pages/OverviewPage.js';
 import { ProfilePage } from './pages/ProfilePage.js';
 import { ResumesPage } from './pages/ResumesPage.js';
@@ -63,15 +63,7 @@ function AuthenticatedRoutes() {
         <Route path="/resumes" element={<ResumesPage />} />
         <Route path="/profile" element={<ProfilePage />} />
         <Route path="/answers" element={<AnswersPage />} />
-        <Route
-          path="/outreach"
-          element={
-            <ModulePendingPage
-              title="Outreach & Mail"
-              description="Gmail alerts, reply classification, and outreach drafts are implemented in Phase 7."
-            />
-          }
-        />
+        <Route path="/outreach" element={<OutreachPage />} />
         <Route path="/audit" element={<AuditPage />} />
         <Route path="/settings" element={<SettingsPage />} />
         <Route path="*" element={<Navigate to="/" replace />} />

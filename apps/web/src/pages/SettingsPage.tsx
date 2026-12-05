@@ -24,6 +24,8 @@ export function SettingsPage() {
   const [dailyLimit, setDailyLimit] = useState('1000');
   const [tgToken, setTgToken] = useState('');
   const [tgChatId, setTgChatId] = useState('');
+  const [gmailUser, setGmailUser] = useState('');
+  const [gmailAppPassword, setGmailAppPassword] = useState('');
   const [loginUrl, setLoginUrl] = useState('https://www.naukri.com');
 
   const providersQuery = useQuery({
@@ -73,6 +75,19 @@ export function SettingsPage() {
         title: 'Browser profile opened',
         description: `Complete one-time sign-in at ${res.url}. Sessions stay inside ~/.jobpilot/browser-profile/.`,
         variant: 'info',
+      });
+    },
+  });
+
+  const gmailMutation = useMutation({
+    mutationFn: apiClient.testGmail,
+    onSuccess: (res) => {
+      if (res.ok) setGmailAppPassword('');
+      void queryClient.invalidateQueries({ queryKey: ['connections'] });
+      pushToast({
+        title: res.ok ? 'Gmail connected' : 'Gmail connection failed',
+        description: res.fixHint ?? res.message,
+        variant: res.ok ? 'success' : 'danger',
       });
     },
   });
@@ -386,6 +401,49 @@ export function SettingsPage() {
               loading={linkTgMutation.isPending}
             >
               Verify & Link Telegram Bot
+            </Button>
+          </div>
+        </form>
+      </Card>
+
+      <Card
+        title="Gmail Integration (Job Alerts, Reply Tracking & Drafts)"
+        description="Uses IMAP with a Google App Password (encrypted at rest). Drafts are never auto-sent."
+      >
+        <div className="mb-3 flex items-center gap-2 text-xs">
+          <Badge variant={connectionsQuery.data?.gmail.configured ? 'success' : 'neutral'}>
+            {connectionsQuery.data?.gmail.configured
+              ? `Connected (${connectionsQuery.data.gmail.user})`
+              : 'Not connected'}
+          </Badge>
+        </div>
+        <form
+          className="grid grid-cols-1 gap-3 sm:grid-cols-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            gmailMutation.mutate({
+              user: gmailUser || undefined,
+              appPassword: gmailAppPassword || undefined,
+            });
+          }}
+        >
+          <Input
+            label="Gmail Address"
+            type="email"
+            value={gmailUser}
+            onChange={(e) => setGmailUser(e.target.value)}
+            placeholder="you@gmail.com"
+          />
+          <Input
+            label="16-Character App Password"
+            type="password"
+            value={gmailAppPassword}
+            onChange={(e) => setGmailAppPassword(e.target.value)}
+            placeholder="xxxx xxxx xxxx xxxx"
+          />
+          <div className="sm:col-span-2">
+            <Button type="submit" size="sm" loading={gmailMutation.isPending}>
+              Test & Save Gmail Connection
             </Button>
           </div>
         </form>

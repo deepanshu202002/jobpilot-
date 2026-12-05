@@ -1,11 +1,13 @@
+import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, ExternalLink, RefreshCw, SkipForward, Sparkles } from 'lucide-react';
+import { ArrowLeft, ExternalLink, Mail, RefreshCw, SkipForward, Sparkles } from 'lucide-react';
 import { Link, useParams } from 'react-router-dom';
 import { apiClient } from '../api/client.js';
 import { Badge } from '../components/ui/Badge.js';
 import { Button } from '../components/ui/Button.js';
 import { Card } from '../components/ui/Card.js';
 import { DiffViewer } from '../components/ui/DiffViewer.js';
+import { Input } from '../components/ui/Input.js';
 import { PdfPreview } from '../components/ui/PdfPreview.js';
 import { ScoreRing } from '../components/ui/ScoreRing.js';
 import { ErrorState, Skeleton } from '../components/ui/States.js';
@@ -15,6 +17,7 @@ export function JobDetailPage() {
   const { id = '' } = useParams();
   const queryClient = useQueryClient();
   const pushToast = useUiStore((s) => s.pushToast);
+  const [recruiterEmail, setRecruiterEmail] = useState('');
 
   const jobQuery = useQuery({
     queryKey: ['job', id],
@@ -68,6 +71,28 @@ export function JobDetailPage() {
       void queryClient.invalidateQueries({ queryKey: ['job', id] });
       void queryClient.invalidateQueries({ queryKey: ['approvals'] });
       pushToast({ title: 'Sent to approvals queue', variant: 'success' });
+    },
+  });
+
+  const outreachMutation = useMutation({
+    mutationFn: () => apiClient.draftOutreach(id, { toEmail: recruiterEmail.trim() }),
+    onSuccess: (res) => {
+      setRecruiterEmail('');
+      void queryClient.invalidateQueries({ queryKey: ['outreach'] });
+      pushToast({
+        title: 'Recruiter outreach drafted',
+        description: res.outreach.gmailDraftId
+          ? `Saved in Gmail Drafts (${res.outreach.gmailDraftId})`
+          : 'Saved locally in Outreach & Mail.',
+        variant: 'success',
+      });
+    },
+    onError: (err) => {
+      pushToast({
+        title: 'Outreach draft failed',
+        description: err instanceof Error ? err.message : 'Error',
+        variant: 'danger',
+      });
     },
   });
 
@@ -233,6 +258,39 @@ export function JobDetailPage() {
           </div>
         </Card>
       )}
+
+      <Card
+        title="Draft Recruiter Email"
+        description="Adapts your role template using verified facts only; saved as a draft (never auto-sent)."
+      >
+        <form
+          className="flex flex-wrap items-end gap-3"
+          onSubmit={(e) => {
+            e.preventDefault();
+            outreachMutation.mutate();
+          }}
+        >
+          <div className="min-w-[260px] flex-1">
+            <Input
+              label="Recruiter / Hiring Email"
+              type="email"
+              value={recruiterEmail}
+              onChange={(e) => setRecruiterEmail(e.target.value)}
+              placeholder="recruiter@company.com"
+            />
+          </div>
+          <Button
+            type="submit"
+            variant="secondary"
+            size="md"
+            disabled={!recruiterEmail.trim()}
+            loading={outreachMutation.isPending}
+          >
+            <Mail className="h-3.5 w-3.5" />
+            Draft Outreach Email
+          </Button>
+        </form>
+      </Card>
 
       <Card title="Job Description">
         <pre className="whitespace-pre-wrap font-sans text-xs leading-relaxed text-fg">

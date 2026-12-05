@@ -6,12 +6,16 @@ import type {
   AuditLogEntry,
   AuthLoginInput,
   AuthMe,
+  EmailRecord,
+  EmailTemplate,
+  EmailTemplateInput,
   ErrorEnvelope,
   FactInput,
   FactKind,
   Job,
   JobScore,
   JobStatus,
+  Outreach,
   Profile,
   ProfileFact,
   ProfileInput,
@@ -323,6 +327,42 @@ export const apiClient = {
       method: 'POST',
       body: JSON.stringify({ url }),
     }),
+
+  testGmail: (body?: { user?: string; appPassword?: string }) =>
+    request<{ ok: boolean; message: string; fixHint?: string }>('/connections/gmail/test', {
+      method: 'POST',
+      body: JSON.stringify(body ?? {}),
+    }),
+
+  getTemplates: () => request<{ templates: EmailTemplate[] }>('/templates'),
+
+  createTemplate: (input: EmailTemplateInput) =>
+    request<{ template: EmailTemplate }>('/templates', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+
+  deleteTemplate: (id: string) =>
+    request<{ deleted: boolean }>(`/templates/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
+  getOutreach: () => request<{ outreach: Array<Outreach & { job: Job | null }> }>('/outreach'),
+
+  draftOutreach: (jobId: string, body: { toEmail: string; templateId?: string }) =>
+    request<{ outreach: Outreach; subject: string; body: string }>(
+      `/jobs/${encodeURIComponent(jobId)}/outreach`,
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
+
+  decideOutreach: (id: string, decision: 'approved' | 'discarded') =>
+    request<{ outreach: Outreach }>(`/outreach/${encodeURIComponent(id)}/decide`, {
+      method: 'POST',
+      body: JSON.stringify({ decision }),
+    }),
+
+  getEmails: () => request<{ emails: EmailRecord[]; dailySummary: string }>('/emails'),
+
+  syncEmails: () =>
+    request<{ synced: number; emails: EmailRecord[] }>('/emails/sync', { method: 'POST' }),
 
   getSources: () =>
     request<{

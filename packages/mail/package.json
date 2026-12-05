@@ -1,0 +1,36 @@
+{
+  "name": "@jobpilot/mail",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -b",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@jobpilot/channels": "workspace:*",
+    "@jobpilot/core": "workspace:*",
+    "@jobpilot/db": "workspace:*",
+    "@jobpilot/llm": "workspace:*",
+    "@jobpilot/rag": "workspace:*",
+    "@jobpilot/shared": "workspace:*",
+    "@jobpilot/sources": "workspace:*",
+    "googleapis": "^144.0.0",
+    "imapflow": "^1.0.171",
+    "mailparser": "^3.7.2",
+    "zod": "^3.24.1"
+  },
+  "devDependencies": {
+    "@types/mailparser": "^3.4.6"
+  }
+}
