@@ -76,6 +76,15 @@ describe('@jobpilot/web UI E2E', () => {
     await page.getByRole('link', { name: 'Settings' }).click();
     await page.getByRole('heading', { name: 'Settings' }).waitFor();
 
+    // Verify inline provider Edit flow updates model ID on the card
+    await page.getByRole('button', { name: 'Edit' }).first().click();
+    await page.getByLabel('Model ID (Ollama (Local))').fill('llama3.2:3b');
+    await page.getByRole('button', { name: 'Save Changes' }).click();
+    await page
+      .getByText(/llama3\.2:3b/)
+      .first()
+      .waitFor({ timeout: 5_000 });
+
     expect(pageErrors).toEqual([]);
   }, 60_000);
 });

@@ -17,13 +17,15 @@ export function seedDefaultProviders(
 ): void {
   const existing = providerRepo.list();
   if (existing.length > 0) {
-    const retiredGroq = existing.find(
-      (p) => p.id === 'groq' && p.model === 'llama-3.3-70b-versatile',
+    const legacyGroq = existing.find(
+      (p) =>
+        p.id === 'groq' &&
+        (p.model === 'llama-3.3-70b-versatile' || p.model === 'llama-3.1-8b-instant'),
     );
-    if (retiredGroq) {
+    if (legacyGroq) {
       providerRepo.upsert({
-        ...retiredGroq,
-        model: 'llama-3.1-8b-instant',
+        ...legacyGroq,
+        model: 'openai/gpt-oss-120b',
       });
     }
     return;

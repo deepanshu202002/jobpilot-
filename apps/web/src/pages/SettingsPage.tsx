@@ -25,6 +25,11 @@ export function SettingsPage() {
   const [priorityInput, setPriorityInput] = useState(defaultPreset.isLocal ? '1' : '0');
   const [apiKeyInput, setApiKeyInput] = useState('');
   const [availableModels, setAvailableModels] = useState<string[]>([]);
+  const [editingProviderId, setEditingProviderId] = useState<string | null>(null);
+  const [editModel, setEditModel] = useState('');
+  const [editPriority, setEditPriority] = useState('0');
+  const [editApiKey, setEditApiKey] = useState('');
+  const [editModelsList, setEditModelsList] = useState<string[]>([]);
   const [rpmLimit, setRpmLimit] = useState(String(defaultPreset.suggestedRpmLimit));
   const [dailyLimit, setDailyLimit] = useState(String(defaultPreset.suggestedDailyLimit));
   const [tgToken, setTgToken] = useState('');
@@ -123,6 +128,8 @@ export function SettingsPage() {
     mutationFn: (input: ProviderConfigInput) => apiClient.saveProvider(input),
     onSuccess: () => {
       setApiKeyInput('');
+      setEditApiKey('');
+      setEditingProviderId(null);
       void queryClient.invalidateQueries({ queryKey: ['providers'] });
       pushToast({ title: 'Provider saved', variant: 'success' });
     },
@@ -147,20 +154,32 @@ export function SettingsPage() {
   });
 
   const listModelsMutation = useMutation({
-    mutationFn: (id: string) => apiClient.listProviderModels(id),
-    onSuccess: (res) => {
+    mutationFn: ({ id }: { id: string; target: 'inline' | 'preset' }) =>
+      apiClient.listProviderModels(id),
+    onSuccess: (res, vars) => {
       if (res.ok && res.models.length > 0) {
-        setAvailableModels(res.models);
-        if (!res.models.includes(modelInput.trim())) {
-          setModelInput(res.models[0]!);
+        if (vars.target === 'inline') {
+          setEditModelsList(res.models);
+          if (!res.models.includes(editModel.trim())) {
+            setEditModel(res.models[0]!);
+          }
+        } else {
+          setAvailableModels(res.models);
+          if (!res.models.includes(modelInput.trim())) {
+            setModelInput(res.models[0]!);
+          }
         }
         pushToast({
           title: `Found ${res.models.length} models`,
-          description: 'Pick any model chip below, then click Save Provider Configuration.',
+          description: 'Click any model chip, then click Save.',
           variant: 'success',
         });
       } else {
-        setAvailableModels([]);
+        if (vars.target === 'inline') {
+          setEditModelsList([]);
+        } else {
+          setAvailableModels([]);
+        }
         pushToast({
           title: 'No chat models returned',
           description:
@@ -234,71 +253,181 @@ export function SettingsPage() {
         <div className="space-y-3">
           {providers.map((p) => {
             const todayUsage = usageList.find((u) => u.providerId === p.id);
+            const isEditing = editingProviderId === p.id;
             return (
-              <div
-                key={p.id}
-                className="flex flex-wrap items-center justify-between gap-3 rounded-sm border border-border p-3"
-              >
-                <div className="space-y-1">
-                  <div className="flex items-center gap-2">
-                    <span className="text-sm font-semibold">{p.name}</span>
-                    <Badge variant={p.localOnly ? 'success' : 'info'}>
-                      {p.localOnly ? 'Local' : 'Cloud'}
-                    </Badge>
-                    <Badge variant={p.enabled ? 'success' : 'neutral'}>
-                      {p.enabled ? `Priority ${p.priority}` : 'Disabled'}
-                    </Badge>
+              <div key={p.id} className="space-y-3 rounded-sm border border-border p-3">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="space-y-1">
+                    <div className="flex items-center gap-2">
+                      <span className="text-sm font-semibold">{p.name}</span>
+                      <Badge variant={p.localOnly ? 'success' : 'info'}>
+                        {p.localOnly ? 'Local' : 'Cloud'}
+                      </Badge>
+                      <Badge variant={p.enabled ? 'success' : 'neutral'}>
+                        {p.enabled ? `Priority ${p.priority}` : 'Disabled'}
+                      </Badge>
+                    </div>
+                    <p className="font-mono text-xs text-fg-muted">
+                      {p.model} · {p.baseUrl}
+                    </p>
+                    <p className="text-xs text-fg-muted">
+                      Today: {todayUsage?.requests ?? 0}/{p.dailyLimit} reqs ·{' '}
+                      {todayUsage?.tokens ?? 0} tokens · {todayUsage?.errors ?? 0} errors
+                    </p>
                   </div>
-                  <p className="font-mono text-xs text-fg-muted">
-                    {p.model} · {p.baseUrl}
-                  </p>
-                  <p className="text-xs text-fg-muted">
-                    Today: {todayUsage?.requests ?? 0}/{p.dailyLimit} reqs ·{' '}
-                    {todayUsage?.tokens ?? 0} tokens · {todayUsage?.errors ?? 0} errors
-                  </p>
+
+                  <div className="flex items-center gap-2">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => {
+                        if (isEditing) {
+                          setEditingProviderId(null);
+                          return;
+                        }
+                        setEditingProviderId(p.id);
+                        setEditModel(p.model);
+                        setEditPriority(String(p.priority));
+                        setEditApiKey('');
+                        setEditModelsList([]);
+                      }}
+                    >
+                      {isEditing ? 'Close' : 'Edit'}
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      loading={testProviderMutation.isPending}
+                      onClick={() => testProviderMutation.mutate(p.id)}
+                    >
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                      Test
+                    </Button>
+                    <Switch
+                      checked={p.enabled}
+                      onCheckedChange={(enabled) =>
+                        saveProviderMutation.mutate({
+                          id: p.id,
+                          name: p.name,
+                          baseUrl: p.baseUrl,
+                          model: p.model,
+                          embeddingModel: p.embeddingModel,
+                          priority: p.priority,
+                          enabled,
+                          localOnly: p.localOnly,
+                          rpmLimit: p.rpmLimit,
+                          dailyLimit: p.dailyLimit,
+                        })
+                      }
+                    />
+                  </div>
                 </div>
 
-                <div className="flex items-center gap-2">
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => {
-                      setSelectedPresetId(p.id);
-                      setModelInput(p.model);
-                      setPriorityInput(String(p.priority));
-                      setRpmLimit(String(p.rpmLimit));
-                      setDailyLimit(String(p.dailyLimit));
-                    }}
-                  >
-                    Edit
-                  </Button>
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    loading={testProviderMutation.isPending}
-                    onClick={() => testProviderMutation.mutate(p.id)}
-                  >
-                    <CheckCircle2 className="h-3.5 w-3.5" />
-                    Test
-                  </Button>
-                  <Switch
-                    checked={p.enabled}
-                    onCheckedChange={(enabled) =>
-                      saveProviderMutation.mutate({
-                        id: p.id,
-                        name: p.name,
-                        baseUrl: p.baseUrl,
-                        model: p.model,
-                        embeddingModel: p.embeddingModel,
-                        priority: p.priority,
-                        enabled,
-                        localOnly: p.localOnly,
-                        rpmLimit: p.rpmLimit,
-                        dailyLimit: p.dailyLimit,
-                      })
-                    }
-                  />
-                </div>
+                {isEditing && (
+                  <div className="space-y-3 border-t border-border pt-3">
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                      <div className="sm:col-span-2">
+                        <div className="flex items-end gap-2">
+                          <div className="flex-1">
+                            <Input
+                              id={`edit-model-${p.id}`}
+                              label={`Model ID (${p.name})`}
+                              value={editModel}
+                              onChange={(e) => setEditModel(e.target.value)}
+                              placeholder={p.model}
+                            />
+                          </div>
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            size="sm"
+                            loading={listModelsMutation.isPending}
+                            onClick={() =>
+                              listModelsMutation.mutate({ id: p.id, target: 'inline' })
+                            }
+                          >
+                            Fetch Models
+                          </Button>
+                        </div>
+                      </div>
+                      <Input
+                        id={`edit-priority-${p.id}`}
+                        label="Priority (0 = first)"
+                        type="number"
+                        min={0}
+                        max={1000}
+                        value={editPriority}
+                        onChange={(e) => setEditPriority(e.target.value)}
+                      />
+                    </div>
+
+                    {editModelsList.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5">
+                        {editModelsList.slice(0, 12).map((m) => (
+                          <button
+                            key={m}
+                            type="button"
+                            onClick={() => setEditModel(m)}
+                            className={`rounded-sm border px-2 py-0.5 font-mono text-[11px] transition-colors ${
+                              editModel === m
+                                ? 'border-accent bg-accent/15 text-fg'
+                                : 'border-border bg-surface text-fg-muted hover:text-fg'
+                            }`}
+                          >
+                            {m}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    <div className="flex flex-wrap items-end gap-3">
+                      <div className="min-w-[220px] flex-1">
+                        <Input
+                          id={`edit-apikey-${p.id}`}
+                          label="Replace API Key (optional)"
+                          type="password"
+                          value={editApiKey}
+                          onChange={(e) => setEditApiKey(e.target.value)}
+                          placeholder="Leave blank to keep existing key"
+                        />
+                      </div>
+                      <Button
+                        type="button"
+                        size="sm"
+                        loading={saveProviderMutation.isPending}
+                        onClick={() =>
+                          saveProviderMutation.mutate({
+                            id: p.id,
+                            name: p.name,
+                            baseUrl: p.baseUrl,
+                            model: editModel.trim() || p.model,
+                            embeddingModel: p.embeddingModel,
+                            priority: Number.isFinite(Number(editPriority))
+                              ? Number(editPriority)
+                              : p.priority,
+                            enabled: true,
+                            localOnly: p.localOnly,
+                            apiKey: editApiKey.trim() || undefined,
+                            rpmLimit: p.rpmLimit,
+                            dailyLimit: p.dailyLimit,
+                          })
+                        }
+                      >
+                        Save Changes
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => setEditingProviderId(null)}
+                      >
+                        Cancel
+                      </Button>
+                    </div>
+                  </div>
+                )}
               </div>
             );
           })}
@@ -385,7 +514,7 @@ export function SettingsPage() {
                   size="sm"
                   className="mb-5"
                   loading={listModelsMutation.isPending}
-                  onClick={() => listModelsMutation.mutate(preset.id)}
+                  onClick={() => listModelsMutation.mutate({ id: preset.id, target: 'preset' })}
                 >
                   Fetch Models
                 </Button>

@@ -63,7 +63,7 @@ function todayKey(): string {
 }
 
 function extractJsonText(raw: string): string {
-  const trimmed = raw.trim();
+  const trimmed = raw.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
   const fenceMatch = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
   if (fenceMatch?.[1]) {
     return fenceMatch[1].trim();
@@ -303,7 +303,9 @@ export class LlmService {
       const page = await client.models.list();
       const models = page.data
         .map((m) => m.id)
-        .filter((id) => !/whisper|tts|embedding|embed|guard|moderation|dall-e|sora/i.test(id))
+        .filter(
+          (id) => !/whisper|tts|orpheus|embedding|embed|guard|moderation|dall-e|sora/i.test(id),
+        )
         .slice(0, 30);
       return { ok: true, models };
     } catch (err) {
