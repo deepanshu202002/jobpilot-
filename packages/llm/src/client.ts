@@ -218,11 +218,11 @@ export class LlmService {
     throw new ExternalServiceError('All LLM providers failed', { errors });
   }
 
-  async completeJson<T>(
+  async completeJson<TSchema extends z.ZodTypeAny>(
     options: LlmCompletionOptions,
-    schema: z.ZodType<T>,
+    schema: TSchema,
     maxRepairAttempts = 2,
-  ): Promise<{ data: T; model: string; providerId: string; tokensUsed: number }> {
+  ): Promise<{ data: z.output<TSchema>; model: string; providerId: string; tokensUsed: number }> {
     let totalTokens = 0;
     let lastRaw = '';
     let lastErr = '';
@@ -238,7 +238,7 @@ export class LlmService {
         const validated = schema.safeParse(parsedJson);
         if (validated.success) {
           return {
-            data: validated.data,
+            data: validated.data as z.output<TSchema>,
             model: res.model,
             providerId: res.providerId,
             tokensUsed: totalTokens,

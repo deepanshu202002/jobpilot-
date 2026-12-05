@@ -22,15 +22,19 @@
     "@jobpilot/core": "workspace:*",
     "@jobpilot/db": "workspace:*",
     "@jobpilot/llm": "workspace:*",
+    "@jobpilot/rag": "workspace:*",
     "@jobpilot/shared": "workspace:*",
     "express": "^5.0.1",
     "express-rate-limit": "^7.5.0",
+    "file-type": "^19.6.0",
     "helmet": "^8.0.0",
+    "multer": "^1.4.5-lts.1",
     "pino": "^9.6.0",
     "zod": "^3.24.1"
   },
   "devDependencies": {
     "@types/express": "^5.0.0",
+    "@types/multer": "^1.4.12",
     "@types/supertest": "^6.0.2",
     "supertest": "^7.0.0",
     "tsx": "^4.19.2"

@@ -5,6 +5,7 @@
     { "path": "packages/core" },
     { "path": "packages/db" },
     { "path": "packages/llm" },
+    { "path": "packages/rag" },
     { "path": "apps/server" },
     { "path": "apps/cli" }
   ]

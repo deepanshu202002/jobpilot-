@@ -9,7 +9,10 @@ import { AuditPage } from './pages/AuditPage.js';
 import { LoginPage } from './pages/LoginPage.js';
 import { ModulePendingPage } from './pages/ModulePendingPage.js';
 import { OverviewPage } from './pages/OverviewPage.js';
+import { ProfilePage } from './pages/ProfilePage.js';
+import { ResumesPage } from './pages/ResumesPage.js';
 import { SettingsPage } from './pages/SettingsPage.js';
+import { SetupWizardPage } from './pages/SetupWizardPage.js';
 import { useUiStore } from './store/ui.js';
 
 const queryClient = new QueryClient({
@@ -47,15 +50,7 @@ function AuthenticatedRoutes() {
     <AppShell>
       <Routes>
         <Route path="/" element={<OverviewPage />} />
-        <Route
-          path="/setup"
-          element={
-            <ModulePendingPage
-              title="Setup Wizard"
-              description="Step-by-step onboarding (provider test, resume upload, facts review, preferences, Gmail, Telegram) is implemented in Phase 2."
-            />
-          }
-        />
+        <Route path="/setup" element={<SetupWizardPage />} />
         <Route
           path="/jobs"
           element={
@@ -83,24 +78,8 @@ function AuthenticatedRoutes() {
             />
           }
         />
-        <Route
-          path="/resumes"
-          element={
-            <ModulePendingPage
-              title="Resume Vault"
-              description="PDF/DOCX resume upload & parsing is implemented in Phase 2."
-            />
-          }
-        />
-        <Route
-          path="/profile"
-          element={
-            <ModulePendingPage
-              title="Profile & Facts"
-              description="Profile & verified facts editor is implemented in Phase 2."
-            />
-          }
-        />
+        <Route path="/resumes" element={<ResumesPage />} />
+        <Route path="/profile" element={<ProfilePage />} />
         <Route
           path="/answers"
           element={

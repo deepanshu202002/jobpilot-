@@ -3,12 +3,16 @@ import type {
   AuthLoginInput,
   AuthMe,
   ErrorEnvelope,
+  FactInput,
+  FactKind,
   Profile,
+  ProfileFact,
   ProfileInput,
   ProfilePreferences,
   ProviderConfig,
   ProviderConfigInput,
   ProviderUsage,
+  Resume,
   RunRecord,
   SetupStatus,
 } from '@jobpilot/shared';
@@ -154,4 +158,45 @@ export const apiClient = {
       method: 'POST',
       body: JSON.stringify({ confirm: 'WIPE_ALL_DATA' }),
     }),
+
+  getResumes: () => request<{ resumes: Resume[] }>('/resumes'),
+
+  uploadResume: (formData: FormData) =>
+    request<{ resume: Resume; factsExtracted: number; usedFallbackParser: boolean }>('/resumes', {
+      method: 'POST',
+      body: formData,
+    }),
+
+  updateResume: (id: string, patch: { roleTag?: string; label?: string; isDefault?: boolean }) =>
+    request<{ resume: Resume }>(`/resumes/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+
+  deleteResume: (id: string) =>
+    request<{ deleted: boolean }>(`/resumes/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
+  reparseResume: (id: string) =>
+    request<{ resume: Resume; factsExtracted: number; usedFallbackParser: boolean }>(
+      `/resumes/${encodeURIComponent(id)}/reparse`,
+      { method: 'POST' },
+    ),
+
+  getFacts: (kind?: FactKind) =>
+    request<{ facts: ProfileFact[] }>(kind ? `/facts?kind=${encodeURIComponent(kind)}` : '/facts'),
+
+  createFact: (input: FactInput) =>
+    request<{ fact: ProfileFact }>('/facts', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+
+  updateFact: (id: string, patch: Partial<FactInput>) =>
+    request<{ fact: ProfileFact }>(`/facts/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+
+  deleteFact: (id: string) =>
+    request<{ deleted: boolean }>(`/facts/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 };

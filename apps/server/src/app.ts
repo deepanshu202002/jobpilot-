@@ -29,6 +29,7 @@ import {
   errorMiddleware,
   parseBody,
 } from './middleware.js';
+import { createResumesAndFactsRouter } from './routes/resumes-facts.js';
 
 export function createApp(
   ctx: ServerContext,
@@ -135,6 +136,7 @@ export function createApp(
 
   // Protected routes below
   api.use(requireAuth);
+  api.use(createResumesAndFactsRouter(ctx));
 
   // Setup status
   api.get('/setup/status', (_req, res) => {

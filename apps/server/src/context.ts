@@ -25,6 +25,7 @@ import {
   createSqliteDatabase,
 } from '@jobpilot/db';
 import { LlmService, seedDefaultProviders } from '@jobpilot/llm';
+import { EmbeddingService, FactRetriever } from '@jobpilot/rag';
 
 export interface ServerContext {
   config: AppConfig;
@@ -37,6 +38,8 @@ export interface ServerContext {
   scheduler: Scheduler;
   auditLogger: AuditLogger;
   llm: LlmService;
+  embeddings: EmbeddingService;
+  factRetriever: FactRetriever;
   repos: {
     settings: SettingsRepository;
     providers: ProviderRepository;
@@ -108,6 +111,8 @@ export async function createServerContext(
   });
 
   const llm = new LlmService(repos.providers, repos.settings, vault, eventBus);
+  const embeddings = new EmbeddingService(repos.providers, repos.settings, vault);
+  const factRetriever = new FactRetriever(repos.profile, embeddings);
 
   return {
     config,
@@ -120,6 +125,8 @@ export async function createServerContext(
     scheduler,
     auditLogger,
     llm,
+    embeddings,
+    factRetriever,
     repos,
   };
 }

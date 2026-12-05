@@ -16,12 +16,12 @@ Status legend: `[x]` done | `[~]` in progress | `[ ]` pending | `[!]` blocked
 
 ## Phase 2: Profile and RAG
 
-- [ ] Resume upload (PDF via `unpdf`/`pdf-parse`, DOCX via `mammoth`), validation (size, magic bytes, filename sanitization)
-- [ ] LLM structured resume extraction & profile facts extraction
-- [ ] `packages/rag`: embedding service (Ollama / cloud), vector store (`sqlite-vec` with cosine fallback + pgvector), fact retrieval, citation checker
-- [ ] Profile & Facts editor API + UI, Resume Vault UI
-- [ ] Setup Wizard UI (7-step guided onboarding)
-- [ ] Phase 2 tests, lint, typecheck
+- [x] Resume upload (PDF via `unpdf`/`pdf-parse`, DOCX via `mammoth`), validation (size, magic bytes, filename sanitization)
+- [x] LLM structured resume extraction & profile facts extraction
+- [x] `packages/rag`: embedding service (Ollama / cloud), vector store (`sqlite-vec` with cosine fallback + pgvector), fact retrieval, citation checker
+- [x] Profile & Facts editor API + UI, Resume Vault UI
+- [x] Setup Wizard UI (7-step guided onboarding)
+- [x] Phase 2 tests, lint, typecheck
 
 ## Phase 3: Discovery and Scoring
 

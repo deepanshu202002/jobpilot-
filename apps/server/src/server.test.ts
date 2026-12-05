@@ -96,5 +96,25 @@ describe('@jobpilot/server', () => {
     const metrics = await agent.get('/api/metrics');
     expect(metrics.status).toBe(200);
     expect(metrics.body.jobsByStatus).toBeDefined();
+
+    // Facts CRUD
+    const factRes = await agent.post('/api/facts').send({
+      kind: 'experience',
+      text: 'Designed distributed RAG retrieval at Acme Corp (2024)',
+      structured: { company: 'Acme Corp' },
+    });
+    expect(factRes.status).toBe(201);
+    const factId = factRes.body.fact.id as string;
+
+    const factsList = await agent.get('/api/facts');
+    expect(factsList.status).toBe(200);
+    expect(factsList.body.facts.some((f: { id: string }) => f.id === factId)).toBe(true);
+
+    // Upload validation rejects fake PDF magic bytes
+    const fakePdf = await agent
+      .post('/api/resumes')
+      .field('roleTag', 'AI Engineer')
+      .attach('file', Buffer.from('NOT_A_REAL_PDF'), 'spoofed.pdf');
+    expect(fakePdf.status).toBe(400);
   });
 });
