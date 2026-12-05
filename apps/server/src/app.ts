@@ -223,6 +223,12 @@ export function createApp(
     res.json(result);
   });
 
+  api.get('/providers/:id/models', async (req, res) => {
+    const id = String(req.params.id);
+    const result = await ctx.llm.listModels(id);
+    res.json(result);
+  });
+
   api.get('/providers/usage', (req, res) => {
     const day = typeof req.query.day === 'string' ? req.query.day : undefined;
     res.json({ usage: ctx.repos.providers.listUsage(day) });

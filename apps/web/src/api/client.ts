@@ -118,6 +118,11 @@ export const apiClient = {
       fixHint?: string;
     }>(`/providers/${encodeURIComponent(id)}/test`, { method: 'POST' }),
 
+  listProviderModels: (id: string) =>
+    request<{ ok: boolean; models: string[]; message?: string }>(
+      `/providers/${encodeURIComponent(id)}/models`,
+    ),
+
   getProviderUsage: (day?: string) =>
     request<{ usage: ProviderUsage[] }>(
       day ? `/providers/usage?day=${encodeURIComponent(day)}` : '/providers/usage',

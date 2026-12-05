@@ -24,6 +24,7 @@ export function SettingsPage() {
   const [modelInput, setModelInput] = useState(defaultPreset.defaultModel);
   const [priorityInput, setPriorityInput] = useState(defaultPreset.isLocal ? '1' : '0');
   const [apiKeyInput, setApiKeyInput] = useState('');
+  const [availableModels, setAvailableModels] = useState<string[]>([]);
   const [rpmLimit, setRpmLimit] = useState(String(defaultPreset.suggestedRpmLimit));
   const [dailyLimit, setDailyLimit] = useState(String(defaultPreset.suggestedDailyLimit));
   const [tgToken, setTgToken] = useState('');
@@ -142,6 +143,31 @@ export function SettingsPage() {
         description: res.fixHint ?? res.message,
         variant: res.ok ? 'success' : 'danger',
       });
+    },
+  });
+
+  const listModelsMutation = useMutation({
+    mutationFn: (id: string) => apiClient.listProviderModels(id),
+    onSuccess: (res) => {
+      if (res.ok && res.models.length > 0) {
+        setAvailableModels(res.models);
+        if (!res.models.includes(modelInput.trim())) {
+          setModelInput(res.models[0]!);
+        }
+        pushToast({
+          title: `Found ${res.models.length} models`,
+          description: 'Pick any model chip below, then click Save Provider Configuration.',
+          variant: 'success',
+        });
+      } else {
+        setAvailableModels([]);
+        pushToast({
+          title: 'No chat models returned',
+          description:
+            res.message ?? 'Verify API key or check model permissions in provider console.',
+          variant: 'warning',
+        });
+      }
     },
   });
 
@@ -308,6 +334,7 @@ export function SettingsPage() {
               onChange={(e) => {
                 const nextId = e.target.value;
                 setSelectedPresetId(nextId);
+                setAvailableModels([]);
                 const next = PROVIDER_PRESETS.find((x) => x.id === nextId);
                 if (next) {
                   setModelInput(next.defaultModel);
@@ -340,13 +367,49 @@ export function SettingsPage() {
             hint={preset.freeTierHint}
           />
 
-          <Input
-            label="Model ID"
-            value={modelInput}
-            onChange={(e) => setModelInput(e.target.value)}
-            placeholder={preset.defaultModel}
-            hint="Editable if a provider changes or deprecates a model ID."
-          />
+          <div className="space-y-1.5">
+            <div className="flex items-end gap-2">
+              <div className="flex-1">
+                <Input
+                  label="Model ID"
+                  value={modelInput}
+                  onChange={(e) => setModelInput(e.target.value)}
+                  placeholder={preset.defaultModel}
+                  hint="Editable if a provider changes or deprecates a model ID."
+                />
+              </div>
+              {providers.some((p) => p.id === preset.id) && (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  className="mb-5"
+                  loading={listModelsMutation.isPending}
+                  onClick={() => listModelsMutation.mutate(preset.id)}
+                >
+                  Fetch Models
+                </Button>
+              )}
+            </div>
+            {availableModels.length > 0 && (
+              <div className="flex flex-wrap gap-1.5 pt-1">
+                {availableModels.slice(0, 12).map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => setModelInput(m)}
+                    className={`rounded-sm border px-2 py-0.5 font-mono text-[11px] transition-colors ${
+                      modelInput === m
+                        ? 'border-accent bg-accent/15 text-fg'
+                        : 'border-border bg-surface text-fg-muted hover:text-fg'
+                    }`}
+                  >
+                    {m}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
 
           <Input
             label="Priority (lower = tried first)"

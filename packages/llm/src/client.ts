@@ -287,6 +287,34 @@ export class LlmService {
     });
   }
 
+  async listModels(
+    providerId: string,
+  ): Promise<{ ok: boolean; models: string[]; message?: string }> {
+    const provider = this.providerRepo.getById(providerId);
+    if (!provider) {
+      return { ok: false, models: [], message: `Provider ${providerId} not found` };
+    }
+    const apiKey = resolveProviderApiKey(provider, this.vault, this.settingsRepo);
+    if (!apiKey) {
+      return { ok: false, models: [], message: 'API key not configured' };
+    }
+    try {
+      const client = this.clientFactory(provider, apiKey);
+      const page = await client.models.list();
+      const models = page.data
+        .map((m) => m.id)
+        .filter((id) => !/whisper|tts|embedding|embed|guard|moderation|dall-e|sora/i.test(id))
+        .slice(0, 30);
+      return { ok: true, models };
+    } catch (err) {
+      return {
+        ok: false,
+        models: [],
+        message: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
   async testProvider(providerId: string): Promise<ProviderTestResult> {
     const provider = this.providerRepo.getById(providerId);
     if (!provider) {
@@ -321,6 +349,15 @@ export class LlmService {
         fixHint = `Ollama does not appear to be running at ${provider.baseUrl}. Start Ollama ("ollama serve") and pull the model ("ollama pull ${provider.model}").`;
       } else if (provider.localOnly && /404|model/i.test(msg)) {
         fixHint = `Model "${provider.model}" may not be pulled in Ollama. Run: ollama pull ${provider.model}`;
+      } else if (!provider.localOnly && /404|does not exist|model/i.test(msg)) {
+        const available = await this.listModels(provider.id);
+        if (available.ok && available.models.length > 0) {
+          fixHint = `Available models for your key: ${available.models.slice(0, 8).join(', ')}. Click Edit and paste one into Model ID.`;
+        } else if (available.ok) {
+          fixHint = `Your API key authenticated, but 0 chat models are enabled on this project/account. Check model permissions in your ${provider.name} console.`;
+        } else {
+          fixHint = `Could not list models (${available.message ?? 'unknown error'}). Verify your API key matches ${provider.name}.`;
+        }
       } else if (/401|key|auth/i.test(msg)) {
         fixHint = 'Verify your API key in Settings or .env.';
       }
