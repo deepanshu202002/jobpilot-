@@ -27,6 +27,7 @@
     "@jobpilot/rag": "workspace:*",
     "@jobpilot/shared": "workspace:*",
     "@jobpilot/sources": "workspace:*",
+    "@jobpilot/tailor": "workspace:*",
     "express": "^5.0.1",
     "express-rate-limit": "^7.5.0",
     "file-type": "^19.6.0",

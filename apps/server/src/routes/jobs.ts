@@ -1,6 +1,8 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { Router } from 'express';
 import { z } from 'zod';
-import { NotFoundError, jobQuerySchema } from '@jobpilot/shared';
+import { NotFoundError, ValidationError, jobQuerySchema } from '@jobpilot/shared';
 import { DEFAULT_SOURCES_CONFIG } from '@jobpilot/agents';
 import type { SourcesConfig } from '@jobpilot/sources';
 import type { ServerContext } from '../context.js';
@@ -101,6 +103,55 @@ export function createJobsAndSourcesRouter(ctx: ServerContext): Router {
     });
 
     res.json({ job });
+  });
+
+  router.post('/jobs/:id/tailor', async (req, res) => {
+    const id = String(req.params.id);
+    const job = ctx.repos.jobs.getById(id);
+    if (!job) throw new NotFoundError('Job not found');
+
+    const resumes = ctx.repos.profile.listResumes();
+    if (resumes.length === 0) {
+      throw new ValidationError('Upload at least one base resume before tailoring.');
+    }
+    const latestScore = ctx.repos.jobs.getLatestScore(id);
+    const chosenResume =
+      (latestScore?.resumeId ? resumes.find((r) => r.id === latestScore.resumeId) : null) ??
+      resumes.find((r) => r.isDefault) ??
+      resumes[0]!;
+
+    const facts = ctx.repos.profile.listFacts().map(({ embedding: _e, ...rest }) => rest);
+    const result = await ctx.tailorService.tailorForJob({
+      job,
+      resume: chosenResume,
+      profile: ctx.repos.profile.getProfile(),
+      allFacts: facts,
+    });
+
+    res.json({
+      tailoredDocument: result.document,
+      violations: result.violations,
+    });
+  });
+
+  router.get('/outputs/:kind/:filename', (req, res) => {
+    const kind = String(req.params.kind);
+    const filename = path.basename(String(req.params.filename));
+    const baseDir =
+      kind === 'pdfs'
+        ? ctx.config.paths.pdfsDir
+        : kind === 'screenshots'
+          ? ctx.config.paths.screenshotsDir
+          : null;
+    if (!baseDir) {
+      throw new ValidationError('Invalid output kind');
+    }
+    const resolvedBase = path.resolve(baseDir);
+    const targetPath = path.resolve(resolvedBase, filename);
+    if (!targetPath.startsWith(resolvedBase + path.sep) || !fs.existsSync(targetPath)) {
+      throw new NotFoundError('Output file not found');
+    }
+    res.sendFile(targetPath);
   });
 
   router.get('/sources', (_req, res) => {

@@ -1,10 +1,12 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, ExternalLink, RefreshCw, SkipForward } from 'lucide-react';
+import { ArrowLeft, ExternalLink, RefreshCw, SkipForward, Sparkles } from 'lucide-react';
 import { Link, useParams } from 'react-router-dom';
 import { apiClient } from '../api/client.js';
 import { Badge } from '../components/ui/Badge.js';
 import { Button } from '../components/ui/Button.js';
 import { Card } from '../components/ui/Card.js';
+import { DiffViewer } from '../components/ui/DiffViewer.js';
+import { PdfPreview } from '../components/ui/PdfPreview.js';
 import { ScoreRing } from '../components/ui/ScoreRing.js';
 import { ErrorState, Skeleton } from '../components/ui/States.js';
 import { useUiStore } from '../store/ui.js';
@@ -25,9 +27,28 @@ export function JobDetailPage() {
     onSuccess: (res) => {
       void queryClient.invalidateQueries({ queryKey: ['job', id] });
       void queryClient.invalidateQueries({ queryKey: ['jobs'] });
+      pushToast({ title: `Scored ${res.score.score}/100`, variant: 'success' });
+    },
+  });
+
+  const tailorMutation = useMutation({
+    mutationFn: () => apiClient.tailorJob(id),
+    onSuccess: (res) => {
+      void queryClient.invalidateQueries({ queryKey: ['job', id] });
       pushToast({
-        title: `Scored ${res.score.score}/100`,
-        variant: 'success',
+        title:
+          res.tailoredDocument.validationStatus === 'passed'
+            ? 'Tailored documents generated & verified'
+            : 'Tailoring failed grounding check',
+        description: res.violations.length > 0 ? res.violations[0] : undefined,
+        variant: res.tailoredDocument.validationStatus === 'passed' ? 'success' : 'danger',
+      });
+    },
+    onError: (err) => {
+      pushToast({
+        title: 'Tailoring failed',
+        description: err instanceof Error ? err.message : 'Error',
+        variant: 'danger',
       });
     },
   });
@@ -49,7 +70,7 @@ export function JobDetailPage() {
   const data = jobQuery.data;
   if (!data) return null;
 
-  const { job, latestScore, chosenResume } = data;
+  const { job, latestScore, chosenResume, tailoredDocument } = data;
 
   return (
     <div className="space-y-6">
@@ -80,6 +101,14 @@ export function JobDetailPage() {
           >
             <RefreshCw className="h-3.5 w-3.5" />
             Re-score
+          </Button>
+          <Button
+            size="sm"
+            loading={tailorMutation.isPending}
+            onClick={() => tailorMutation.mutate()}
+          >
+            <Sparkles className="h-3.5 w-3.5" />
+            Tailor Resume & Cover Letter
           </Button>
           <Button
             variant="secondary"
@@ -137,6 +166,53 @@ export function JobDetailPage() {
                 </ul>
               </div>
             )}
+          </div>
+        </Card>
+      )}
+
+      {tailoredDocument && (
+        <Card
+          title="Tailored Resume & Cover Letter"
+          description={`Generated ${new Date(tailoredDocument.createdAt).toLocaleString()}`}
+          actions={
+            <div className="flex items-center gap-2">
+              {tailoredDocument.isStale && (
+                <Badge variant="warning">Stale (Facts Edited — Re-tailor)</Badge>
+              )}
+              <Badge
+                variant={tailoredDocument.validationStatus === 'passed' ? 'success' : 'danger'}
+              >
+                Grounding: {tailoredDocument.validationStatus}
+              </Badge>
+            </div>
+          }
+        >
+          <div className="space-y-5">
+            <DiffViewer
+              original={chosenResume?.parsed ?? null}
+              tailored={tailoredDocument.content}
+            />
+
+            <div className="border-t border-border pt-4">
+              <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-fg-muted">
+                Tailored Cover Letter
+              </h3>
+              <div className="space-y-2 text-xs leading-relaxed text-fg">
+                {tailoredDocument.content.coverLetterParagraphs.map((p, i) => (
+                  <p key={i}>
+                    {p.text}{' '}
+                    <span className="font-mono text-[10px] text-accent">
+                      [{p.factIds.map((fid) => fid.slice(0, 6)).join(',')}]
+                    </span>
+                  </p>
+                ))}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-4 border-t border-border pt-4 lg:grid-cols-2">
+              <PdfPreview title="Tailored Resume PDF" filePath={tailoredDocument.resumePdfPath} />
+              <PdfPreview title="Cover Letter PDF" filePath={tailoredDocument.coverLetterPdfPath} />
+            </div>
           </div>
         </Card>
       )}

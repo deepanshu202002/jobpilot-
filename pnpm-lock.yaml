@@ -64,6 +64,9 @@ importers:
       '@jobpilot/shared':
         specifier: workspace:*
         version: link:../../packages/shared
+      '@jobpilot/tailor':
+        specifier: workspace:*
+        version: link:../../packages/tailor
       commander:
         specifier: ^13.0.0
         version: 13.1.0
@@ -97,6 +100,9 @@ importers:
       '@jobpilot/sources':
         specifier: workspace:*
         version: link:../../packages/sources
+      '@jobpilot/tailor':
+        specifier: workspace:*
+        version: link:../../packages/tailor
       express:
         specifier: ^5.0.1
         version: 5.3.0
@@ -381,6 +387,33 @@ importers:
       '@jobpilot/shared':
         specifier: workspace:*
         version: link:../shared
+      zod:
+        specifier: ^3.24.1
+        version: 3.25.76
+
+  packages/tailor:
+    dependencies:
+      '@jobpilot/core':
+        specifier: workspace:*
+        version: link:../core
+      '@jobpilot/db':
+        specifier: workspace:*
+        version: link:../db
+      '@jobpilot/llm':
+        specifier: workspace:*
+        version: link:../llm
+      '@jobpilot/matching':
+        specifier: workspace:*
+        version: link:../matching
+      '@jobpilot/rag':
+        specifier: workspace:*
+        version: link:../rag
+      '@jobpilot/shared':
+        specifier: workspace:*
+        version: link:../shared
+      playwright:
+        specifier: ^1.49.1
+        version: 1.65.2
       zod:
         specifier: ^3.24.1
         version: 3.25.76
@@ -5561,6 +5594,22 @@ packages:
       }
     engines: { node: '>= 6' }
 
+  playwright-core@1.65.2:
+    resolution:
+      {
+        integrity: sha512-aHu9F46Mx5ha9iiB+VLZMUUtex3PBw4am9MHptc0IXaJhz++6YXsH96eEyThwCwMkIUiB8TdZcwXqnb3xKDzmA==,
+      }
+    engines: { node: '>=20' }
+    hasBin: true
+
+  playwright@1.65.2:
+    resolution:
+      {
+        integrity: sha512-Bfg9lfUnqknFzjWrvz2GMckl656TWYwDHiR+T8MQK1V+Sp1D+ODuxpcsnMQ31BYH+LBiKs6kXRMInesqO8F41w==,
+      }
+    engines: { node: '>=20' }
+    hasBin: true
+
   postcss-import@15.1.0:
     resolution:
       {
@@ -10118,6 +10167,12 @@ snapshots:
       thread-stream: 3.2.0
 
   pirates@4.0.7: {}
+
+  playwright-core@1.65.2: {}
+
+  playwright@1.65.2:
+    dependencies:
+      playwright-core: 1.65.2
 
   postcss-import@15.1.0(postcss@8.5.34):
     dependencies:

@@ -14,6 +14,7 @@ describe('@jobpilot/cli', () => {
         'reset-passcode',
         'export-data',
         'run-once',
+        'eval',
       ]),
     );
   });

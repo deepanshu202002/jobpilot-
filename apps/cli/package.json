@@ -20,6 +20,7 @@
     "@jobpilot/llm": "workspace:*",
     "@jobpilot/server": "workspace:*",
     "@jobpilot/shared": "workspace:*",
+    "@jobpilot/tailor": "workspace:*",
     "commander": "^13.0.0",
     "zod": "^3.24.1"
   }

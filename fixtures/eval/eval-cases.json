@@ -1,0 +1,98 @@
+{
+  "matchingCases": [
+    {
+      "id": "ai-engineer-match",
+      "job": {
+        "title": "Senior AI Engineer",
+        "location": "Remote",
+        "remote": true,
+        "salaryText": "$180,000",
+        "description": "Build TypeScript AI agents, RAG pipelines, and LLM evaluation harnesses."
+      },
+      "targetRoles": ["AI Engineer"],
+      "dealBreakers": ["security clearance"],
+      "expectedPass": true
+    },
+    {
+      "id": "dealbreaker-clearance",
+      "job": {
+        "title": "AI Engineer",
+        "location": "Virginia",
+        "remote": false,
+        "salaryText": "$170,000",
+        "description": "Active TS/SCI security clearance required for defense modeling."
+      },
+      "targetRoles": ["AI Engineer"],
+      "dealBreakers": ["security clearance"],
+      "expectedPass": false
+    }
+  ],
+  "groundingCases": [
+    {
+      "id": "grounded-resume",
+      "facts": [
+        {
+          "id": "f1",
+          "kind": "experience",
+          "text": "Senior Engineer at Nova Labs (2022 - 2025): Reduced API latency by 40% using TypeScript and Redis.",
+          "structured": { "company": "Nova Labs", "title": "Senior Engineer" }
+        },
+        {
+          "id": "f2",
+          "kind": "skill",
+          "text": "TypeScript, Node.js, PostgreSQL, Redis",
+          "structured": {}
+        }
+      ],
+      "content": {
+        "headline": "AI Engineer",
+        "summary": [{ "text": "Reduced API latency by 40% using TypeScript.", "factIds": ["f1"] }],
+        "skills": [{ "text": "TypeScript, Node.js, PostgreSQL", "factIds": ["f2"] }],
+        "experience": [
+          {
+            "company": "Nova Labs",
+            "title": "Senior Engineer",
+            "dates": "2022 - 2025",
+            "factId": "f1",
+            "bullets": [{ "text": "Reduced API latency by 40% using Redis.", "factIds": ["f1"] }]
+          }
+        ],
+        "projects": [],
+        "education": [],
+        "coverLetterParagraphs": [
+          { "text": "Excited to join Acme AI as an AI Engineer.", "factIds": ["f1"] }
+        ]
+      },
+      "expectedValid": true
+    },
+    {
+      "id": "hallucinated-metric-and-employer",
+      "facts": [
+        {
+          "id": "f1",
+          "kind": "experience",
+          "text": "Software Engineer at Nova Labs (2022 - 2025): Built TypeScript APIs.",
+          "structured": { "company": "Nova Labs", "title": "Software Engineer" }
+        }
+      ],
+      "content": {
+        "headline": "AI Engineer",
+        "summary": [{ "text": "Scaled Kubernetes clusters by 95%.", "factIds": ["f1"] }],
+        "skills": [],
+        "experience": [
+          {
+            "company": "Google",
+            "title": "Staff Engineer",
+            "dates": "2020 - 2025",
+            "factId": "f1",
+            "bullets": [{ "text": "Built TypeScript APIs.", "factIds": ["f1"] }]
+          }
+        ],
+        "projects": [],
+        "education": [],
+        "coverLetterParagraphs": []
+      },
+      "expectedValid": false
+    }
+  ]
+}

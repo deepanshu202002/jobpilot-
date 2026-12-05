@@ -13,6 +13,7 @@
     { "path": "../../packages/rag" },
     { "path": "../../packages/sources" },
     { "path": "../../packages/matching" },
+    { "path": "../../packages/tailor" },
     { "path": "../../packages/agents" }
   ]
 }

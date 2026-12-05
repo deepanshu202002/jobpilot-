@@ -11,6 +11,7 @@
     { "path": "../../packages/db" },
     { "path": "../../packages/llm" },
     { "path": "../../packages/agents" },
+    { "path": "../../packages/tailor" },
     { "path": "../../apps/server" }
   ]
 }

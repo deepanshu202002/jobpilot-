@@ -29,6 +29,7 @@ import { JobScorer } from '@jobpilot/matching';
 import { EmbeddingService, FactRetriever } from '@jobpilot/rag';
 import { PipelineOrchestrator } from '@jobpilot/agents';
 import { type SourceRegistry, createDefaultSourceRegistry } from '@jobpilot/sources';
+import { TailorService } from '@jobpilot/tailor';
 
 export interface ServerContext {
   config: AppConfig;
@@ -45,6 +46,7 @@ export interface ServerContext {
   factRetriever: FactRetriever;
   sourceRegistry: SourceRegistry;
   scorer: JobScorer;
+  tailorService: TailorService;
   orchestrator: PipelineOrchestrator;
   repos: {
     settings: SettingsRepository;
@@ -121,6 +123,15 @@ export async function createServerContext(
   const factRetriever = new FactRetriever(repos.profile, embeddings);
   const sourceRegistry = createDefaultSourceRegistry(policyGuard);
   const scorer = new JobScorer(repos.jobs, llm, embeddings);
+  const tailorService = new TailorService({
+    jobRepo: repos.jobs,
+    llm,
+    factRetriever,
+    pdfsDir: config.paths.pdfsDir,
+    eventBus,
+    auditLogger,
+  });
+
   const orchestrator = new PipelineOrchestrator({
     runLock,
     eventBus,
@@ -131,6 +142,23 @@ export async function createServerContext(
     settingsRepo: repos.settings,
     sourceRegistry,
     scorer,
+    hooks: {
+      onJobScored: async (job, _score, resumeId) => {
+        const resumes = repos.profile.listResumes();
+        const resume =
+          (resumeId ? resumes.find((r) => r.id === resumeId) : null) ??
+          resumes.find((r) => r.isDefault) ??
+          resumes[0];
+        if (!resume) return;
+        const facts = repos.profile.listFacts().map(({ embedding: _e, ...rest }) => rest);
+        await tailorService.tailorForJob({
+          job,
+          resume,
+          profile: repos.profile.getProfile(),
+          allFacts: facts,
+        });
+      },
+    },
   });
 
   const ctx: ServerContext = {
@@ -148,6 +176,7 @@ export async function createServerContext(
     factRetriever,
     sourceRegistry,
     scorer,
+    tailorService,
     orchestrator,
     repos,
     triggerRun: async (trigger) => {

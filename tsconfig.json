@@ -8,6 +8,7 @@
     { "path": "packages/rag" },
     { "path": "packages/sources" },
     { "path": "packages/matching" },
+    { "path": "packages/tailor" },
     { "path": "packages/agents" },
     { "path": "apps/server" },
     { "path": "apps/cli" }

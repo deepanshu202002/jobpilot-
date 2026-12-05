@@ -11,6 +11,7 @@ import {
   resetPasscode,
   startServer,
 } from '@jobpilot/server';
+import { runEvalSuite } from '@jobpilot/tailor';
 
 export function buildCli(): Command {
   const program = new Command();
@@ -201,6 +202,24 @@ export function buildCli(): Command {
         console.log(`Run ${runId} completed:`, JSON.stringify(stats));
       } finally {
         ctx.dbHandle.close();
+      }
+    });
+
+  program
+    .command('eval')
+    .description('Run prompt and grounding evaluation suite against fixtures/')
+    .option('-f, --file <path>', 'Eval fixture JSON path')
+    .action(async (opts: { file?: string }) => {
+      const __dirname = path.dirname(fileURLToPath(import.meta.url));
+      const defaultPath = path.resolve(__dirname, '../../../fixtures/eval/eval-cases.json');
+      const target = opts.file ? path.resolve(opts.file) : defaultPath;
+      const result = await runEvalSuite(target);
+      for (const d of result.details) {
+        console.log(`${d.ok ? '[PASS]' : '[FAIL]'} ${d.id}: ${d.note}`);
+      }
+      console.log(`Eval summary: ${result.passed}/${result.total} passed`);
+      if (result.failed > 0) {
+        process.exitCode = 1;
       }
     });
 

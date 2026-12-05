@@ -254,6 +254,12 @@ export const apiClient = {
       method: 'POST',
     }),
 
+  tailorJob: (id: string) =>
+    request<{ tailoredDocument: TailoredDocument; violations: string[] }>(
+      `/jobs/${encodeURIComponent(id)}/tailor`,
+      { method: 'POST' },
+    ),
+
   getSources: () =>
     request<{
       sources: Array<{ id: string; name: string; allowedHosts: string[] }>;

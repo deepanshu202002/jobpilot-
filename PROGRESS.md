@@ -35,12 +35,12 @@ Status legend: `[x]` done | `[~]` in progress | `[ ]` pending | `[!]` blocked
 
 ## Phase 4: Tailoring
 
-- [ ] `packages/tailor`: RAG-grounded resume rewriter & cover-letter writer
-- [ ] Strict fact-grounding validator (citation check + entity/employer/title/date/number/skill/credential verification) + retry loop
-- [ ] HTML templates + Playwright `page.pdf()` renderer + stale document marking on fact edits
-- [ ] DiffViewer & PdfPreview components integrated into Job Detail
-- [ ] Eval suite (`fixtures/` + CLI/CI eval runner)
-- [ ] Phase 4 tests, lint, typecheck
+- [x] `packages/tailor`: RAG-grounded resume rewriter & cover-letter writer
+- [x] Strict fact-grounding validator (citation check + entity/employer/title/date/number/skill/credential verification) + retry loop
+- [x] HTML templates + Playwright `page.pdf()` renderer + stale document marking on fact edits
+- [x] DiffViewer & PdfPreview components integrated into Job Detail
+- [x] Eval suite (`fixtures/` + CLI/CI eval runner)
+- [x] Phase 4 tests, lint, typecheck
 
 ## Phase 5: Channels and Approvals
 
