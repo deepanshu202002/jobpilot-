@@ -78,7 +78,7 @@ Status legend: `[x]` done | `[~]` in progress | `[ ]` pending | `[!]` blocked
 
 ## Phase 9: Hardening & Documentation
 
-- [ ] `Dockerfile`, `docker-compose.yml`, `.dockerignore`
-- [ ] `.github/workflows/ci.yml`, `release.yml`, issue/PR templates, Dependabot, `CHANGELOG.md`
-- [ ] Full docs (`ARCHITECTURE.md`, `DECISIONS.md`, `API.md`, `SECURITY.md`, `ADDING-A-SOURCE.md`, `ADDING-AN-APPLIER.md`, `PROVIDERS.md`, `TROUBLESHOOTING.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `README.md`)
-- [ ] Security audit, gitleaks check, `pnpm audit`, full end-to-end verification
+- [x] `Dockerfile`, `docker-compose.yml`, `.dockerignore`
+- [x] `.github/workflows/ci.yml`, `release.yml`, issue/PR templates, Dependabot, `CHANGELOG.md`
+- [x] Full docs (`ARCHITECTURE.md`, `DECISIONS.md`, `API.md`, `SECURITY.md`, `ADDING-A-SOURCE.md`, `ADDING-AN-APPLIER.md`, `PROVIDERS.md`, `TROUBLESHOOTING.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `README.md`)
+- [x] Security audit, gitleaks check, `pnpm audit`, full end-to-end verification

@@ -1,0 +1,81 @@
+import fs from 'node:fs';
+import type { Server } from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { chromium } from 'playwright';
+import { afterEach, describe, expect, it } from 'vitest';
+import { loadConfig } from '@jobpilot/core';
+import { resetPasscode } from './auth.js';
+import { createApp } from './app.js';
+import { createServerContext } from './context.js';
+
+describe('@jobpilot/web UI E2E', () => {
+  const cleanups: Array<() => Promise<void> | void> = [];
+
+  afterEach(async () => {
+    while (cleanups.length > 0) {
+      await cleanups.pop()?.();
+    }
+  });
+
+  it('logs in through the React UI, visits Setup Wizard, Jobs, Approvals, and Settings', async () => {
+    const __dirname = path.dirname(fileURLToPath(import.meta.url));
+    const webDistDir = path.resolve(__dirname, '../../web/dist');
+    if (!fs.existsSync(path.join(webDistDir, 'index.html'))) {
+      throw new Error('apps/web/dist must be built before running UI E2E test');
+    }
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'jp-ui-e2e-'));
+    const config = loadConfig({ homeOverride: tmpDir });
+    const ctx = await createServerContext(config, {
+      disableKeytar: true,
+      disableFileLogs: true,
+    });
+    const passcode = resetPasscode(ctx.repos.settings, ctx.repos.sessions);
+    const { app } = createApp(ctx, { webDistDir });
+
+    const server = await new Promise<Server>((resolve) => {
+      const s = app.listen(0, '127.0.0.1', () => resolve(s));
+    });
+    const addr = server.address() as { port: number };
+    const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+    const browser = await chromium.launch({ headless: true });
+
+    cleanups.push(async () => {
+      await browser.close();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      ctx.scheduler.stopAll();
+      ctx.dbHandle.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 3 });
+    });
+
+    const pageErrors: string[] = [];
+    const page = await browser.newPage();
+    page.on('pageerror', (e) => pageErrors.push(e.message));
+
+    await page.goto(baseUrl, { waitUntil: 'networkidle' });
+    await page.getByLabel('Dashboard Passcode').fill(passcode);
+    await page.getByRole('button', { name: /Unlock Dashboard/i }).click();
+
+    await page.getByRole('heading', { name: 'Overview' }).waitFor({ timeout: 10_000 });
+    expect(await page.getByText('DRY-RUN MODE (SAFE)').isVisible()).toBe(true);
+
+    // Navigate to Setup Wizard
+    await page.getByText('Finish Setup Wizard').click();
+    await page.getByRole('heading', { name: 'Setup Wizard' }).waitFor();
+
+    // Navigate to Jobs, Approvals, Settings
+    await page.getByRole('link', { name: 'Jobs' }).click();
+    await page.getByRole('heading', { name: /Discovered Jobs/i }).waitFor();
+
+    await page.getByRole('link', { name: 'Approvals' }).click();
+    await page.getByRole('heading', { name: /Approvals Queue/i }).waitFor();
+
+    await page.getByRole('link', { name: 'Settings' }).click();
+    await page.getByRole('heading', { name: 'Settings' }).waitFor();
+
+    expect(pageErrors).toEqual([]);
+  }, 60_000);
+});

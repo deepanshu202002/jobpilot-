@@ -1,36 +1,100 @@
 # jobpilot Architecture
 
-> Living document maintained alongside implementation. Every package and file's responsibility is documented here.
+Every package and file in the monorepo has a single clear responsibility:
 
-## High-Level Design
+## User Data Directory (`~/.jobpilot/` or `JOBPILOT_HOME`)
 
-`jobpilot` is a local-first, single-user autonomous job-application system structured as a pnpm TypeScript monorepo. All user state lives outside the repository in `~/.jobpilot/` (`JOBPILOT_HOME`):
+- `jobpilot.db` — SQLite database (WAL mode, foreign keys enabled).
+- `resumes/` — Uploaded original PDF/DOCX resumes.
+- `outputs/pdfs/` — Tailored resumes and cover letters rendered by Playwright.
+- `outputs/screenshots/` — Full-page dry-run and submitted ATS screenshots.
+- `browser-profile/` — Dedicated Playwright persistent Chromium profile.
+- `logs/` — Structured Pino JSON logs (`jobpilot.log`).
+- `backups/` — Pre-migration and nightly/manual SQLite backups.
 
-- `~/.jobpilot/jobpilot.db` — SQLite database (or optional PostgreSQL via `DATABASE_URL`)
-- `~/.jobpilot/resumes/` — Uploaded original resumes (PDF/DOCX)
-- `~/.jobpilot/outputs/` — Tailored PDFs, cover letters, and dry-run application screenshots
-- `~/.jobpilot/browser-profile/` — Dedicated Playwright persistent Chromium profile (never the user's primary browser)
-- `~/.jobpilot/logs/` — Structured Pino logs
-- `~/.jobpilot/backups/` — Nightly SQLite backups
+## Packages
 
-## Package Boundaries
+### `packages/shared`
 
-- `packages/shared`: Single source of truth for Zod schemas, TypeScript types, constants, and `AppError` hierarchy. Browser-safe (zero Node builtins).
-- `packages/core`: Environment/config loader, AES-256-GCM secrets vault (`keytar` OS keychain + env fallback), `PolicyGuard`, Pino audit logger, `EventBus`, `RunLock`, `croner` scheduler wrapper.
-- `packages/db`: Drizzle ORM schema (SQLite & Postgres compatible), SQL migrations, repository layer, transaction helpers, nightly backup, dev fixtures seed.
-- `packages/llm`: Provider registry (Ollama default, Groq, OpenRouter, NVIDIA NIM, Google Gemini, OpenAI, Anthropic), OpenAI-compatible client, ordered failover, token-bucket/RPM rate limiter, daily usage counters, structured-output JSON repair-retry helper.
-- `packages/rag`: Embedding service, vector store (`sqlite-vec` with in-process cosine fallback; `pgvector` for Postgres), profile fact retrieval, citation checker.
-- `packages/sources`: `JobSource` adapter interface, canonical job normalizer, `dedupe_hash`, SSRF/allowlist guard, and adapters (Greenhouse, Lever, Ashby, Adzuna, Remotive, Gmail alerts, Naukri, Cuttshort, optional LinkedIn).
-- `packages/matching`: Cheap keyword + embedding prefilter, LLM scorer (0–100, reasons, hard mismatches), best-resume selector.
-- `packages/tailor`: Fact-grounded resume rewriter, cover-letter writer, strict citation/entity grounding validator, HTML templates, Playwright `page.pdf()` renderer.
-- `packages/apply`: Persistent browser manager, URL allowlist guard, ATS appliers (Greenhouse, Lever, Workday-assisted), form-field mapper, Answer Bank resolver, dry-run engine, screenshot capture.
-- `packages/channels`: `Channel` interface, Telegram (`grammy` long polling), optional Inkbox SDK plugin, notification templates, approval flow, OTP/missing-data prompt manager.
-- `packages/mail`: Gmail IMAP (`imapflow` + `mailparser`) & OAuth (`googleapis`) client, job-alert parser, reply classifier, Gmail draft creator.
-- `packages/plugins`: Plugin registry & optional Composio (`@composio/core`) application logger.
-- `packages/agents`: `AgentRuntime` abstraction, Pi (`@earendil-works/pi-agent-core`) adapter, pipeline orchestrator, and 5 narrow agents (Scout, Matcher, Tailor, Applier, Tracker) driven by `skills/*.md`.
+Browser-safe single source of truth for Zod schemas, TypeScript types, constants, and `AppError` classes (`constants.ts`, `errors.ts`, `schemas.ts`).
+
+### `packages/core`
+
+Runtime infrastructure:
+
+- `config.ts`: Loads `.env` and resolves `JOBPILOT_HOME` paths.
+- `secrets.ts`: AES-256-GCM encryption/decryption (`SecretsVault`), master key via `keytar` OS keychain with `JOBPILOT_MASTER_KEY` / `.master.key` fallback, and recursive `redactSecrets`.
+- `policy-guard.ts`: `PolicyGuard` enforcing SSRF/URL allowlists, per-tool rate limits, daily application/outreach caps, dry-run default, approval checks, and `UNTRUSTED_DATA` wrapping.
+- `audit.ts`, `logger.ts`, `event-bus.ts`, `run-lock.ts`, `scheduler.ts`: Audit persistence, Pino logging, SSE `EventBus`, single-run lock, and `croner` scheduler.
+
+### `packages/db`
+
+Persistence layer (`schema.ts`, `migrations.ts`, `client.ts`, `repositories/*`):
+
+- All 18 SQLite/Drizzle tables, automatic pre-migration backup, online `.backup()`, and typed repositories (`settings`, `providers`, `profile`, `jobs`, `approvals`, `applications`, `answers`, `mail`, `runs`, `sessions`, `data-lifecycle`).
+
+### `packages/llm`
+
+- `registry.ts`: Provider presets, default Ollama seeding, encrypted API key storage/resolution.
+- `rate-limiter.ts`: Sliding-window per-minute rate limiter.
+- `client.ts`: `LlmService` using OpenAI SDK (`baseURL`, `apiKey`, `model`), priority failover on 429/5xx/timeouts, `localOnlyMode` filter, daily usage tracking, and `completeJson` repair-retry.
+
+### `packages/rag`
+
+- `embedding.ts`: Embedding generation via Ollama (`nomic-embed-text`) or cloud providers, with deterministic trigram hash fallback.
+- `vector-store.ts`: Dynamic `sqlite-vec` extension loader + in-process normalized cosine similarity.
+- `retrieval.ts`: `FactRetriever` and `checkCitations`.
+- `resume-parser.ts`: PDF (`unpdf`) and DOCX (`mammoth`) extraction, scanned-PDF rejection, chunking, LLM structured parsing + heuristic fallback, and fact conversion.
+
+### `packages/sources`
+
+- `normalize.ts`, `types.ts`, `registry.ts`: `JobSource` interface, URL canonicalization, `dedupe_hash`, retry fetcher.
+- `adapters/*`: Greenhouse, Lever, Ashby, Adzuna, Remotive, plus browser-profile adapters (`naukri.ts`, `cuttshort.ts`, optional off-by-default `linkedin.ts`).
+
+### `packages/matching`
+
+- `prefilter.ts`: Deterministic deal-breaker, remote-only, salary-floor, keyword & embedding prefilter.
+- `resume-selector.ts`: Role-tag + semantic similarity base resume picker.
+- `scorer.ts`: `JobScorer` producing 0–100 score, reasons, and hard mismatches.
+
+### `packages/tailor`
+
+- `rewriter.ts`: `TailorService` retrieving RAG facts, generating cited resume & cover letter JSON, and retrying on grounding violations.
+- `validator.ts`: `validateTailoredContent` checking citations, employers, titles, metrics, and entity grounding.
+- `templates.ts`, `pdf.ts`: Escaped HTML templates and Playwright `page.pdf()` renderer.
+- `eval.ts`: Fixture evaluation suite runner (`fixtures/eval/eval-cases.json`).
+
+### `packages/channels`
+
+- `approval-manager.ts`, `templates.ts`, `types.ts`: Channel abstraction, approval creation/decision/expiry, missing-data & OTP interactive prompts.
+- `telegram.ts`: Webhook-free `grammy` long-polling bot with inline Apply/Skip buttons.
+- `inkbox.ts`: Optional `@inkbox/sdk` channel plugin (off by default).
+
+### `packages/apply`
+
+- `browser-manager.ts`: Dedicated Playwright persistent Chromium context manager.
+- `captcha-detector.ts`: Detects CAPTCHAs, OTP inputs, and login walls without bypassing.
+- `answer-resolver.ts`: Profile -> exact Answer Bank -> semantic Answer Bank -> interactive channel prompt + save.
+- `appliers/*`, `dry-run-engine.ts`, `scraper.ts`: Greenhouse, Lever, Workday-assisted, generic appliers, dry-run screenshot engine, and polite browser-profile scraper.
+
+### `packages/mail`
+
+- `gmail-client.ts`: IMAP (`imapflow` + `mailparser`) and OAuth (`googleapis`) client.
+- `alert-parser.ts`: `GmailAlertsSource` extracting postings from alert emails.
+- `reply-classifier.ts`: `ReplyTracker` classifying replies and building daily summaries.
+- `outreach.ts`: `OutreachService` adapting templates from verified facts and creating Gmail drafts.
+
+### `packages/plugins`
+
+- `registry.ts`, `composio.ts`: `PluginRegistry` and optional `@composio/core` application logger (off by default).
+
+### `packages/agents`
+
+- `runtime.ts`: `AgentRuntime` interface + `PiAgentRuntime` wrapping `@earendil-works/pi-agent-core` with `PolicyGuard` `beforeToolCall` hooks and `skills/*.md` playbooks.
+- `orchestrator.ts`: `PipelineOrchestrator` coordinating Scout -> Matcher -> Tailor -> Approval -> Tracker.
 
 ## Apps
 
-- `apps/server`: Express 5 server bound to `127.0.0.1`, session auth, Helmet/CSRF/rate-limiting, SSE event hub, thin REST routes under `/api`, static serving of `apps/web` build.
-- `apps/web`: React 18 + Vite + Tailwind CSS + Radix UI dashboard with TanStack Query, Zustand UI store, react-hook-form + Zod.
+- `apps/server`: Express 5 REST + SSE API, Helmet/CSP/CSRF/rate-limit, session auth, static UI serving.
+- `apps/web`: React 18 + Vite + Tailwind + Radix UI dashboard.
 - `apps/cli`: Commander CLI (`init`, `start`, `doctor`, `backup`, `reset-passcode`, `run-once`, `export-data`, `eval`).

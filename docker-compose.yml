@@ -1,0 +1,27 @@
+services:
+  jobpilot:
+    build: .
+    ports:
+      - '127.0.0.1:4310:4310'
+    env_file:
+      - .env
+    environment:
+      - HOST=0.0.0.0
+      - PORT=4310
+      - JOBPILOT_HOME=/data
+      - OLLAMA_BASE_URL=http://ollama:11434/v1
+    volumes:
+      - jobpilot_data:/data
+    restart: unless-stopped
+
+  ollama:
+    image: ollama/ollama:latest
+    profiles: ['ollama']
+    ports:
+      - '127.0.0.1:11434:11434'
+    volumes:
+      - ollama_models:/root/.ollama
+
+volumes:
+  jobpilot_data:
+  ollama_models:
