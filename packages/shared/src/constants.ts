@@ -80,7 +80,7 @@ export const PROVIDER_PRESETS: readonly ProviderPreset[] = [
     id: 'groq',
     name: 'Groq',
     defaultBaseUrl: 'https://api.groq.com/openai/v1',
-    defaultModel: 'llama-3.3-70b-versatile',
+    defaultModel: 'llama-3.1-8b-instant',
     defaultEmbeddingModel: null,
     requiresApiKey: true,
     isLocal: false,

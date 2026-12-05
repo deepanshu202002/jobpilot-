@@ -19,10 +19,13 @@ export function SettingsPage() {
   const [wipeOpen, setWipeOpen] = useState(false);
   const [liveConfirmOpen, setLiveConfirmOpen] = useState(false);
   const [linkedinConfirmOpen, setLinkedinConfirmOpen] = useState(false);
-  const [selectedPresetId, setSelectedPresetId] = useState('groq');
+  const defaultPreset = PROVIDER_PRESETS.find((p) => p.id === 'groq') ?? PROVIDER_PRESETS[0]!;
+  const [selectedPresetId, setSelectedPresetId] = useState(defaultPreset.id);
+  const [modelInput, setModelInput] = useState(defaultPreset.defaultModel);
+  const [priorityInput, setPriorityInput] = useState(defaultPreset.isLocal ? '1' : '0');
   const [apiKeyInput, setApiKeyInput] = useState('');
-  const [rpmLimit, setRpmLimit] = useState('30');
-  const [dailyLimit, setDailyLimit] = useState('1000');
+  const [rpmLimit, setRpmLimit] = useState(String(defaultPreset.suggestedRpmLimit));
+  const [dailyLimit, setDailyLimit] = useState(String(defaultPreset.suggestedDailyLimit));
   const [tgToken, setTgToken] = useState('');
   const [tgChatId, setTgChatId] = useState('');
   const [gmailUser, setGmailUser] = useState('');
@@ -231,6 +234,19 @@ export function SettingsPage() {
 
                 <div className="flex items-center gap-2">
                   <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => {
+                      setSelectedPresetId(p.id);
+                      setModelInput(p.model);
+                      setPriorityInput(String(p.priority));
+                      setRpmLimit(String(p.rpmLimit));
+                      setDailyLimit(String(p.dailyLimit));
+                    }}
+                  >
+                    Edit
+                  </Button>
+                  <Button
                     variant="secondary"
                     size="sm"
                     loading={testProviderMutation.isPending}
@@ -271,9 +287,9 @@ export function SettingsPage() {
               id: preset.id,
               name: preset.name,
               baseUrl: preset.defaultBaseUrl,
-              model: preset.defaultModel,
+              model: modelInput.trim() || preset.defaultModel,
               embeddingModel: preset.defaultEmbeddingModel,
-              priority: preset.isLocal ? 1 : 10,
+              priority: Number.isFinite(Number(priorityInput)) ? Number(priorityInput) : 10,
               enabled: true,
               localOnly: preset.isLocal,
               apiKey: apiKeyInput || undefined,
@@ -294,6 +310,8 @@ export function SettingsPage() {
                 setSelectedPresetId(nextId);
                 const next = PROVIDER_PRESETS.find((x) => x.id === nextId);
                 if (next) {
+                  setModelInput(next.defaultModel);
+                  setPriorityInput(next.isLocal ? '1' : '0');
                   setRpmLimit(String(next.suggestedRpmLimit));
                   setDailyLimit(String(next.suggestedDailyLimit));
                 }
@@ -314,8 +332,30 @@ export function SettingsPage() {
             type="password"
             value={apiKeyInput}
             onChange={(e) => setApiKeyInput(e.target.value)}
-            placeholder={preset.requiresApiKey ? 'Paste API key...' : 'Optional for Ollama'}
+            placeholder={
+              preset.requiresApiKey
+                ? 'Paste API key (or leave blank to keep existing)...'
+                : 'Optional for Ollama'
+            }
             hint={preset.freeTierHint}
+          />
+
+          <Input
+            label="Model ID"
+            value={modelInput}
+            onChange={(e) => setModelInput(e.target.value)}
+            placeholder={preset.defaultModel}
+            hint="Editable if a provider changes or deprecates a model ID."
+          />
+
+          <Input
+            label="Priority (lower = tried first)"
+            type="number"
+            min={0}
+            max={1000}
+            value={priorityInput}
+            onChange={(e) => setPriorityInput(e.target.value)}
+            hint="0 runs before Ollama (Priority 1)."
           />
 
           <Input
