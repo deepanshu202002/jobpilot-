@@ -100,6 +100,23 @@ describe('@jobpilot/server', () => {
     expect(JSON.stringify(putProvider.body)).not.toContain('gsk_super_secret_123');
     expect(putProvider.body.provider.hasApiKey).toBe(true);
 
+    // Updating model/priority without re-sending apiKey updates model and preserves key
+    const updateProvider = await agent.put('/api/providers').send({
+      id: 'groq',
+      name: 'Groq',
+      baseUrl: 'https://api.groq.com/openai/v1',
+      model: 'llama-3.1-8b-instant',
+      priority: 0,
+      enabled: true,
+      localOnly: false,
+      rpmLimit: 30,
+      dailyLimit: 1000,
+    });
+    expect(updateProvider.status).toBe(200);
+    expect(updateProvider.body.provider.model).toBe('llama-3.1-8b-instant');
+    expect(updateProvider.body.provider.priority).toBe(0);
+    expect(updateProvider.body.provider.hasApiKey).toBe(true);
+
     // CSRF check blocks mismatched Origin
     const csrfBlocked = await agent
       .post('/api/runs')

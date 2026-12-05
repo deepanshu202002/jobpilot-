@@ -16,7 +16,18 @@ export function seedDefaultProviders(
   options?: { ollamaBaseUrl?: string; ollamaModel?: string; ollamaEmbeddingModel?: string },
 ): void {
   const existing = providerRepo.list();
-  if (existing.length > 0) return;
+  if (existing.length > 0) {
+    const retiredGroq = existing.find(
+      (p) => p.id === 'groq' && p.model === 'llama-3.3-70b-versatile',
+    );
+    if (retiredGroq) {
+      providerRepo.upsert({
+        ...retiredGroq,
+        model: 'llama-3.1-8b-instant',
+      });
+    }
+    return;
+  }
 
   const ollama = PROVIDER_PRESETS.find((p) => p.id === 'ollama')!;
   providerRepo.upsert({

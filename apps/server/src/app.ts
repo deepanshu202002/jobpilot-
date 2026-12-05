@@ -401,12 +401,13 @@ export function createApp(
 
   // Serve built frontend static assets if present
   if (options?.webDistDir && fs.existsSync(options.webDistDir)) {
-    app.use(express.static(options.webDistDir));
+    app.use(express.static(options.webDistDir, { index: false }));
     app.get('/{*splat}', (req, res, next) => {
       if (req.path.startsWith('/api')) {
         next();
         return;
       }
+      res.setHeader('Cache-Control', 'no-store');
       res.sendFile(path.join(options.webDistDir!, 'index.html'));
     });
   }
