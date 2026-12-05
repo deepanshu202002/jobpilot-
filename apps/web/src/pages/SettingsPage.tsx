@@ -24,6 +24,7 @@ export function SettingsPage() {
   const [dailyLimit, setDailyLimit] = useState('1000');
   const [tgToken, setTgToken] = useState('');
   const [tgChatId, setTgChatId] = useState('');
+  const [loginUrl, setLoginUrl] = useState('https://www.naukri.com');
 
   const providersQuery = useQuery({
     queryKey: ['providers'],
@@ -61,6 +62,17 @@ export function SettingsPage() {
         title: 'Telegram link failed',
         description: err instanceof Error ? err.message : 'Error',
         variant: 'danger',
+      });
+    },
+  });
+
+  const openLoginMutation = useMutation({
+    mutationFn: (url: string) => apiClient.openBrowserLogin(url),
+    onSuccess: (res) => {
+      pushToast({
+        title: 'Browser profile opened',
+        description: `Complete one-time sign-in at ${res.url}. Sessions stay inside ~/.jobpilot/browser-profile/.`,
+        variant: 'info',
       });
     },
   });
@@ -377,6 +389,29 @@ export function SettingsPage() {
             </Button>
           </div>
         </form>
+      </Card>
+
+      <Card
+        title="Persistent Browser Profile (Manual One-Time Logins)"
+        description="Log in once in jobpilot's dedicated Chromium profile (~/.jobpilot/browser-profile). Passwords are never stored or shared with the LLM."
+      >
+        <div className="flex flex-wrap items-end gap-3">
+          <div className="min-w-[260px] flex-1">
+            <Input
+              label="Site Login URL"
+              value={loginUrl}
+              onChange={(e) => setLoginUrl(e.target.value)}
+            />
+          </div>
+          <Button
+            variant="secondary"
+            size="md"
+            loading={openLoginMutation.isPending}
+            onClick={() => openLoginMutation.mutate(loginUrl)}
+          >
+            Open Browser for Login
+          </Button>
+        </div>
       </Card>
 
       <Card title="Data Portability & Reset">

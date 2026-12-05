@@ -79,6 +79,9 @@ importers:
       '@jobpilot/agents':
         specifier: workspace:*
         version: link:../../packages/agents
+      '@jobpilot/apply':
+        specifier: workspace:*
+        version: link:../../packages/apply
       '@jobpilot/channels':
         specifier: workspace:*
         version: link:../../packages/channels
@@ -246,6 +249,30 @@ importers:
       '@jobpilot/sources':
         specifier: workspace:*
         version: link:../sources
+      zod:
+        specifier: ^3.24.1
+        version: 3.25.76
+
+  packages/apply:
+    dependencies:
+      '@jobpilot/channels':
+        specifier: workspace:*
+        version: link:../channels
+      '@jobpilot/core':
+        specifier: workspace:*
+        version: link:../core
+      '@jobpilot/db':
+        specifier: workspace:*
+        version: link:../db
+      '@jobpilot/rag':
+        specifier: workspace:*
+        version: link:../rag
+      '@jobpilot/shared':
+        specifier: workspace:*
+        version: link:../shared
+      playwright:
+        specifier: ^1.49.1
+        version: 1.65.2
       zod:
         specifier: ^3.24.1
         version: 3.25.76

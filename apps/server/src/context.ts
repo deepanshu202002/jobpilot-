@@ -28,6 +28,7 @@ import { LlmService, seedDefaultProviders } from '@jobpilot/llm';
 import { JobScorer } from '@jobpilot/matching';
 import { EmbeddingService, FactRetriever } from '@jobpilot/rag';
 import { PipelineOrchestrator } from '@jobpilot/agents';
+import { AnswerBankResolver, ApplicationRunner, BrowserManager } from '@jobpilot/apply';
 import { ApprovalManager, TelegramChannel } from '@jobpilot/channels';
 import { type SourceRegistry, createDefaultSourceRegistry } from '@jobpilot/sources';
 import { TailorService } from '@jobpilot/tailor';
@@ -50,6 +51,9 @@ export interface ServerContext {
   tailorService: TailorService;
   approvalManager: ApprovalManager;
   telegramChannel: TelegramChannel;
+  browserManager: BrowserManager;
+  answerResolver: AnswerBankResolver;
+  applicationRunner: ApplicationRunner;
   orchestrator: PipelineOrchestrator;
   repos: {
     settings: SettingsRepository;
@@ -151,6 +155,32 @@ export async function createServerContext(
   );
   approvalManager.registerChannel(telegramChannel);
 
+  const browserManager = new BrowserManager(config.paths.browserProfileDir);
+  const answerResolver = new AnswerBankResolver({
+    answerRepo: repos.answers,
+    embeddings,
+    approvalManager,
+  });
+  const applicationRunner = new ApplicationRunner({
+    browserManager,
+    policyGuard,
+    answerResolver,
+    jobRepo: repos.jobs,
+    profileRepo: repos.profile,
+    approvalRepo: repos.approvals,
+    applicationRepo: repos.applications,
+    screenshotsDir: config.paths.screenshotsDir,
+    eventBus,
+    auditLogger,
+    approvalManager,
+  });
+
+  approvalManager.setOnApproved(async (jobId) => {
+    void applicationRunner.applyToJob(jobId).catch((err) => {
+      logger.error({ err, jobId }, 'Background applier execution failed');
+    });
+  });
+
   const orchestrator = new PipelineOrchestrator({
     runLock,
     eventBus,
@@ -213,6 +243,9 @@ export async function createServerContext(
     tailorService,
     approvalManager,
     telegramChannel,
+    browserManager,
+    answerResolver,
+    applicationRunner,
     orchestrator,
     repos,
     triggerRun: async (trigger) => {

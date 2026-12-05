@@ -10,6 +10,7 @@
     { "path": "packages/matching" },
     { "path": "packages/tailor" },
     { "path": "packages/channels" },
+    { "path": "packages/apply" },
     { "path": "packages/agents" },
     { "path": "apps/server" },
     { "path": "apps/cli" }

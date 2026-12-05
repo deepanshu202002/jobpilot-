@@ -1,4 +1,6 @@
 import type {
+  AnswerBankEntry,
+  AnswerBankInput,
   Application,
   Approval,
   AuditLogEntry,
@@ -289,6 +291,37 @@ export const apiClient = {
     request<{ ok: boolean; botUsername?: string }>('/connections/telegram/link', {
       method: 'POST',
       body: JSON.stringify(body),
+    }),
+
+  getApplications: () =>
+    request<{ applications: Array<Application & { job: Job | null }> }>('/applications'),
+
+  applyToJob: (id: string) =>
+    request<{ application: Application }>(`/jobs/${encodeURIComponent(id)}/apply`, {
+      method: 'POST',
+    }),
+
+  getAnswers: () => request<{ answers: AnswerBankEntry[] }>('/answers'),
+
+  createAnswer: (input: AnswerBankInput) =>
+    request<{ answer: AnswerBankEntry }>('/answers', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+
+  updateAnswer: (id: string, patch: Partial<AnswerBankInput>) =>
+    request<{ answer: AnswerBankEntry }>(`/answers/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+
+  deleteAnswer: (id: string) =>
+    request<{ deleted: boolean }>(`/answers/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
+  openBrowserLogin: (url: string) =>
+    request<{ opened: boolean; url: string }>('/connections/browser/open-login', {
+      method: 'POST',
+      body: JSON.stringify({ url }),
     }),
 
   getSources: () =>

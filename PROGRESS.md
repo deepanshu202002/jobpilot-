@@ -51,12 +51,12 @@ Status legend: `[x]` done | `[~]` in progress | `[ ]` pending | `[!]` blocked
 
 ## Phase 6: Applying
 
-- [ ] `packages/apply`: Playwright persistent browser profile manager, URL allowlist guard, dry-run engine, screenshot capture
-- [ ] Form-field mapper, Answer Bank resolver (facts -> answer bank -> Telegram prompt -> save)
-- [ ] ATS appliers: Greenhouse, Lever, Workday-assisted
-- [ ] Applications page (timeline, screenshots), Answer Bank page, Live-mode confirmation & caps in Settings
-- [ ] Local mock ATS HTML fixtures + e2e dry-run tests + UI e2e tests
-- [ ] Phase 6 tests, lint, typecheck
+- [x] `packages/apply`: Playwright persistent browser profile manager, URL allowlist guard, dry-run engine, screenshot capture
+- [x] Form-field mapper, Answer Bank resolver (facts -> answer bank -> Telegram prompt -> save)
+- [x] ATS appliers: Greenhouse, Lever, Workday-assisted
+- [x] Applications page (timeline, screenshots), Answer Bank page, Live-mode confirmation & caps in Settings
+- [x] Local mock ATS HTML fixtures + e2e dry-run tests + UI e2e tests
+- [x] Phase 6 tests, lint, typecheck
 
 ## Phase 7: Gmail and Tracking
 

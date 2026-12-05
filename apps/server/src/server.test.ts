@@ -29,12 +29,15 @@ describe('@jobpilot/server', () => {
       disableFileLogs: true,
     });
     const { app } = createApp(ctx);
+    ctx.approvalManager.setOnApproved(async () => {
+      // Tested directly in @jobpilot/apply e2e suite
+    });
     const passcode = resetPasscode(ctx.repos.settings, ctx.repos.sessions);
 
     cleanups.push(() => {
       ctx.scheduler.stopAll();
       ctx.dbHandle.close();
-      fs.rmSync(tmpDir, { recursive: true, force: true });
+      fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 3 });
     });
 
     return { app, ctx, passcode };
@@ -168,5 +171,19 @@ describe('@jobpilot/server', () => {
     const connRes = await agent.get('/api/connections');
     expect(connRes.status).toBe(200);
     expect(connRes.body.telegram).toBeDefined();
+
+    // Answer Bank CRUD & Applications list
+    const ansCreate = await agent.post('/api/answers').send({
+      questionText: 'Are you authorized to work in the US?',
+      answerText: 'Yes',
+      factIds: [],
+    });
+    expect(ansCreate.status).toBe(201);
+    const ansList = await agent.get('/api/answers');
+    expect(ansList.status).toBe(200);
+    expect(ansList.body.answers.length).toBe(1);
+
+    const appsList = await agent.get('/api/applications');
+    expect(appsList.status).toBe(200);
   });
 });

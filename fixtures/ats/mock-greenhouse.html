@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Mock Greenhouse Application — Senior AI Engineer</title>
+  </head>
+  <body>
+    <h1>Apply for Senior AI Engineer at Acme AI</h1>
+    <form
+      id="application_form"
+      onsubmit="
+        event.preventDefault();
+        document.getElementById('submitted_banner').textContent = 'SUBMITTED';
+      "
+    >
+      <div>
+        <label for="first_name">First Name</label>
+        <input id="first_name" name="first_name" type="text" required />
+      </div>
+      <div>
+        <label for="last_name">Last Name</label>
+        <input id="last_name" name="last_name" type="text" required />
+      </div>
+      <div>
+        <label for="email">Email</label>
+        <input id="email" name="email" type="email" required />
+      </div>
+      <div>
+        <label for="phone">Phone</label>
+        <input id="phone" name="phone" type="tel" />
+      </div>
+      <div>
+        <label for="resume_file">Resume/CV</label>
+        <input id="resume_file" name="resume" type="file" />
+      </div>
+      <div>
+        <label for="custom_q1">Why do you want to work at Acme AI?</label>
+        <textarea id="custom_q1" name="custom_q1"></textarea>
+      </div>
+      <button id="submit_app" type="submit">Submit Application</button>
+    </form>
+    <div id="submitted_banner"></div>
+  </body>
+</html>

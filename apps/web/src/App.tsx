@@ -5,6 +5,8 @@ import { apiClient } from './api/client.js';
 import { AppShell } from './components/AppShell.js';
 import { Skeleton } from './components/ui/States.js';
 import { useSSE } from './hooks/useSSE.js';
+import { AnswersPage } from './pages/AnswersPage.js';
+import { ApplicationsPage } from './pages/ApplicationsPage.js';
 import { ApprovalsPage } from './pages/ApprovalsPage.js';
 import { AuditPage } from './pages/AuditPage.js';
 import { JobDetailPage } from './pages/JobDetailPage.js';
@@ -57,26 +59,10 @@ function AuthenticatedRoutes() {
         <Route path="/jobs" element={<JobsPage />} />
         <Route path="/jobs/:id" element={<JobDetailPage />} />
         <Route path="/approvals" element={<ApprovalsPage />} />
-        <Route
-          path="/applications"
-          element={
-            <ModulePendingPage
-              title="Applications"
-              description="ATS dry-run & live applications with screenshots are implemented in Phase 6."
-            />
-          }
-        />
+        <Route path="/applications" element={<ApplicationsPage />} />
         <Route path="/resumes" element={<ResumesPage />} />
         <Route path="/profile" element={<ProfilePage />} />
-        <Route
-          path="/answers"
-          element={
-            <ModulePendingPage
-              title="Answer Bank"
-              description="Form-question Answer Bank is implemented in Phase 6."
-            />
-          }
-        />
+        <Route path="/answers" element={<AnswersPage />} />
         <Route
           path="/outreach"
           element={
