@@ -61,12 +61,18 @@ export async function startServer(options?: { host?: string; port?: number }) {
   if (ctx.telegramChannel.getStatus().hasToken) {
     await ctx.telegramChannel.start();
   }
+  if (ctx.inkboxChannel.isConfigured()) {
+    await ctx.inkboxChannel.start();
+  }
 
   ctx.logger.info({ url: `http://${config.host}:${config.port}` }, 'jobpilot server listening');
 
   const shutdown = async () => {
     ctx.scheduler.stopAll();
+    ctx.stopRun?.();
+    await ctx.waitForActiveRun?.();
     await ctx.telegramChannel.stop();
+    await ctx.inkboxChannel.stop();
     server.close(() => {
       ctx.dbHandle.close();
       process.exit(0);

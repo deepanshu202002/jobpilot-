@@ -11,12 +11,15 @@ export function formatApprovalText(payload: ApprovalRequestPayload): string {
     `Resume: ${resume ? `${resume.label} (${resume.roleTag})` : 'Default'}`,
   ];
   if (score && score.reasons.length > 0) {
-    lines.push(`Reasons: ${score.reasons.slice(0, 3).join('; ')}`);
+    lines.push(`Why it fits: ${score.reasons.slice(0, 4).join(' | ')}`);
   }
   if (score && score.hardMismatches.length > 0) {
-    lines.push(`Warnings: ${score.hardMismatches.join('; ')}`);
+    lines.push(`Gaps / Warnings: ${score.hardMismatches.join(' | ')}`);
   }
   lines.push(`Link: ${job.url}`);
+  lines.push(
+    `Reply naturally — e.g. "apply to this", "apply to all jobs above 85%", "skip — too senior", "prepare an email for this company", or "don't apply to this company again".`,
+  );
   return lines.join('\n');
 }
 

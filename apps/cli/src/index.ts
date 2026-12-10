@@ -6,6 +6,13 @@ import { Command } from 'commander';
 import { ensureDataDirs, loadConfig } from '@jobpilot/core';
 import { exportAllData } from '@jobpilot/db';
 import {
+  probeEnvironmentNetwork,
+  resolveLlmNetworkConfig,
+  resolveProviderApiKey,
+  runProviderDiagnostics,
+} from '@jobpilot/llm';
+import { runScoringEvalSuite } from '@jobpilot/matching';
+import {
   createServerContext,
   ensurePasscodeInitialized,
   resetPasscode,
@@ -78,9 +85,17 @@ export function buildCli(): Command {
   program
     .command('doctor')
     .description('Check local environment, database integrity, Ollama, and integrations')
-    .action(async () => {
+    .option(
+      '--sources',
+      'Check browser profile, source opt-ins, daily budgets, and selector health',
+    )
+    .option(
+      '--llm',
+      'Run DNS, TCP, TLS, and authenticated diagnostics for every enabled LLM provider',
+    )
+    .action(async (opts: { sources?: boolean; llm?: boolean }) => {
       const config = loadConfig();
-      const checks: Array<{ name: string; ok: boolean; detail: string }> = [];
+      const checks: Array<{ name: string; ok: boolean; fail?: boolean; detail: string }> = [];
 
       const major = Number(process.versions.node.split('.')[0]);
       checks.push({
@@ -132,13 +147,177 @@ export function buildCli(): Command {
           ok: Boolean(process.env.GMAIL_USER && process.env.GMAIL_APP_PASSWORD),
           detail: process.env.GMAIL_USER ? `User ${process.env.GMAIL_USER}` : 'Not configured yet',
         });
+
+        if (opts.sources) {
+          checks.push({
+            name: 'Browser profile dir',
+            ok: fs.existsSync(config.paths.browserProfileDir),
+            detail: config.paths.browserProfileDir,
+          });
+
+          const linkedinOn =
+            ctx.repos.settings.get<{ enabled?: boolean }>('linkedin_enabled')?.enabled ?? false;
+          const naukriOn =
+            ctx.repos.settings.get<{ enabled?: boolean }>('naukri_enabled')?.enabled ?? false;
+          checks.push({
+            name: 'Opt-in modules',
+            ok: true,
+            detail: `linkedin=${linkedinOn ? 'ON' : 'OFF'}, naukri=${naukriOn ? 'ON' : 'OFF'}`,
+          });
+
+          const prefs = ctx.repos.profile.getProfile()?.preferences;
+          const slowMode = Boolean(
+            prefs?.scraperSlowMode || process.env.SCRAPER_SLOW_MODE === '2x',
+          );
+          const activeWin =
+            prefs?.scraperActiveHoursStart !== null &&
+            prefs?.scraperActiveHoursStart !== undefined &&
+            prefs?.scraperActiveHoursEnd !== null &&
+            prefs?.scraperActiveHoursEnd !== undefined
+              ? `${prefs.scraperActiveHoursStart}:00-${prefs.scraperActiveHoursEnd}:00`
+              : 'always (no active-hours cutoff)';
+          checks.push({
+            name: 'Scraper pacing',
+            ok: true,
+            detail: `slowMode=${slowMode ? '2x' : '1x'}, activeHours=${activeWin}`,
+          });
+
+          const today = new Date().toISOString().slice(0, 10);
+          for (const srcId of ['linkedin', 'naukri', 'cuttshort', 'instahyre', 'wellfound']) {
+            const budget = ctx.repos.settings.get<{
+              pages?: number;
+              jobViews?: number;
+              browsingSeconds?: number;
+            }>(`source_daily:${srcId}:${today}`);
+            const cooldownUntil = ctx.repos.settings.get<string>(`source_cooldown:${srcId}`);
+            if (budget || cooldownUntil) {
+              checks.push({
+                name: `Daily budget (${srcId})`,
+                ok: true,
+                detail: `pages=${budget?.pages ?? 0}, jobViews=${budget?.jobViews ?? 0}, browsingSeconds=${budget?.browsingSeconds ?? 0}${cooldownUntil ? `, cooldownUntil=${cooldownUntil}` : ''}`,
+              });
+            }
+          }
+
+          const recentRuns = ctx.repos.runs.listRuns(5);
+          const latestWithSources = recentRuns.find(
+            (r) => r.stats && typeof r.stats.sources === 'object' && r.stats.sources !== null,
+          );
+          if (latestWithSources && latestWithSources.stats.sources) {
+            const srcMap = latestWithSources.stats.sources as Record<
+              string,
+              {
+                pagesVisited?: number;
+                scrollGestures?: number;
+                cardsSeen?: number;
+                newJobs?: number;
+                duplicates?: number;
+                browsingSeconds?: number;
+                stopReason?: string;
+                error?: string;
+              }
+            >;
+            for (const [srcId, st] of Object.entries(srcMap)) {
+              const reason = st.stopReason ?? 'unknown';
+              const isHardFail = reason === 'selector_error';
+              const isWarn =
+                reason === 'challenge' || reason === 'session_expired' || reason === 'backoff';
+              checks.push({
+                name: `Source health (${srcId})`,
+                ok: !isHardFail && !isWarn,
+                fail: isHardFail,
+                detail: `stopReason=${reason}, cardsSeen=${st.cardsSeen ?? 0}, newJobs=${st.newJobs ?? 0}, pages=${st.pagesVisited ?? 0}${st.error ? ` — ${st.error}` : ''}`,
+              });
+            }
+          } else {
+            checks.push({
+              name: 'Source run telemetry',
+              ok: true,
+              detail: 'No prior runs with source telemetry yet',
+            });
+          }
+        }
+
+        if (opts.llm) {
+          const networkCfg = resolveLlmNetworkConfig(ctx.repos.settings);
+          const allProviders = ctx.repos.providers.list();
+          const secrets: string[] = [];
+          for (const p of allProviders) {
+            const k = resolveProviderApiKey(p, ctx.vault, ctx.repos.settings);
+            if (k) secrets.push(k);
+          }
+
+          const envInfo = await probeEnvironmentNetwork(networkCfg, secrets);
+          const proxyEntries = Object.entries(envInfo.proxyEnv)
+            .filter(([, v]) => Boolean(v))
+            .map(([k, v]) => `${k}=${v}`);
+
+          checks.push({
+            name: 'LLM DNS & timeouts',
+            ok: true,
+            detail: `dnsOrder=${envInfo.dnsDefaultResultOrder}, preferIpv4=${envInfo.preferIpv4Configured}, connectTimeout=${networkCfg.connectTimeoutMs}ms, totalTimeout=${networkCfg.totalTimeoutMs}ms`,
+          });
+          checks.push({
+            name: 'LLM proxy env / CA',
+            ok: !envInfo.tlsRejectUnauthorizedEnvWarning,
+            fail: envInfo.tlsRejectUnauthorizedEnvWarning,
+            detail:
+              (proxyEntries.length > 0 ? proxyEntries.join(', ') : 'No proxy env vars set') +
+              (networkCfg.proxyUrl ? `, configuredProxyUrl=set` : '') +
+              (envInfo.tlsRejectUnauthorizedEnvWarning
+                ? ' [UNSAFE: NODE_TLS_REJECT_UNAUTHORIZED=0 is set!]'
+                : ''),
+          });
+          checks.push({
+            name: 'IPv6 connectivity',
+            ok: envInfo.ipv6.usable,
+            detail: envInfo.ipv6.detail,
+          });
+
+          const enabledProviders = allProviders.filter((p) => p.enabled);
+          if (enabledProviders.length === 0) {
+            checks.push({
+              name: 'Enabled LLM providers',
+              ok: false,
+              detail: 'No LLM providers are currently enabled in Settings.',
+            });
+          } else {
+            for (const p of enabledProviders) {
+              const key = resolveProviderApiKey(p, ctx.vault, ctx.repos.settings);
+              const diag = await runProviderDiagnostics(p, key, networkCfg, secrets);
+              checks.push({
+                name: `LLM (${p.name} [${p.id}])`,
+                ok: diag.ok,
+                fail: !diag.ok,
+                detail: [
+                  `category=${diag.category ?? 'ok'}`,
+                  `status=${diag.statusCode ?? 'none'}`,
+                  `latency=${diag.latencyMs}ms`,
+                  `host=${diag.targetHost}`,
+                  `dns=(${diag.stages.dns.detail})`,
+                  `tcp=(${diag.stages.tcp.detail})`,
+                  `tls=(${diag.stages.tls.detail})`,
+                  `req=(${diag.stages.authRequest.detail})`,
+                  diag.fixHint ? `fix="${diag.fixHint}"` : '',
+                ]
+                  .filter(Boolean)
+                  .join(' | '),
+              });
+            }
+          }
+        }
       } finally {
         ctx.dbHandle.close();
       }
 
+      let hasFailure = false;
       for (const c of checks) {
-        const mark = c.ok ? '[PASS]' : '[WARN]';
+        const mark = c.ok ? '[PASS]' : c.fail ? '[FAIL]' : '[WARN]';
+        if (c.fail) hasFailure = true;
         console.log(`${mark} ${c.name}: ${c.detail}`);
+      }
+      if (hasFailure) {
+        process.exitCode = 1;
       }
     });
 
@@ -206,11 +385,59 @@ export function buildCli(): Command {
     });
 
   program
-    .command('eval')
-    .description('Run prompt and grounding evaluation suite against fixtures/')
+    .command('eval [suite]')
+    .description(
+      'Run prompt, grounding, or scoring evaluation suite against fixtures/ (use "eval scoring")',
+    )
     .option('-f, --file <path>', 'Eval fixture JSON path')
-    .action(async (opts: { file?: string }) => {
+    .action(async (suite: string | undefined, opts: { file?: string }) => {
       const __dirname = path.dirname(fileURLToPath(import.meta.url));
+      if (suite === 'scoring') {
+        const defaultScoringPath = path.resolve(
+          __dirname,
+          '../../../fixtures/eval/scoring-cases.json',
+        );
+        const target = opts.file ? path.resolve(opts.file) : defaultScoringPath;
+        let extraLabeledJobs: Parameters<typeof runScoringEvalSuite>[1] extends infer O
+          ? O extends { extraLabeledJobs?: infer E }
+            ? E
+            : undefined
+          : undefined;
+        let threshold: number | undefined;
+        try {
+          const config = loadConfig();
+          const ctx = await createServerContext(config, { disableFileLogs: true });
+          try {
+            extraLabeledJobs = ctx.repos.jobs.listLabeledJobs();
+            threshold = ctx.repos.profile.getProfile()?.preferences.scoreThreshold;
+          } finally {
+            ctx.dbHandle.close();
+          }
+        } catch {
+          // Allow running offline/CI without ~/.jobpilot DB
+        }
+
+        const report = await runScoringEvalSuite(target, { threshold, extraLabeledJobs });
+        console.log(
+          `Scoring Eval: ${report.passed}/${report.total} passed | precision=${report.precisionAtThreshold} | recall=${report.recallAtThreshold} | threshold=${report.thresholdUsed} | suggestedThreshold=${report.suggestedThreshold}`,
+        );
+        console.log(
+          'Confusion by seniority (expected -> extracted):',
+          JSON.stringify(report.confusionBySeniority),
+        );
+        for (const f of report.failures) {
+          console.log(`[FAIL] ${f.id}: ${f.note}`);
+        }
+        if (
+          report.failed > 0 ||
+          report.precisionAtThreshold < 0.85 ||
+          report.recallAtThreshold < 0.8
+        ) {
+          process.exitCode = 1;
+        }
+        return;
+      }
+
       const defaultPath = path.resolve(__dirname, '../../../fixtures/eval/eval-cases.json');
       const target = opts.file ? path.resolve(opts.file) : defaultPath;
       const result = await runEvalSuite(target);

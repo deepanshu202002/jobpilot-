@@ -6,8 +6,11 @@ import { describe, expect, it } from 'vitest';
 import { PolicyViolationError, UNTRUSTED_DATA_START } from '@jobpilot/shared';
 import {
   AuditLogger,
+  PACING_HARD_FLOORS,
   PolicyGuard,
   RunLock,
+  SITE_DAILY_HARD_CAPS,
+  Scheduler,
   SecretsVault,
   redactSecrets,
   sanitizeUntrustedText,
@@ -114,11 +117,84 @@ describe('@jobpilot/core', () => {
     expect(wrapped.startsWith(UNTRUSTED_DATA_START)).toBe(true);
   });
 
-  it('prevents concurrent runs via RunLock', () => {
+  it('prevents concurrent runs and supports cancellation via RunLock', () => {
     const lock = new RunLock();
     lock.acquire('run-1');
     expect(() => lock.acquire('run-2')).toThrow();
+    expect(lock.isCancelled('run-1')).toBe(false);
+    expect(lock.getSignal('run-1')?.aborted).toBe(false);
+    expect(lock.requestCancel('run-1')).toBe('run-1');
+    expect(lock.isCancelled('run-1')).toBe(true);
+    expect(lock.getSignal('run-1')?.aborted).toBe(true);
     lock.release('run-1');
     expect(lock.isLocked()).toBe(false);
+    expect(lock.requestCancel()).toBeNull();
+  });
+
+  it('supports interval expressions such as interval:45m in Scheduler', () => {
+    const scheduler = new Scheduler();
+    scheduler.schedule('pipeline', 'interval:45m', () => {});
+    const listed = scheduler.list();
+    expect(listed).toHaveLength(1);
+    expect(listed[0]?.cron).toBe('interval:45m');
+    expect(listed[0]?.nextRunAt).toBeTruthy();
+    scheduler.stopAll();
+  });
+
+  it('enforces job-only URL rules and pacing floors/daily caps in PolicyGuard', () => {
+    const guard = new PolicyGuard();
+    // Allowed job URLs
+    expect(
+      guard.assertAllowedJobUrl('https://www.linkedin.com/jobs/search/?keywords=AI', 'linkedin')
+        .pathname,
+    ).toBe('/jobs/search/');
+    expect(
+      guard.assertAllowedJobUrl('https://www.linkedin.com/jobs/view/4235771234/', 'linkedin')
+        .pathname,
+    ).toBe('/jobs/view/4235771234/');
+    expect(
+      guard.assertAllowedJobUrl('https://www.naukri.com/backend-developer-jobs?jobAge=7', 'naukri')
+        .pathname,
+    ).toBe('/backend-developer-jobs');
+
+    // Blocked non-job paths
+    expect(() => guard.assertAllowedJobUrl('https://www.linkedin.com/feed/', 'linkedin')).toThrow(
+      PolicyViolationError,
+    );
+    expect(() =>
+      guard.assertAllowedJobUrl('https://www.linkedin.com/in/someone', 'linkedin'),
+    ).toThrow(PolicyViolationError);
+    expect(() =>
+      guard.assertAllowedJobUrl('https://www.linkedin.com/messaging/', 'linkedin'),
+    ).toThrow(PolicyViolationError);
+    expect(() =>
+      guard.assertAllowedJobUrl('https://www.linkedin.com/mynetwork/', 'linkedin'),
+    ).toThrow(PolicyViolationError);
+    expect(() =>
+      guard.assertAllowedJobUrl('https://www.naukri.com/mnjuser/homepage', 'naukri'),
+    ).toThrow(PolicyViolationError);
+    expect(() => guard.assertAllowedJobUrl('https://cutshort.io/messages', 'cuttshort')).toThrow(
+      PolicyViolationError,
+    );
+
+    // Pacing floors cannot be lowered below PACING_HARD_FLOORS, caps clamped to SITE_DAILY_HARD_CAPS
+    const liLimits = guard.enforcePacingLimits('linkedin', {
+      minThinkTimeMs: 10,
+      minScrollPauseMs: 50,
+      minClickThinkMs: 0,
+      minReadTimeMs: 100,
+      cooldownMinutes: 1,
+      dailyMaxPages: 999,
+      dailyMaxJobViews: 999,
+      slowModeMultiplier: 0.2,
+    });
+    expect(liLimits.minThinkTimeMs).toBe(PACING_HARD_FLOORS.minThinkTimeMs);
+    expect(liLimits.minScrollPauseMs).toBe(PACING_HARD_FLOORS.minScrollPauseMs);
+    expect(liLimits.minClickThinkMs).toBe(PACING_HARD_FLOORS.minClickThinkMs);
+    expect(liLimits.minReadTimeMs).toBe(PACING_HARD_FLOORS.minReadTimeMs);
+    expect(liLimits.cooldownMinutes).toBe(PACING_HARD_FLOORS.minCooldownMinutes);
+    expect(liLimits.slowModeMultiplier).toBe(PACING_HARD_FLOORS.minSlowModeMultiplier);
+    expect(liLimits.dailyMaxPages).toBe(SITE_DAILY_HARD_CAPS.linkedin!.maxPages);
+    expect(liLimits.dailyMaxJobViews).toBe(SITE_DAILY_HARD_CAPS.linkedin!.maxJobViews);
   });
 });

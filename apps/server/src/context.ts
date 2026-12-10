@@ -1,4 +1,5 @@
 import type { Logger } from 'pino';
+import { ConflictError } from '@jobpilot/shared';
 import {
   type AppConfig,
   AuditLogger,
@@ -28,7 +29,7 @@ import { LlmService, seedDefaultProviders } from '@jobpilot/llm';
 import { GmailAlertsSource, GmailClient, OutreachService, ReplyTracker } from '@jobpilot/mail';
 import { JobScorer } from '@jobpilot/matching';
 import { EmbeddingService, FactRetriever } from '@jobpilot/rag';
-import { PipelineOrchestrator } from '@jobpilot/agents';
+import { ChatAssistant, PipelineOrchestrator } from '@jobpilot/agents';
 import {
   AnswerBankResolver,
   ApplicationRunner,
@@ -38,10 +39,14 @@ import {
 import { ApprovalManager, InkboxChannel, TelegramChannel } from '@jobpilot/channels';
 import { ComposioLoggingPlugin, PluginRegistry } from '@jobpilot/plugins';
 import {
+  CompanyCareersSource,
   CuttshortSource,
+  InstahyreSource,
   LinkedInJobsSource,
   NaukriSource,
   type SourceRegistry,
+  type SourcesConfig,
+  WellfoundSource,
   createDefaultSourceRegistry,
 } from '@jobpilot/sources';
 import { TailorService } from '@jobpilot/tailor';
@@ -74,6 +79,7 @@ export interface ServerContext {
   replyTracker: ReplyTracker;
   outreachService: OutreachService;
   orchestrator: PipelineOrchestrator;
+  chatAssistant?: ChatAssistant;
   repos: {
     settings: SettingsRepository;
     providers: ProviderRepository;
@@ -86,7 +92,28 @@ export interface ServerContext {
     runs: RunRepository;
     sessions: SessionRepository;
   };
-  triggerRun?: (trigger: 'manual' | 'schedule') => Promise<string>;
+  triggerRun?: (
+    trigger: 'manual' | 'schedule',
+    options?: {
+      sourcesOverride?: string[];
+      visibleBrowser?: boolean;
+      maxAgeDays?: number | null;
+      yearsOfExperience?: number | null;
+      seniorityOverride?: string[];
+    },
+  ) => Promise<string>;
+  startRun?: (
+    trigger: 'manual' | 'schedule',
+    options?: {
+      sourcesOverride?: string[];
+      visibleBrowser?: boolean;
+      maxAgeDays?: number | null;
+      yearsOfExperience?: number | null;
+      seniorityOverride?: string[];
+    },
+  ) => { runId: string; promise: Promise<string> };
+  stopRun?: (runId?: string) => string | null;
+  waitForActiveRun?: () => Promise<void>;
 }
 
 export async function createServerContext(
@@ -144,11 +171,25 @@ export async function createServerContext(
     repos.runs.insertAuditLog(entry);
   });
 
+  // Register stored provider keys for redaction across all audit logs
+  for (const p of repos.providers.list()) {
+    if (p.keySecretRef) {
+      const stored = repos.settings.get<{ ciphertext: string }>(p.keySecretRef);
+      if (stored?.ciphertext) {
+        try {
+          auditLogger.registerSecretForRedaction(vault.decrypt(stored.ciphertext));
+        } catch {
+          // ignore undecryptable legacy entries
+        }
+      }
+    }
+  }
+
   const llm = new LlmService(repos.providers, repos.settings, vault, eventBus);
   const embeddings = new EmbeddingService(repos.providers, repos.settings, vault);
   const factRetriever = new FactRetriever(repos.profile, embeddings);
   const sourceRegistry = createDefaultSourceRegistry(policyGuard);
-  const scorer = new JobScorer(repos.jobs, llm, embeddings);
+  const scorer = new JobScorer(repos.jobs, llm, embeddings, factRetriever);
   const tailorService = new TailorService({
     jobRepo: repos.jobs,
     llm,
@@ -165,26 +206,101 @@ export async function createServerContext(
     auditLogger,
   });
 
+  const triggerRef: { fn?: () => Promise<string> } = {};
+  const chatRef: { fn?: (text: string, sessionId: string) => Promise<string> } = {};
+  const chatAssistantRef: { instance?: ChatAssistant } = {};
+  const getStatusText = () => {
+    const pending = repos.approvals.list('pending').length;
+    const totalJobs = repos.jobs.list({ page: 1, pageSize: 1 }).total;
+    const schedule = repos.profile.getProfile()?.preferences.scheduleCron ?? config.scheduleCron;
+    return `jobpilot status: ${totalJobs} discovered jobs, ${pending} pending approval(s), schedule: ${schedule}`;
+  };
+
   const telegramChannel = new TelegramChannel(
     repos.settings,
     vault,
     async (approvalId, decision) => {
       await approvalManager.decideApproval(approvalId, decision);
     },
+    {
+      onTriggerRun: async () => {
+        if (!triggerRef.fn) throw new Error('Pipeline trigger not ready yet');
+        return triggerRef.fn();
+      },
+      onStatus: getStatusText,
+      onMessage: async (text, sessionId) => {
+        if (!chatRef.fn) throw new Error('Chat assistant not ready yet');
+        return chatRef.fn(text, sessionId);
+      },
+    },
   );
   approvalManager.registerChannel(telegramChannel);
 
-  const inkboxChannel = new InkboxChannel(repos.settings, vault);
+  const inkboxChannel = new InkboxChannel(
+    repos.settings,
+    vault,
+    async (approvalId, decision) => {
+      await approvalManager.decideApproval(approvalId, decision);
+    },
+    {
+      onTriggerRun: async () => {
+        if (!triggerRef.fn) throw new Error('Pipeline trigger not ready yet');
+        return triggerRef.fn();
+      },
+      onStatus: getStatusText,
+      onMessage: async (text, sessionId) => {
+        if (!chatRef.fn) throw new Error('Chat assistant not ready yet');
+        return chatRef.fn(text, sessionId);
+      },
+    },
+  );
   approvalManager.registerChannel(inkboxChannel);
 
   const pluginRegistry = new PluginRegistry();
   const composioPlugin = new ComposioLoggingPlugin(repos.settings, vault);
   pluginRegistry.register(composioPlugin);
 
+  if (!options?.disableFileLogs) {
+    const existingSourcesCfg = repos.settings.get<SourcesConfig>('sources_config');
+    const isEmptyCfg =
+      !existingSourcesCfg ||
+      (existingSourcesCfg.greenhouseBoards.length === 0 &&
+        existingSourcesCfg.leverSites.length === 0 &&
+        existingSourcesCfg.ashbyBoards.length === 0 &&
+        (existingSourcesCfg.adzunaQueries?.length ?? 0) === 0);
+    if (isEmptyCfg) {
+      const starter: SourcesConfig = {
+        greenhouseBoards: [
+          'anthropic',
+          'stripe',
+          'scaleai',
+          'databricks',
+          'figma',
+          'discord',
+          'vercel',
+        ],
+        leverSites: ['palantir', 'zoox'],
+        ashbyBoards: ['openai', 'perplexity', 'linear', 'cohere', 'elevenlabs'],
+        adzunaQueries: ['ai engineer', 'machine learning engineer'],
+        careerUrls: ['https://mistral.ai/careers'],
+      };
+      repos.settings.set('sources_config', starter);
+    }
+  }
+
   const browserManager = new BrowserManager(config.paths.browserProfileDir);
   const browserScraper = new PersistentBrowserJobScraper(browserManager);
-  sourceRegistry.register(new NaukriSource(policyGuard, browserScraper));
+  sourceRegistry.register(
+    new NaukriSource(
+      policyGuard,
+      browserScraper,
+      () => repos.settings.get<{ enabled?: boolean }>('naukri_enabled')?.enabled ?? false,
+    ),
+  );
   sourceRegistry.register(new CuttshortSource(policyGuard, browserScraper));
+  sourceRegistry.register(new InstahyreSource(policyGuard, browserScraper));
+  sourceRegistry.register(new WellfoundSource(policyGuard, browserScraper));
+  sourceRegistry.register(new CompanyCareersSource(policyGuard, browserScraper));
   sourceRegistry.register(
     new LinkedInJobsSource(
       policyGuard,
@@ -219,6 +335,19 @@ export async function createServerContext(
         const job = repos.jobs.getById(jobId);
         if (job) {
           await pluginRegistry.notifyApplicationRecorded({ application, job });
+          if (application.mode === 'dry_run') {
+            await approvalManager.notify(
+              `Dry-Run preview saved for ${job.title} at ${job.company} (NOT submitted on portal because Live Mode is OFF in Settings).`,
+            );
+          } else if (application.status === 'submitted') {
+            await approvalManager.notify(
+              `Submitted application for ${job.title} at ${job.company}!`,
+            );
+          } else {
+            await approvalManager.notify(
+              `Application ${application.status} for ${job.title} at ${job.company}: ${application.error ?? 'Check Applications screenshots.'}`,
+            );
+          }
         }
       })
       .catch((err) => {
@@ -283,6 +412,11 @@ export async function createServerContext(
             score: latestScore,
             resume,
           });
+          chatAssistantRef.instance?.recordShownJob(job.id, 'dashboard');
+          const tgChat = telegramChannel.getStatus().chatId;
+          if (tgChat) chatAssistantRef.instance?.recordShownJob(job.id, `telegram:${tgChat}`);
+          const ibPhone = inkboxChannel.getStatus().recipientPhone?.replace(/\D+/g, '').slice(-10);
+          if (ibPhone) chatAssistantRef.instance?.recordShownJob(job.id, `imessage:${ibPhone}`);
         }
       },
       onPostScoring: async () => {
@@ -291,6 +425,9 @@ export async function createServerContext(
           prefs?.approvalExpiryHours ?? config.approvalExpiryHours,
         );
       },
+      onNotifyUser: async (message) => {
+        await approvalManager.notify(message);
+      },
       onTrack: async () => {
         if (gmailClient.isConfigured()) {
           await replyTracker.syncFromGmail(25);
@@ -298,6 +435,41 @@ export async function createServerContext(
       },
     },
   });
+
+  let activeRunPromise: Promise<string> | null = null;
+
+  const startRun = (
+    trigger: 'manual' | 'schedule',
+    options?: {
+      sourcesOverride?: string[];
+      visibleBrowser?: boolean;
+      maxAgeDays?: number | null;
+      yearsOfExperience?: number | null;
+      seniorityOverride?: string[];
+    },
+  ): { runId: string; promise: Promise<string> } => {
+    const existingRunId = runLock.getActiveRunId();
+    if (existingRunId !== null) {
+      throw new ConflictError(`Pipeline run ${existingRunId} is already in progress`, {
+        activeRunId: existingRunId,
+      });
+    }
+    const p = orchestrator
+      .runOnce(trigger, options)
+      .then((res) => res.runId)
+      .catch((err) => {
+        logger.error({ err }, 'Pipeline run failed');
+        throw err;
+      })
+      .finally(() => {
+        activeRunPromise = null;
+      });
+    // Prevent unhandled rejection when caller fires startRun in background
+    p.catch(() => undefined);
+    activeRunPromise = p;
+    const runId = runLock.getActiveRunId() ?? '';
+    return { runId, promise: p };
+  };
 
   const ctx: ServerContext = {
     config,
@@ -328,11 +500,68 @@ export async function createServerContext(
     outreachService,
     orchestrator,
     repos,
-    triggerRun: async (trigger) => {
-      const { runId } = await orchestrator.runOnce(trigger);
+    startRun,
+    stopRun: (runId?: string) => orchestrator.requestStop(runId),
+    waitForActiveRun: async () => {
+      if (activeRunPromise) {
+        await activeRunPromise.catch(() => undefined);
+      }
+    },
+    triggerRun: async (trigger, options) => startRun(trigger, options).promise,
+  };
+
+  triggerRef.fn = () => ctx.triggerRun!('manual');
+
+  const chatAssistant = new ChatAssistant({
+    llm,
+    approvalRepo: repos.approvals,
+    jobRepo: repos.jobs,
+    profileRepo: repos.profile,
+    answerRepo: repos.answers,
+    settingsRepo: repos.settings,
+    auditLogger,
+    decideApproval: (approvalId, decision) => approvalManager.decideApproval(approvalId, decision),
+    requestApprovalForJob: async (jobId) => {
+      const job = repos.jobs.getById(jobId);
+      if (!job) throw new Error('Job not found');
+      const score = repos.jobs.getLatestScore(jobId);
+      const resume = score?.resumeId ? repos.profile.getResume(score.resumeId) : null;
+      return approvalManager.requestApproval({ job, score, resume });
+    },
+    triggerRun: async (opts) => {
+      const { runId } = await orchestrator.runOnce('manual', opts);
       return runId;
     },
-  };
+    stopRun: () => orchestrator.requestStop(),
+    getStatusSummary: getStatusText,
+    draftCompanyEmail: async ({ jobId, toEmail }) => {
+      const job = repos.jobs.getById(jobId);
+      if (!job) throw new Error('Job not found');
+      const fallbackDomain = job.company.toLowerCase().replace(/[^a-z0-9]/g, '') || 'company';
+      const draft = await outreachService.draftRecruiterOutreach({
+        job,
+        toEmail: toEmail || `careers@${fallbackDomain}.com`,
+      });
+      return {
+        subject: draft.subject,
+        body: draft.body,
+        savedToGmail: gmailClient.isConfigured(),
+      };
+    },
+    embedText: async (q, localOnlyMode) => {
+      const res = await embeddings.embed(q, { localOnlyMode });
+      return res.vector;
+    },
+    embedAnswer: async (q) => {
+      const res = await embeddings.embed(q, {
+        localOnlyMode: repos.profile.getProfile()?.preferences.localOnlyMode,
+      });
+      return Buffer.from(new Float32Array(res.vector).buffer);
+    },
+  });
+  chatAssistantRef.instance = chatAssistant;
+  ctx.chatAssistant = chatAssistant;
+  chatRef.fn = (text, sessionId) => chatAssistant.handleMessage(text, sessionId);
 
   return ctx;
 }

@@ -8,7 +8,10 @@ import { z } from 'zod';
 import {
   AuthError,
   NotFoundError,
+  SENIORITY_LEVELS,
+  ValidationError,
   authLoginInputSchema,
+  llmNetworkConfigSchema,
   profileInputSchema,
   profilePreferencesSchema,
   providerConfigInputSchema,
@@ -180,7 +183,32 @@ export function createApp(
 
   // Providers
   api.get('/providers', (_req, res) => {
-    res.json({ providers: ctx.repos.providers.list() });
+    res.json({
+      providers: ctx.repos.providers.list(),
+      health: ctx.llm.getHealthStates(),
+      networkConfig: ctx.llm.getNetworkConfig(),
+    });
+  });
+
+  api.put('/providers/network', async (req, res) => {
+    const cfg = parseBody(llmNetworkConfigSchema, req.body);
+    if (cfg.proxyUrl) {
+      ctx.auditLogger.registerSecretForRedaction(cfg.proxyUrl);
+    }
+    const saved = ctx.llm.saveNetworkConfig(cfg);
+    await ctx.auditLogger.log({
+      actor: 'user',
+      action: 'provider.network.update',
+      target: 'llm_network_config',
+      payload: {
+        hasProxyUrl: Boolean(saved.proxyUrl),
+        noProxy: saved.noProxy,
+        preferIpv4: saved.preferIpv4,
+        connectTimeoutMs: saved.connectTimeoutMs,
+        totalTimeoutMs: saved.totalTimeoutMs,
+      },
+    });
+    res.json({ networkConfig: saved });
   });
 
   api.put('/providers', async (req, res) => {
@@ -286,7 +314,20 @@ export function createApp(
       runs: ctx.repos.runs.listRuns(50),
       scheduler: ctx.scheduler.list(),
       activeRunId: ctx.runLock.getActiveRunId(),
+      cancelling: ctx.runLock.isCancelled(),
     });
+  });
+
+  api.get('/runs/scraper-window', (_req, res) => {
+    const enabled =
+      ctx.repos.settings.get<{ enabled?: boolean }>('scraper_visible_browser')?.enabled ?? true;
+    res.json({ visibleBrowser: enabled });
+  });
+
+  api.put('/runs/scraper-window', (req, res) => {
+    const body = parseBody(z.object({ visibleBrowser: z.boolean() }), req.body ?? {});
+    ctx.repos.settings.set('scraper_visible_browser', { enabled: body.visibleBrowser });
+    res.json({ visibleBrowser: body.visibleBrowser });
   });
 
   api.get('/runs/:id', (req, res) => {
@@ -295,10 +336,56 @@ export function createApp(
     res.json({ run });
   });
 
-  api.post('/runs', async (_req, res) => {
+  api.post('/runs', async (req, res) => {
+    const body = parseBody(
+      z.object({
+        sources: z.array(z.string().min(1)).optional(),
+        visibleBrowser: z.boolean().optional(),
+        maxAgeDays: z.number().int().min(1).max(365).nullable().optional(),
+        yearsOfExperience: z.number().min(0).max(50).nullable().optional(),
+        seniority: z.array(z.enum(SENIORITY_LEVELS)).optional(),
+      }),
+      req.body ?? {},
+    );
+    if (body.visibleBrowser !== undefined) {
+      ctx.repos.settings.set('scraper_visible_browser', { enabled: body.visibleBrowser });
+    }
+    if (body.yearsOfExperience !== undefined || body.seniority !== undefined) {
+      const existingProfile = ctx.repos.profile.getProfile();
+      if (existingProfile) {
+        ctx.repos.profile.updatePreferences({
+          ...existingProfile.preferences,
+          ...(body.yearsOfExperience !== undefined
+            ? { yearsOfExperience: body.yearsOfExperience }
+            : {}),
+          ...(body.seniority !== undefined
+            ? { seniority: body.seniority as typeof existingProfile.preferences.seniority }
+            : {}),
+        });
+      }
+    }
+    const runOpts =
+      (body.sources && body.sources.length > 0) ||
+      body.visibleBrowser !== undefined ||
+      body.maxAgeDays !== undefined ||
+      body.yearsOfExperience !== undefined ||
+      body.seniority !== undefined
+        ? {
+            sourcesOverride: body.sources,
+            visibleBrowser: body.visibleBrowser,
+            maxAgeDays: body.maxAgeDays,
+            yearsOfExperience: body.yearsOfExperience,
+            seniorityOverride: body.seniority,
+          }
+        : undefined;
+    if (ctx.startRun) {
+      const { runId } = ctx.startRun('manual', runOpts);
+      res.status(202).json({ runId, status: 'started', sources: body.sources ?? null });
+      return;
+    }
     if (ctx.triggerRun) {
-      const runId = await ctx.triggerRun('manual');
-      res.status(202).json({ runId, status: 'started' });
+      const runId = await ctx.triggerRun('manual', runOpts);
+      res.status(202).json({ runId, status: 'started', sources: body.sources ?? null });
       return;
     }
     const run = ctx.repos.runs.createRun('manual');
@@ -335,6 +422,54 @@ export function createApp(
     }
   });
 
+  const handleStopRun = async (runIdParam?: string, force = false) => {
+    const activeBefore = ctx.runLock.getActiveRunId();
+    const targetId = runIdParam ?? activeBefore ?? undefined;
+    const alreadyCancelling = ctx.runLock.isCancelled();
+    const stoppedRunId = ctx.stopRun ? ctx.stopRun(targetId) : ctx.runLock.requestCancel(targetId);
+
+    if (!stoppedRunId) {
+      return { stopped: false, runId: null };
+    }
+
+    if (force || alreadyCancelling) {
+      ctx.runLock.forceClear();
+      ctx.repos.runs.finishRun(stoppedRunId, 'cancelled', { forceCleared: true });
+      ctx.eventBus.emit({
+        type: 'run.finished',
+        ts: new Date().toISOString(),
+        runId: stoppedRunId,
+        status: 'cancelled',
+        stats: { forceCleared: true },
+      });
+      return { stopped: true, runId: stoppedRunId };
+    }
+
+    ctx.eventBus.emit({
+      type: 'run.log',
+      ts: new Date().toISOString(),
+      runId: stoppedRunId,
+      level: 'warn',
+      stage: 'orchestrator',
+      message: 'Stop requested by user — cancelling active pipeline run...',
+    });
+    await ctx.auditLogger.log({
+      runId: stoppedRunId,
+      actor: 'user',
+      action: 'run.stop_requested',
+      target: stoppedRunId,
+    });
+    return { stopped: true, runId: stoppedRunId };
+  };
+
+  api.post('/runs/stop', async (req, res) => {
+    res.json(await handleStopRun(undefined, req.query.force === 'true'));
+  });
+
+  api.post('/runs/:id/stop', async (req, res) => {
+    res.json(await handleStopRun(String(req.params.id), req.query.force === 'true'));
+  });
+
   api.get('/audit', (req, res) => {
     const query = z
       .object({
@@ -354,6 +489,8 @@ export function createApp(
       providerUsageToday: ctx.repos.providers.listUsage(today),
       sseClients: sseClientCount,
       runActive: ctx.runLock.isLocked(),
+      activeRunId: ctx.runLock.getActiveRunId(),
+      cancelling: ctx.runLock.isCancelled(),
     });
   });
 
@@ -380,6 +517,43 @@ export function createApp(
       unsubscribe();
       sseClientCount = Math.max(0, sseClientCount - 1);
     });
+  });
+
+  // Conversational AI Assistant (with session memory & tool orchestration)
+  api.get('/chat/history', (req, res) => {
+    const sessionId = typeof req.query.sessionId === 'string' ? req.query.sessionId : 'dashboard';
+    const session = ctx.chatAssistant?.getSession(sessionId);
+    res.json({
+      sessionId,
+      history: session?.history ?? [],
+      lastListedJobs: session?.lastListedJobs ?? [],
+    });
+  });
+
+  api.post('/chat', async (req, res) => {
+    const body = parseBody(
+      z.object({
+        message: z.string().min(1).max(2000),
+        sessionId: z.string().min(1).max(120).default('dashboard'),
+      }),
+      req.body,
+    );
+    if (!ctx.chatAssistant) {
+      throw new ValidationError('Chat assistant is not initialized');
+    }
+    const reply = await ctx.chatAssistant.handleMessage(body.message, body.sessionId);
+    const session = ctx.chatAssistant.getSession(body.sessionId);
+    res.json({
+      reply,
+      history: session.history,
+      lastListedJobs: session.lastListedJobs,
+    });
+  });
+
+  api.delete('/chat/history', (req, res) => {
+    const sessionId = typeof req.query.sessionId === 'string' ? req.query.sessionId : 'dashboard';
+    ctx.chatAssistant?.clearSession(sessionId);
+    res.json({ cleared: true });
   });
 
   // Data export / wipe

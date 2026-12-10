@@ -2,6 +2,7 @@ export const JOB_STATUSES = [
   'new',
   'scored',
   'below_threshold',
+  'rejected_gate',
   'pending_approval',
   'approved',
   'skipped',
@@ -9,6 +10,29 @@ export const JOB_STATUSES = [
   'failed',
   'expired',
 ] as const;
+
+export const SENIORITY_LEVELS = [
+  'intern',
+  'entry',
+  'junior',
+  'mid',
+  'senior',
+  'lead',
+  'manager',
+  'executive',
+  'unknown',
+] as const;
+
+export const EMPLOYMENT_TYPES = [
+  'full_time',
+  'part_time',
+  'contract',
+  'internship',
+  'freelance',
+  'unknown',
+] as const;
+
+export const MATCH_DECISION_BANDS = ['apply', 'review', 'reject'] as const;
 
 export const FACT_KINDS = [
   'experience',

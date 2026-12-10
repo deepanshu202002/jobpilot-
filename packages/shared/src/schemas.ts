@@ -7,11 +7,14 @@ import {
   EMAIL_CLASSIFICATIONS,
   FACT_KINDS,
   JOB_STATUSES,
+  MATCH_DECISION_BANDS,
   OUTREACH_STATUSES,
   RUN_STATUSES,
   RUN_TRIGGERS,
+  SENIORITY_LEVELS,
   VALIDATION_STATUSES,
 } from './constants.js';
+import { EMPLOYMENT_TYPES } from './constants.js';
 
 export const jobStatusSchema = z.enum(JOB_STATUSES);
 export type JobStatus = z.infer<typeof jobStatusSchema>;
@@ -71,7 +74,141 @@ export const setupStatusSchema = z.object({
 export type SetupStatus = z.infer<typeof setupStatusSchema>;
 
 // Providers
-export const providerConfigInputSchema = z.object({
+export const llmErrorCategorySchema = z.enum([
+  'network',
+  'dns',
+  'proxy',
+  'tls',
+  'timeout',
+  'auth',
+  'bad_request',
+  'quota',
+  'server',
+  'region_unsupported',
+  'bad_base_url',
+  'config',
+  'unknown',
+]);
+export type LlmErrorCategory = z.infer<typeof llmErrorCategorySchema>;
+
+export function validateProviderBaseUrl(
+  providerId: string,
+  rawBaseUrl: string,
+): { ok: true; normalized: string } | { ok: false; message: string } {
+  const trimmed = rawBaseUrl.trim();
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return { ok: false, message: 'baseUrl must be a valid URL including http:// or https://' };
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return {
+      ok: false,
+      message: `Unsupported baseUrl scheme "${parsed.protocol}"; use https:// or http://`,
+    };
+  }
+  if (parsed.username || parsed.password) {
+    return { ok: false, message: 'Do not embed credentials inside provider baseUrl' };
+  }
+  if (parsed.search || parsed.hash) {
+    return {
+      ok: false,
+      message: 'Provider baseUrl must not contain query parameters or fragments',
+    };
+  }
+  if (providerId === 'gemini') {
+    const isLoopback =
+      parsed.hostname === '127.0.0.1' ||
+      parsed.hostname === 'localhost' ||
+      parsed.hostname === '::1';
+    if (!isLoopback && parsed.protocol !== 'https:') {
+      return { ok: false, message: 'Google Gemini baseUrl must use https://' };
+    }
+    if (!parsed.pathname.endsWith('/')) {
+      return {
+        ok: false,
+        message:
+          'Google Gemini OpenAI-compatible baseUrl must end with a trailing slash: https://generativelanguage.googleapis.com/v1beta/openai/',
+      };
+    }
+    if (
+      parsed.hostname === 'generativelanguage.googleapis.com' &&
+      parsed.pathname !== '/v1beta/openai/'
+    ) {
+      return {
+        ok: false,
+        message:
+          'Google Gemini OpenAI-compatible baseUrl must be https://generativelanguage.googleapis.com/v1beta/openai/',
+      };
+    }
+  }
+  return { ok: true, normalized: trimmed };
+}
+
+export const llmNetworkConfigSchema = z.object({
+  proxyUrl: z
+    .string()
+    .trim()
+    .nullable()
+    .default(null)
+    .refine((val) => {
+      if (!val) return true;
+      try {
+        const u = new URL(val);
+        return u.protocol === 'http:' || u.protocol === 'https:';
+      } catch {
+        return false;
+      }
+    }, 'Proxy URL must use http:// or https://'),
+  noProxy: z.string().trim().nullable().default(null),
+  preferIpv4: z.boolean().default(false),
+  connectTimeoutMs: z.number().int().min(1000).max(60000).default(10000),
+  totalTimeoutMs: z.number().int().min(2000).max(600000).default(60000),
+});
+export type LlmNetworkConfig = z.infer<typeof llmNetworkConfigSchema>;
+
+export const providerHealthSchema = z.object({
+  providerId: z.string(),
+  status: z.enum(['unknown', 'healthy', 'degraded', 'cooldown', 'misconfigured']),
+  lastErrorCategory: llmErrorCategorySchema.nullable().default(null),
+  lastErrorMessage: z.string().nullable().default(null),
+  lastFixHint: z.string().nullable().default(null),
+  consecutiveFailures: z.number().int().nonnegative().default(0),
+  cooldownUntil: z.string().nullable().default(null),
+  lastSuccessAt: z.string().nullable().default(null),
+  lastFailureAt: z.string().nullable().default(null),
+  lastLatencyMs: z.number().int().nonnegative().nullable().default(null),
+});
+export type ProviderHealth = z.infer<typeof providerHealthSchema>;
+
+export const providerConfigInputSchema = z
+  .object({
+    id: z.string().min(1).max(64),
+    name: z.string().min(1).max(100),
+    baseUrl: z.string().url(),
+    model: z.string().min(1).max(200),
+    embeddingModel: z.string().max(200).nullable().optional(),
+    priority: z.number().int().min(0).max(1000).default(10),
+    enabled: z.boolean().default(true),
+    localOnly: z.boolean().default(false),
+    apiKey: z.string().max(500).optional(),
+    rpmLimit: z.number().int().min(1).max(10000).default(30),
+    dailyLimit: z.number().int().min(1).max(1000000).default(1000),
+  })
+  .superRefine((val, ctx) => {
+    const check = validateProviderBaseUrl(val.id, val.baseUrl);
+    if (!check.ok) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['baseUrl'],
+        message: check.message,
+      });
+    }
+  });
+export type ProviderConfigInput = z.infer<typeof providerConfigInputSchema>;
+
+export const providerConfigSchema = z.object({
   id: z.string().min(1).max(64),
   name: z.string().min(1).max(100),
   baseUrl: z.string().url(),
@@ -80,13 +217,8 @@ export const providerConfigInputSchema = z.object({
   priority: z.number().int().min(0).max(1000).default(10),
   enabled: z.boolean().default(true),
   localOnly: z.boolean().default(false),
-  apiKey: z.string().max(500).optional(),
   rpmLimit: z.number().int().min(1).max(10000).default(30),
   dailyLimit: z.number().int().min(1).max(1000000).default(1000),
-});
-export type ProviderConfigInput = z.infer<typeof providerConfigInputSchema>;
-
-export const providerConfigSchema = providerConfigInputSchema.omit({ apiKey: true }).extend({
   hasApiKey: z.boolean(),
   keySecretRef: z.string().nullable(),
 });
@@ -109,20 +241,45 @@ export const profilePreferencesSchema = z.object({
   locations: z.array(z.string()).default([]),
   remotePreference: z.enum(['any', 'remote_only', 'hybrid', 'onsite']).default('any'),
   seniority: z.array(z.string()).default([]),
+  yearsOfExperience: z.number().min(0).max(50).nullable().default(null),
+  maxYearsGap: z.number().min(0).max(10).default(1),
+  countInternshipsAsExperience: z.boolean().default(false),
+  countProjectsAsExperience: z.boolean().default(false),
+  roleSynonyms: z.record(z.string(), z.array(z.string())).default({}),
+  excludedTitleKeywords: z.array(z.string()).default([]),
+  employmentTypes: z.array(z.string()).default(['full_time']),
+  maxJobAgeDays: z.number().int().min(1).max(365).nullable().default(30),
+  scraperSlowMode: z.boolean().default(false),
+  scraperActiveHoursStart: z.number().int().min(0).max(23).nullable().default(null),
+  scraperActiveHoursEnd: z.number().int().min(1).max(24).nullable().default(null),
   minSalary: z.number().int().nonnegative().nullable().default(null),
   salaryCurrency: z.string().default('USD'),
   dealBreakers: z.array(z.string()).default([]),
+  blockedCompanies: z.array(z.string()).default([]),
   workAuthorization: z.string().default(''),
-  scoreThreshold: z.number().int().min(0).max(100).default(70),
+  scoreThreshold: z.number().int().min(0).max(100).default(75),
+  reviewThreshold: z.number().int().min(0).max(100).default(55),
+  borderlineBand: z.number().int().min(0).max(25).default(8),
   dailyApplicationCap: z.number().int().min(1).max(100).default(10),
   dailyOutreachCap: z.number().int().min(0).max(50).default(5),
-  scheduleCron: z.string().default('0 * * * *'),
+  scheduleCron: z.string().default('interval:45m'),
   approvalExpiryHours: z.number().int().min(1).max(168).default(48),
   liveMode: z.boolean().default(false),
   autoApplyEnabled: z.boolean().default(false),
   autoApplyMinScore: z.number().int().min(50).max(100).default(85),
   localOnlyMode: z.boolean().default(false),
-  enabledSources: z.array(z.string()).default(['remotive', 'greenhouse', 'lever', 'ashby']),
+  enabledSources: z
+    .array(z.string())
+    .default([
+      'remotive',
+      'greenhouse',
+      'lever',
+      'ashby',
+      'arbeitnow',
+      'himalayas',
+      'jobicy',
+      'remoteok',
+    ]),
 });
 export type ProfilePreferences = z.infer<typeof profilePreferencesSchema>;
 
@@ -237,6 +394,69 @@ export const profileFactSchema = factInputSchema.extend({
 export type ProfileFact = z.infer<typeof profileFactSchema>;
 
 // Jobs & Scoring
+export const jobRequirementsSchema = z.object({
+  minYears: z.number().min(0).max(40).nullable().default(null),
+  maxYears: z.number().min(0).max(40).nullable().default(null),
+  seniority: z.enum(SENIORITY_LEVELS).default('unknown'),
+  employmentType: z.enum(EMPLOYMENT_TYPES).default('unknown'),
+  roleFamily: z.string().default('unknown'),
+  mustHaveSkills: z.array(z.string()).default([]),
+  niceToHaveSkills: z.array(z.string()).default([]),
+  education: z.string().nullable().default(null),
+  location: z.string().nullable().default(null),
+  remote: z.enum(['remote', 'hybrid', 'onsite', 'unknown']).default('unknown'),
+  workAuthorization: z.string().nullable().default(null),
+  freshersAllowed: z.boolean().nullable().default(null),
+  evidence: z.record(z.string(), z.string()).default({}),
+  confidence: z.number().min(0).max(1).default(0.5),
+  extractionSource: z.enum(['deterministic', 'hybrid_llm']).default('deterministic'),
+});
+export type JobRequirements = z.infer<typeof jobRequirementsSchema>;
+
+export const gateResultSchema = z.object({
+  passed: z.boolean(),
+  gateName: z.string().nullable().default(null),
+  reason: z.string().nullable().default(null),
+  evidence: z.string().nullable().default(null),
+  unknownWarnings: z.array(z.string()).default([]),
+});
+export type GateResult = z.infer<typeof gateResultSchema>;
+
+export const requirementMatchRowSchema = z.object({
+  requirement: z.string(),
+  category: z
+    .enum(['role', 'must_skill', 'nice_skill', 'experience', 'domain', 'other'])
+    .default('other'),
+  matchedFactIds: z.array(z.string()).default([]),
+  status: z.enum(['matched', 'partial', 'missing']).default('missing'),
+  confidence: z.number().min(0).max(1).default(0.5),
+  evidence: z.string().default(''),
+});
+export type RequirementMatchRow = z.infer<typeof requirementMatchRowSchema>;
+
+export const rubricSubScoresSchema = z.object({
+  roleFit: z.number().min(0).max(30),
+  skillsCoverage: z.number().min(0).max(30),
+  experienceFit: z.number().min(0).max(25),
+  domainFit: z.number().min(0).max(15),
+  rawTotal: z.number().min(0).max(100),
+  finalScore: z.number().min(0).max(100),
+  capsApplied: z.array(z.string()).default([]),
+  decision: z.enum(MATCH_DECISION_BANDS),
+  borderlineSecondPass: z.boolean().default(false),
+  disagreementFlag: z.boolean().default(false),
+  resumeReason: z.string().default(''),
+  confidence: z.number().min(0).max(1).default(1),
+});
+export type RubricSubScores = z.infer<typeof rubricSubScoresSchema>;
+
+export const jobMatchFeedbackSchema = z.object({
+  label: z.enum(['good_match', 'wrong_match']),
+  reason: z.string().max(500).default(''),
+  updatedAt: z.string(),
+});
+export type JobMatchFeedback = z.infer<typeof jobMatchFeedbackSchema>;
+
 export const jobSchema = z.object({
   id: z.string(),
   source: z.string(),
@@ -252,6 +472,7 @@ export const jobSchema = z.object({
   fetchedAt: z.string(),
   dedupeHash: z.string(),
   status: jobStatusSchema,
+  searchQuery: z.string().nullable().default(null),
 });
 export type Job = z.infer<typeof jobSchema>;
 
@@ -264,12 +485,28 @@ export const jobScoreSchema = z.object({
   hardMismatches: z.array(z.string()),
   model: z.string(),
   createdAt: z.string(),
+  requirements: jobRequirementsSchema.nullable().optional(),
+  gate: gateResultSchema.nullable().optional(),
+  requirementTable: z.array(requirementMatchRowSchema).optional(),
+  subScores: rubricSubScoresSchema.nullable().optional(),
+  feedback: jobMatchFeedbackSchema.nullable().optional(),
 });
 export type JobScore = z.infer<typeof jobScoreSchema>;
 
 export const jobQuerySchema = z.object({
-  status: jobStatusSchema.optional(),
+  status: z.union([jobStatusSchema, z.enum(['rejected_all', 'non_rejected'])]).optional(),
   source: z.string().optional(),
+  location: z.string().max(200).optional(),
+  remote: z.enum(['all', 'remote', 'onsite']).optional(),
+  relevantOnly: z.coerce.boolean().optional(),
+  gate: z.enum(['all', 'passed', 'rejected', 'location_rejected']).optional(),
+  seniority: z.string().max(40).optional(),
+  band: z.enum(MATCH_DECISION_BANDS).optional(),
+  maxAgeDays: z.coerce.number().int().min(1).max(365).optional(),
+  fetchedFrom: z.string().max(64).optional(),
+  fetchedTo: z.string().max(64).optional(),
+  postedFrom: z.string().max(64).optional(),
+  postedTo: z.string().max(64).optional(),
   minScore: z.coerce.number().min(0).max(100).optional(),
   search: z.string().max(200).optional(),
   sortBy: z.enum(['postedAt', 'fetchedAt', 'score', 'company']).default('fetchedAt'),
@@ -278,6 +515,17 @@ export const jobQuerySchema = z.object({
   pageSize: z.coerce.number().int().min(1).max(100).default(25),
 });
 export type JobQuery = z.infer<typeof jobQuerySchema>;
+
+export function isLocationRejectedJob(
+  status: JobStatus,
+  score: Pick<JobScore, 'gate' | 'hardMismatches'> | null | undefined,
+): boolean {
+  if (score?.gate?.gateName === 'location_mismatch') return true;
+  if (status !== 'rejected_gate' && status !== 'below_threshold') return false;
+  return (score?.hardMismatches ?? []).some((m) =>
+    /\b(location|outside preferred|country|foreign|onsite in)\b/i.test(m),
+  );
+}
 
 // Tailoring
 export const citedItemSchema = z.object({
@@ -480,6 +728,9 @@ export const sseEventSchema = z.discriminatedUnion('type', [
     ts: z.string(),
     providerId: z.string(),
     message: z.string(),
+    category: llmErrorCategorySchema.optional(),
+    cooldownUntil: z.string().nullable().optional(),
+    fixHint: z.string().optional(),
   }),
 ]);
 export type SSEEvent = z.infer<typeof sseEventSchema>;

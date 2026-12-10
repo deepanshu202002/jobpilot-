@@ -15,6 +15,7 @@ import type {
   Job,
   JobScore,
   JobStatus,
+  LlmNetworkConfig,
   Outreach,
   Profile,
   ProfileFact,
@@ -22,6 +23,7 @@ import type {
   ProfilePreferences,
   ProviderConfig,
   ProviderConfigInput,
+  ProviderHealth,
   ProviderUsage,
   Resume,
   RunRecord,
@@ -100,7 +102,12 @@ export const apiClient = {
 
   completeSetup: () => request<{ completed: boolean }>('/setup/complete', { method: 'POST' }),
 
-  getProviders: () => request<{ providers: ProviderConfig[] }>('/providers'),
+  getProviders: () =>
+    request<{
+      providers: ProviderConfig[];
+      health?: Record<string, ProviderHealth>;
+      networkConfig?: LlmNetworkConfig;
+    }>('/providers'),
 
   saveProvider: (input: ProviderConfigInput) =>
     request<{ provider: ProviderConfig }>('/providers', {
@@ -108,14 +115,27 @@ export const apiClient = {
       body: JSON.stringify(input),
     }),
 
+  saveLlmNetworkConfig: (cfg: LlmNetworkConfig) =>
+    request<{ networkConfig: LlmNetworkConfig }>('/providers/network', {
+      method: 'PUT',
+      body: JSON.stringify(cfg),
+    }),
+
   testProvider: (id: string) =>
     request<{
       ok: boolean;
       providerId: string;
+      providerName?: string;
       model: string;
+      category?: string | null;
+      statusCode?: number | null;
       latencyMs: number;
+      targetHost?: string;
+      proxyUsed?: string | null;
       message: string;
       fixHint?: string;
+      availableModels?: string[];
+      stages?: Record<string, { ok: boolean; ms: number; detail: string }>;
     }>(`/providers/${encodeURIComponent(id)}/test`, { method: 'POST' }),
 
   listProviderModels: (id: string) =>
@@ -149,10 +169,37 @@ export const apiClient = {
       runs: RunRecord[];
       scheduler: Array<{ name: string; cron: string; nextRunAt: string | null; running: boolean }>;
       activeRunId: string | null;
+      cancelling?: boolean;
     }>('/runs'),
 
-  triggerRun: () =>
-    request<{ runId?: string; run?: RunRecord }>('/runs', {
+  triggerRun: (
+    options?:
+      | string[]
+      | {
+          sources?: string[];
+          visibleBrowser?: boolean;
+          maxAgeDays?: number | null;
+          yearsOfExperience?: number | null;
+          seniority?: string[];
+        },
+  ) => {
+    const payload = Array.isArray(options) ? { sources: options } : (options ?? {});
+    return request<{ runId?: string; run?: RunRecord }>('/runs', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  getScraperWindowSetting: () => request<{ visibleBrowser: boolean }>('/runs/scraper-window'),
+
+  setScraperWindowSetting: (visibleBrowser: boolean) =>
+    request<{ visibleBrowser: boolean }>('/runs/scraper-window', {
+      method: 'PUT',
+      body: JSON.stringify({ visibleBrowser }),
+    }),
+
+  stopRun: () =>
+    request<{ stopped: boolean; runId: string | null }>('/runs/stop', {
       method: 'POST',
     }),
 
@@ -166,6 +213,8 @@ export const apiClient = {
       providerUsageToday: ProviderUsage[];
       sseClients: number;
       runActive: boolean;
+      activeRunId?: string | null;
+      cancelling?: boolean;
     }>('/metrics'),
 
   exportData: () => request<Record<string, unknown>>('/data/export', { method: 'POST' }),
@@ -225,8 +274,19 @@ export const apiClient = {
     request<{ deleted: boolean }>(`/facts/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
   getJobs: (params?: {
-    status?: JobStatus;
+    status?: JobStatus | 'rejected_all' | 'non_rejected';
     source?: string;
+    location?: string;
+    remote?: 'all' | 'remote' | 'onsite';
+    relevantOnly?: boolean;
+    gate?: 'all' | 'passed' | 'rejected' | 'location_rejected';
+    seniority?: string;
+    band?: 'apply' | 'review' | 'reject';
+    maxAgeDays?: number;
+    fetchedFrom?: string;
+    fetchedTo?: string;
+    postedFrom?: string;
+    postedTo?: string;
     minScore?: number;
     search?: string;
     sortBy?: string;
@@ -237,6 +297,17 @@ export const apiClient = {
     const sp = new URLSearchParams();
     if (params?.status) sp.set('status', params.status);
     if (params?.source) sp.set('source', params.source);
+    if (params?.location) sp.set('location', params.location);
+    if (params?.remote && params.remote !== 'all') sp.set('remote', params.remote);
+    if (params?.relevantOnly) sp.set('relevantOnly', 'true');
+    if (params?.gate && params.gate !== 'all') sp.set('gate', params.gate);
+    if (params?.seniority && params.seniority !== 'all') sp.set('seniority', params.seniority);
+    if (params?.band) sp.set('band', params.band);
+    if (params?.maxAgeDays !== undefined) sp.set('maxAgeDays', String(params.maxAgeDays));
+    if (params?.fetchedFrom) sp.set('fetchedFrom', params.fetchedFrom);
+    if (params?.fetchedTo) sp.set('fetchedTo', params.fetchedTo);
+    if (params?.postedFrom) sp.set('postedFrom', params.postedFrom);
+    if (params?.postedTo) sp.set('postedTo', params.postedTo);
     if (params?.minScore !== undefined) sp.set('minScore', String(params.minScore));
     if (params?.search) sp.set('search', params.search);
     if (params?.sortBy) sp.set('sortBy', params.sortBy);
@@ -272,15 +343,36 @@ export const apiClient = {
       method: 'POST',
     }),
 
-  tailorJob: (id: string) =>
+  submitJobFeedback: (id: string, body: { label: 'good_match' | 'wrong_match'; reason: string }) =>
+    request<{ job: Job | null; score: JobScore }>(`/jobs/${encodeURIComponent(id)}/feedback`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  getQueryPrecisionStats: () =>
+    request<{
+      queryPrecision: Array<{
+        query: string;
+        total: number;
+        passedGate: number;
+        aboveThreshold: number;
+        precision: number;
+      }>;
+    }>('/runs/query-stats'),
+
+  tailorJob: (id: string, opts?: { allowLocationOverride?: boolean }) =>
     request<{ tailoredDocument: TailoredDocument; violations: string[] }>(
       `/jobs/${encodeURIComponent(id)}/tailor`,
-      { method: 'POST' },
+      {
+        method: 'POST',
+        body: JSON.stringify(opts ?? {}),
+      },
     ),
 
-  requestJobApproval: (id: string) =>
+  requestJobApproval: (id: string, opts?: { allowLocationOverride?: boolean }) =>
     request<{ approval: Approval }>(`/jobs/${encodeURIComponent(id)}/request-approval`, {
       method: 'POST',
+      body: JSON.stringify(opts ?? {}),
     }),
 
   getApprovals: (status?: Approval['status']) =>
@@ -299,7 +391,18 @@ export const apiClient = {
       telegram: { hasToken: boolean; chatId: string | null; running: boolean };
       gmail: { configured: boolean; user: string | null };
       linkedin: { enabled: boolean };
-      inkbox: { enabled: boolean };
+      naukri: { enabled: boolean };
+      inkbox: {
+        enabled: boolean;
+        configured: boolean;
+        hasApiKey: boolean;
+        agentHandle: string | null;
+        recipientPhone: string | null;
+        recipientEmail: string | null;
+        triageNumber: string | null;
+        connectCommand: string | null;
+        running: boolean;
+      };
       composio: { enabled: boolean };
     }>('/connections'),
 
@@ -382,12 +485,19 @@ export const apiClient = {
       body: JSON.stringify({ enabled }),
     }),
 
+  toggleNaukri: (enabled: boolean) =>
+    request<{ enabled: boolean }>('/connections/naukri', {
+      method: 'PUT',
+      body: JSON.stringify({ enabled }),
+    }),
+
   configurePlugin: (body: {
     plugin: 'inkbox' | 'composio';
     enabled: boolean;
     apiKey?: string;
     agentHandle?: string;
     recipientEmail?: string;
+    recipientPhone?: string;
     toolSlug?: string;
   }) =>
     request<{ plugin: string; enabled: boolean }>('/connections/plugins', {
@@ -395,16 +505,49 @@ export const apiClient = {
       body: JSON.stringify(body),
     }),
 
+  setupInkboxIMessage: (body: {
+    apiKey?: string;
+    agentHandle: string;
+    recipientPhone: string;
+    recipientEmail?: string;
+  }) =>
+    request<{
+      ok: boolean;
+      agentHandle: string;
+      imessageEnabled: boolean;
+      triageNumber: string | null;
+      connectCommand: string | null;
+      dedicatedNumbers: string[];
+      message: string;
+    }>('/connections/inkbox/setup', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  testInkboxIMessage: () =>
+    request<{ ok: boolean }>('/connections/inkbox/test', {
+      method: 'POST',
+    }),
+
   getSources: () =>
     request<{
       sources: Array<{ id: string; name: string; allowedHosts: string[] }>;
       enabledSources: string[];
+      starterConfig?: {
+        greenhouseBoards: string[];
+        leverSites: string[];
+        ashbyBoards: string[];
+        adzunaCountry?: string;
+        adzunaQueries: string[];
+        careerUrls?: string[];
+      };
       config: {
         greenhouseBoards: string[];
         leverSites: string[];
         ashbyBoards: string[];
         adzunaCountry?: string;
         adzunaQueries: string[];
+        careerUrls?: string[];
       };
     }>('/sources'),
 
@@ -414,9 +557,31 @@ export const apiClient = {
     ashbyBoards: string[];
     adzunaCountry?: string;
     adzunaQueries: string[];
+    careerUrls?: string[];
+    enabledSources?: string[];
   }) =>
-    request<{ config: unknown }>('/sources/config', {
+    request<{ config: unknown; enabledSources?: string[] }>('/sources/config', {
       method: 'PUT',
       body: JSON.stringify(config),
+    }),
+
+  getChatHistory: (sessionId = 'dashboard') =>
+    request<{
+      sessionId: string;
+      history: Array<{ role: 'user' | 'assistant'; content: string; ts: string }>;
+    }>(`/chat/history?sessionId=${encodeURIComponent(sessionId)}`),
+
+  sendChatMessage: (message: string, sessionId = 'dashboard') =>
+    request<{
+      reply: string;
+      history: Array<{ role: 'user' | 'assistant'; content: string; ts: string }>;
+    }>('/chat', {
+      method: 'POST',
+      body: JSON.stringify({ message, sessionId }),
+    }),
+
+  clearChatHistory: (sessionId = 'dashboard') =>
+    request<{ cleared: boolean }>(`/chat/history?sessionId=${encodeURIComponent(sessionId)}`, {
+      method: 'DELETE',
     }),
 };

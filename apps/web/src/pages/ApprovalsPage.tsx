@@ -1,21 +1,56 @@
+import { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Check, ExternalLink, X } from 'lucide-react';
 import { Link } from 'react-router-dom';
+import { APPROVAL_STATUSES, type Approval } from '@jobpilot/shared';
 import { apiClient } from '../api/client.js';
 import { Badge } from '../components/ui/Badge.js';
 import { Button } from '../components/ui/Button.js';
 import { Card } from '../components/ui/Card.js';
+import { Input } from '../components/ui/Input.js';
+import { DateTimelineFilter } from '../components/DateTimelineFilter.js';
+import {
+  LocationFilterBar,
+  arePreferredCitiesActive,
+  togglePreferredCitiesFilter,
+} from '../components/LocationFilterBar.js';
 import { ScoreRing } from '../components/ui/ScoreRing.js';
 import { EmptyState, ErrorState, Skeleton } from '../components/ui/States.js';
+import { filterAndSortApprovals } from '../lib/approval-filters.js';
+import {
+  EMPTY_TIMELINE_FILTER,
+  type TimelineFilterValue,
+  isTimelineFilterActive,
+} from '../lib/date-filter.js';
 import { useUiStore } from '../store/ui.js';
 
 export function ApprovalsPage() {
   const queryClient = useQueryClient();
   const pushToast = useUiStore((s) => s.pushToast);
 
+  const [search, setSearch] = useState('');
+  const [locationFilter, setLocationFilter] = useState('');
+  const [remoteFilter, setRemoteFilter] = useState<'all' | 'remote' | 'onsite'>('all');
+  const [statusFilter, setStatusFilter] = useState<Approval['status'] | ''>('');
+  const [selectedPortals, setSelectedPortals] = useState<string[]>([]);
+  const [foundTimeline, setFoundTimeline] = useState<TimelineFilterValue>(EMPTY_TIMELINE_FILTER);
+  const [listedTimeline, setListedTimeline] = useState<TimelineFilterValue>(EMPTY_TIMELINE_FILTER);
+  const [minScore, setMinScore] = useState('');
+  const [sortBy, setSortBy] = useState<'score' | 'requestedAt' | 'fetchedAt' | 'postedAt'>('score');
+
   const approvalsQuery = useQuery({
     queryKey: ['approvals'],
     queryFn: () => apiClient.getApprovals(),
+  });
+
+  const sourcesQuery = useQuery({
+    queryKey: ['sources'],
+    queryFn: apiClient.getSources,
+  });
+
+  const prefsQuery = useQuery({
+    queryKey: ['preferences'],
+    queryFn: apiClient.getPreferences,
   });
 
   const decideMutation = useMutation({
@@ -40,6 +75,50 @@ export function ApprovalsPage() {
     },
   });
 
+  const bulkSkipMutation = useMutation({
+    mutationFn: async (ids: string[]) => {
+      for (const id of ids) {
+        await apiClient.decideApproval(id, 'skipped');
+      }
+      return ids.length;
+    },
+    onSuccess: (count) => {
+      void queryClient.invalidateQueries({ queryKey: ['approvals'] });
+      void queryClient.invalidateQueries({ queryKey: ['jobs'] });
+      void queryClient.invalidateQueries({ queryKey: ['metrics'] });
+      pushToast({ title: `Skipped ${count} filtered approval(s)`, variant: 'info' });
+    },
+  });
+
+  const all = useMemo(() => approvalsQuery.data?.approvals ?? [], [approvalsQuery.data]);
+
+  const filtered = useMemo(
+    () =>
+      filterAndSortApprovals(all, {
+        search,
+        locationFilter,
+        remoteFilter,
+        statusFilter,
+        selectedPortals,
+        foundTimeline,
+        listedTimeline,
+        minScore,
+        sortBy,
+      }),
+    [
+      all,
+      foundTimeline,
+      listedTimeline,
+      locationFilter,
+      minScore,
+      remoteFilter,
+      search,
+      selectedPortals,
+      sortBy,
+      statusFilter,
+    ],
+  );
+
   if (approvalsQuery.isLoading) return <Skeleton className="h-64" />;
   if (approvalsQuery.isError) {
     return (
@@ -50,106 +129,459 @@ export function ApprovalsPage() {
     );
   }
 
-  const all = approvalsQuery.data?.approvals ?? [];
-  const pending = all.filter((a) => a.status === 'pending');
-  const decided = all.filter((a) => a.status !== 'pending');
+  const pending = filtered.filter((a) => a.status === 'pending');
+  const decided = filtered.filter((a) => a.status !== 'pending');
+  const totalPending = all.filter((a) => a.status === 'pending').length;
+  const totalDecided = all.filter((a) => a.status !== 'pending').length;
+
+  const preferredCities = prefsQuery.data?.preferences.locations ?? [];
+  const usingPreferredCities = arePreferredCitiesActive(locationFilter, preferredCities);
+  const showPendingCard = !statusFilter || statusFilter === 'pending';
+  const showDecidedCard = statusFilter !== 'pending' && (totalDecided > 0 || decided.length > 0);
+  const hasActiveFilters = Boolean(
+    search ||
+    locationFilter ||
+    remoteFilter !== 'all' ||
+    statusFilter ||
+    selectedPortals.length > 0 ||
+    isTimelineFilterActive(foundTimeline) ||
+    isTimelineFilterActive(listedTimeline) ||
+    minScore,
+  );
 
   return (
     <div className="space-y-6">
-      <h1 className="text-xl font-bold text-fg">Approvals Queue ({pending.length} pending)</h1>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h1 className="text-xl font-bold text-fg">
+            Approvals Queue ({pending.length}
+            {hasActiveFilters ? ` matching / ${totalPending} total` : ''} pending)
+          </h1>
+          <p className="text-xs text-fg-muted">
+            Matched jobs awaiting your review. Filter by portal, city, work mode, or score below.
+          </p>
+        </div>
+        {pending.length > 0 && hasActiveFilters && (
+          <Button
+            variant="secondary"
+            size="sm"
+            loading={bulkSkipMutation.isPending}
+            onClick={() => bulkSkipMutation.mutate(pending.map((p) => p.id))}
+          >
+            <X className="h-3.5 w-3.5" />
+            Skip Filtered ({pending.length})
+          </Button>
+        )}
+      </div>
 
-      <Card title="Awaiting Your Decision">
-        {pending.length === 0 ? (
-          <EmptyState
-            title="No pending approvals"
-            description="Scored jobs with verified tailored documents appear here and in Telegram."
-          />
-        ) : (
-          <div className="space-y-3">
-            {pending.map((item) => (
-              <div
-                key={item.id}
-                className="flex flex-wrap items-center justify-between gap-3 rounded-sm border border-border p-3"
+      <Card>
+        <div className="mb-3 flex flex-wrap items-center gap-2">
+          {preferredCities.length > 0 && (
+            <button
+              type="button"
+              onClick={() =>
+                setLocationFilter((prev) => togglePreferredCitiesFilter(prev, preferredCities))
+              }
+              className={`rounded-sm border px-2.5 py-1 text-xs font-medium transition-colors ${
+                usingPreferredCities
+                  ? 'border-accent bg-accent/15 text-fg'
+                  : 'border-border bg-surface text-fg-muted hover:text-fg'
+              }`}
+            >
+              {usingPreferredCities
+                ? `✓ My Cities (${preferredCities.join(', ')})`
+                : `My Cities (${preferredCities.join(', ')})`}
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => setRemoteFilter((prev) => (prev === 'remote' ? 'all' : 'remote'))}
+            className={`rounded-sm border px-2.5 py-1 text-xs font-medium transition-colors ${
+              remoteFilter === 'remote'
+                ? 'border-accent bg-accent/15 text-fg'
+                : 'border-border bg-surface text-fg-muted hover:text-fg'
+            }`}
+          >
+            {remoteFilter === 'remote' ? '✓ Remote Only' : 'Remote Only'}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setMinScore((prev) => (prev === '85' ? '' : '85'))}
+            className={`rounded-sm border px-2.5 py-1 text-xs font-medium transition-colors ${
+              minScore === '85'
+                ? 'border-accent bg-accent/15 text-fg'
+                : 'border-border bg-surface text-fg-muted hover:text-fg'
+            }`}
+          >
+            {minScore === '85' ? '✓ Score >= 85%' : 'Score >= 85%'}
+          </button>
+
+          <button
+            type="button"
+            onClick={() =>
+              setFoundTimeline((prev) =>
+                prev.preset === 'today'
+                  ? EMPTY_TIMELINE_FILTER
+                  : { preset: 'today', fromDate: '', toDate: '' },
+              )
+            }
+            className={`rounded-sm border px-2.5 py-1 text-xs font-medium transition-colors ${
+              foundTimeline.preset === 'today'
+                ? 'border-accent bg-accent/15 text-fg'
+                : 'border-border bg-surface text-fg-muted hover:text-fg'
+            }`}
+          >
+            {foundTimeline.preset === 'today' ? '✓ Fetched Today' : 'Fetched Today'}
+          </button>
+
+          <button
+            type="button"
+            onClick={() =>
+              setFoundTimeline((prev) =>
+                prev.preset === 'yesterday'
+                  ? EMPTY_TIMELINE_FILTER
+                  : { preset: 'yesterday', fromDate: '', toDate: '' },
+              )
+            }
+            className={`rounded-sm border px-2.5 py-1 text-xs font-medium transition-colors ${
+              foundTimeline.preset === 'yesterday'
+                ? 'border-accent bg-accent/15 text-fg'
+                : 'border-border bg-surface text-fg-muted hover:text-fg'
+            }`}
+          >
+            {foundTimeline.preset === 'yesterday' ? '✓ Fetched Yesterday' : 'Fetched Yesterday'}
+          </button>
+
+          <button
+            type="button"
+            onClick={() =>
+              setFoundTimeline((prev) =>
+                prev.preset === '7'
+                  ? EMPTY_TIMELINE_FILTER
+                  : { preset: '7', fromDate: '', toDate: '' },
+              )
+            }
+            className={`rounded-sm border px-2.5 py-1 text-xs font-medium transition-colors ${
+              foundTimeline.preset === '7'
+                ? 'border-accent bg-accent/15 text-fg'
+                : 'border-border bg-surface text-fg-muted hover:text-fg'
+            }`}
+          >
+            {foundTimeline.preset === '7' ? '✓ Fetched Last 7 Days' : 'Fetched Last 7 Days'}
+          </button>
+
+          <button
+            type="button"
+            onClick={() =>
+              setListedTimeline((prev) =>
+                prev.preset === 'today'
+                  ? EMPTY_TIMELINE_FILTER
+                  : { preset: 'today', fromDate: '', toDate: '' },
+              )
+            }
+            className={`rounded-sm border px-2.5 py-1 text-xs font-medium transition-colors ${
+              listedTimeline.preset === 'today'
+                ? 'border-accent bg-accent/15 text-fg'
+                : 'border-border bg-surface text-fg-muted hover:text-fg'
+            }`}
+          >
+            {listedTimeline.preset === 'today' ? '✓ Posted Today' : 'Posted Today'}
+          </button>
+
+          <button
+            type="button"
+            onClick={() =>
+              setListedTimeline((prev) =>
+                prev.preset === '7'
+                  ? EMPTY_TIMELINE_FILTER
+                  : { preset: '7', fromDate: '', toDate: '' },
+              )
+            }
+            className={`rounded-sm border px-2.5 py-1 text-xs font-medium transition-colors ${
+              listedTimeline.preset === '7'
+                ? 'border-accent bg-accent/15 text-fg'
+                : 'border-border bg-surface text-fg-muted hover:text-fg'
+            }`}
+          >
+            {listedTimeline.preset === '7' ? '✓ Posted Last 7 Days' : 'Posted Last 7 Days'}
+          </button>
+
+          {hasActiveFilters && (
+            <button
+              type="button"
+              onClick={() => {
+                setSearch('');
+                setLocationFilter('');
+                setRemoteFilter('all');
+                setStatusFilter('');
+                setSelectedPortals([]);
+                setFoundTimeline(EMPTY_TIMELINE_FILTER);
+                setListedTimeline(EMPTY_TIMELINE_FILTER);
+                setMinScore('');
+              }}
+              className="rounded-sm border border-border px-2.5 py-1 text-xs text-fg-muted hover:text-fg"
+            >
+              Clear All Filters
+            </button>
+          )}
+        </div>
+
+        <div className="mb-3 flex flex-wrap items-center gap-1.5">
+          <span className="text-[11px] font-medium text-fg-muted">Portals:</span>
+          {(sourcesQuery.data?.sources ?? []).map((s) => {
+            const active = selectedPortals.includes(s.id);
+            return (
+              <button
+                key={s.id}
+                type="button"
+                onClick={() =>
+                  setSelectedPortals((prev) =>
+                    prev.includes(s.id) ? prev.filter((x) => x !== s.id) : [...prev, s.id],
+                  )
+                }
+                className={`rounded-sm border px-2 py-0.5 text-[11px] transition-colors ${
+                  active
+                    ? 'border-accent bg-accent/15 font-medium text-fg'
+                    : 'border-border bg-surface text-fg-muted hover:text-fg'
+                }`}
               >
-                <div className="flex items-center gap-3">
-                  <ScoreRing score={item.score?.score} />
-                  <div>
+                {active ? '✓ ' : ''}
+                {s.name}
+              </button>
+            );
+          })}
+        </div>
+
+        <LocationFilterBar
+          value={locationFilter}
+          preferredCities={preferredCities}
+          hidePreferredButton
+          onChange={setLocationFilter}
+        />
+
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
+          <Input
+            placeholder="Search role, company..."
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+          />
+          <Input
+            placeholder="City / Country (e.g. India, Hyderabad, Chennai)"
+            value={locationFilter}
+            onChange={(e) => setLocationFilter(e.target.value)}
+          />
+          <select
+            aria-label="Filter approvals by work mode"
+            value={remoteFilter}
+            onChange={(e) => setRemoteFilter(e.target.value as 'all' | 'remote' | 'onsite')}
+            className="h-9 rounded-sm border border-border bg-surface px-3 text-sm text-fg"
+          >
+            <option value="all">All Work Modes</option>
+            <option value="remote">Remote Only</option>
+            <option value="onsite">Onsite / Hybrid</option>
+          </select>
+          <select
+            aria-label="Filter approvals by status"
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value as Approval['status'] | '')}
+            className="h-9 rounded-sm border border-border bg-surface px-3 text-sm text-fg"
+          >
+            <option value="">All Statuses</option>
+            {APPROVAL_STATUSES.map((s) => (
+              <option key={s} value={s}>
+                {s}
+              </option>
+            ))}
+          </select>
+          <div className="flex gap-2">
+            <Input
+              type="number"
+              min={0}
+              max={100}
+              placeholder="Min %"
+              value={minScore}
+              onChange={(e) => setMinScore(e.target.value)}
+            />
+            <select
+              aria-label="Sort approvals"
+              value={sortBy}
+              onChange={(e) =>
+                setSortBy(e.target.value as 'score' | 'requestedAt' | 'fetchedAt' | 'postedAt')
+              }
+              className="h-9 rounded-sm border border-border bg-surface px-2 text-xs text-fg"
+            >
+              <option value="score">Score</option>
+              <option value="requestedAt">Newest Requested</option>
+              <option value="fetchedAt">Newest Found</option>
+              <option value="postedAt">Newest Listed</option>
+            </select>
+          </div>
+        </div>
+        <div className="mt-3 grid grid-cols-1 gap-3 border-t border-border pt-3 lg:grid-cols-2">
+          <DateTimelineFilter
+            label="Came in JobPilot"
+            selectAriaLabel="Filter approvals by job found timeline"
+            fromAriaLabel="Approvals found timeline from date"
+            toAriaLabel="Approvals found timeline to date"
+            value={foundTimeline}
+            onChange={setFoundTimeline}
+          />
+          <DateTimelineFilter
+            label="Job Posted Timeline"
+            selectAriaLabel="Filter approvals by job posted timeline"
+            fromAriaLabel="Approvals posted timeline from date"
+            toAriaLabel="Approvals posted timeline to date"
+            includeExtendedRanges
+            value={listedTimeline}
+            onChange={setListedTimeline}
+          />
+        </div>
+      </Card>
+
+      {showPendingCard && (
+        <Card title="Awaiting Your Decision">
+          {pending.length === 0 ? (
+            <EmptyState
+              title={
+                hasActiveFilters
+                  ? 'No pending approvals match your filters'
+                  : 'No pending approvals'
+              }
+              description={
+                hasActiveFilters
+                  ? 'Try clearing or widening one of your filters above.'
+                  : 'Scored jobs with verified tailored documents appear here and in iMessage / Telegram.'
+              }
+            />
+          ) : (
+            <div className="space-y-3">
+              {pending.map((item) => (
+                <div
+                  key={item.id}
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-sm border border-border p-3"
+                >
+                  <div className="flex min-w-0 items-center gap-3">
+                    <ScoreRing score={item.score?.score} />
+                    <div className="min-w-0">
+                      {item.job ? (
+                        <Link
+                          to={`/jobs/${item.job.id}`}
+                          className="text-sm font-semibold text-fg hover:text-accent"
+                        >
+                          {item.job.title} — {item.job.company}
+                        </Link>
+                      ) : (
+                        <span className="text-sm font-semibold">Job {item.jobId}</span>
+                      )}
+                      <p className="text-xs text-fg-muted">
+                        {item.job?.location || 'Unspecified'}
+                        {item.job?.remote ? ' · Remote' : ''} · {item.job?.source ?? 'unknown'} ·
+                        Listed:{' '}
+                        {item.job?.postedAt
+                          ? new Date(item.job.postedAt).toLocaleDateString()
+                          : 'Unknown'}{' '}
+                        · Found:{' '}
+                        {item.job?.fetchedAt
+                          ? new Date(item.job.fetchedAt).toLocaleDateString()
+                          : new Date(item.requestedAt).toLocaleDateString()}{' '}
+                        · Queued: {new Date(item.requestedAt).toLocaleDateString()}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    {item.job && (
+                      <a
+                        href={item.job.url}
+                        target="_blank"
+                        rel="noreferrer"
+                        aria-label="Open job link"
+                        className="rounded p-1.5 text-fg-muted hover:bg-surface-muted"
+                      >
+                        <ExternalLink className="h-4 w-4" />
+                      </a>
+                    )}
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      loading={decideMutation.isPending}
+                      onClick={() => decideMutation.mutate({ id: item.id, decision: 'skipped' })}
+                    >
+                      <X className="h-3.5 w-3.5" />
+                      Skip
+                    </Button>
+                    <Button
+                      size="sm"
+                      loading={decideMutation.isPending}
+                      onClick={() => decideMutation.mutate({ id: item.id, decision: 'approved' })}
+                    >
+                      <Check className="h-3.5 w-3.5" />
+                      Approve Apply
+                    </Button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </Card>
+      )}
+
+      {showDecidedCard && (
+        <Card
+          title={`Recent Decisions (${decided.length}${
+            hasActiveFilters ? ` matching / ${totalDecided} total` : ''
+          })`}
+        >
+          {decided.length === 0 ? (
+            <EmptyState
+              title="No past decisions match your filters"
+              description="Try widening or clearing one of the filters above."
+            />
+          ) : (
+            <div className="space-y-2">
+              {decided.slice(0, 30).map((item) => (
+                <div
+                  key={item.id}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-border px-3 py-2 text-xs"
+                >
+                  <div className="min-w-0">
                     {item.job ? (
                       <Link
                         to={`/jobs/${item.job.id}`}
-                        className="text-sm font-semibold text-fg hover:text-accent"
+                        className="font-medium text-fg hover:text-accent"
                       >
-                        {item.job.title} — {item.job.company}
+                        {item.job.title} @ {item.job.company}
                       </Link>
                     ) : (
-                      <span className="text-sm font-semibold">Job {item.jobId}</span>
+                      <span>{item.jobId}</span>
                     )}
-                    <p className="text-xs text-fg-muted">
-                      Channel: {item.channel} · Requested{' '}
-                      {new Date(item.requestedAt).toLocaleString()}
+                    <p className="text-[11px] text-fg-muted">
+                      {item.job?.location || 'Unspecified'}
+                      {item.job?.remote ? ' · Remote' : ''} · {item.job?.source ?? 'unknown'} ·
+                      Found:{' '}
+                      {item.job?.fetchedAt
+                        ? new Date(item.job.fetchedAt).toLocaleDateString()
+                        : new Date(item.requestedAt).toLocaleDateString()}{' '}
+                      · Queued: {new Date(item.requestedAt).toLocaleDateString()}
                     </p>
                   </div>
-                </div>
-
-                <div className="flex items-center gap-2">
-                  {item.job && (
-                    <a
-                      href={item.job.url}
-                      target="_blank"
-                      rel="noreferrer"
-                      aria-label="Open job link"
-                      className="rounded p-1.5 text-fg-muted hover:bg-surface-muted"
-                    >
-                      <ExternalLink className="h-4 w-4" />
-                    </a>
-                  )}
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    loading={decideMutation.isPending}
-                    onClick={() => decideMutation.mutate({ id: item.id, decision: 'skipped' })}
+                  <Badge
+                    variant={
+                      item.status === 'approved'
+                        ? 'success'
+                        : item.status === 'expired'
+                          ? 'warning'
+                          : 'neutral'
+                    }
                   >
-                    <X className="h-3.5 w-3.5" />
-                    Skip
-                  </Button>
-                  <Button
-                    size="sm"
-                    loading={decideMutation.isPending}
-                    onClick={() => decideMutation.mutate({ id: item.id, decision: 'approved' })}
-                  >
-                    <Check className="h-3.5 w-3.5" />
-                    Approve Apply
-                  </Button>
+                    {item.status}
+                  </Badge>
                 </div>
-              </div>
-            ))}
-          </div>
-        )}
-      </Card>
-
-      {decided.length > 0 && (
-        <Card title="Recent Decisions">
-          <div className="space-y-2">
-            {decided.slice(0, 20).map((item) => (
-              <div
-                key={item.id}
-                className="flex items-center justify-between rounded-sm border border-border px-3 py-2 text-xs"
-              >
-                <span>{item.job ? `${item.job.title} @ ${item.job.company}` : item.jobId}</span>
-                <Badge
-                  variant={
-                    item.status === 'approved'
-                      ? 'success'
-                      : item.status === 'expired'
-                        ? 'warning'
-                        : 'neutral'
-                  }
-                >
-                  {item.status}
-                </Badge>
-              </div>
-            ))}
-          </div>
+              ))}
+            </div>
+          )}
         </Card>
       )}
     </div>

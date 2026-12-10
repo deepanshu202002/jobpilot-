@@ -19,7 +19,7 @@ import {
   createSqliteDatabase,
 } from '@jobpilot/db';
 import { EmbeddingService } from '@jobpilot/rag';
-import { AnswerBankResolver, ApplicationRunner, BrowserManager } from './index.js';
+import { AnswerBankResolver, ApplicationRunner, BrowserManager, NaukriApplier } from './index.js';
 
 describe('@jobpilot/apply', () => {
   it('fills mock Greenhouse form in dry-run, saves missing answer to bank, and captures screenshot', async () => {
@@ -138,6 +138,10 @@ describe('@jobpilot/apply', () => {
       const appResult = await runner.applyToJob(ghJob.id, { headless: true });
       expect(appResult.mode).toBe('dry_run');
       expect(appResult.status).toBe('filled');
+      expect(jobRepo.getById(ghJob.id)?.status).toBe('approved');
+      expect(new NaukriApplier().matches('https://www.naukri.com/job-listings-test-123')).toBe(
+        true,
+      );
       expect(appResult.screenshotPath).toBeTruthy();
       expect(fs.existsSync(appResult.screenshotPath!)).toBe(true);
       expect(askedCount).toBe(1);

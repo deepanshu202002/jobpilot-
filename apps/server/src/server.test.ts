@@ -4,6 +4,7 @@ import path from 'node:path';
 import request from 'supertest';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadConfig } from '@jobpilot/core';
+import { profilePreferencesSchema } from '@jobpilot/shared';
 import { resetPasscode } from './auth.js';
 import { createApp } from './app.js';
 import { createServerContext, type ServerContext } from './context.js';
@@ -42,14 +43,29 @@ describe('@jobpilot/server', () => {
       rpmLimit: 120,
       dailyLimit: 5000,
     });
+    // Keep route integration tests offline/deterministic (no live Remotive network calls on POST /api/runs)
+    ctx.repos.profile.upsertProfile({
+      fullName: 'Test User',
+      email: 'test@example.com',
+      phone: '',
+      location: 'Remote',
+      links: {},
+      preferences: profilePreferencesSchema.parse({
+        targetRoles: ['AI Engineer'],
+        locations: ['Remote'],
+        enabledSources: ['greenhouse'],
+      }),
+    });
     const { app } = createApp(ctx);
     ctx.approvalManager.setOnApproved(async () => {
       // Tested directly in @jobpilot/apply e2e suite
     });
     const passcode = resetPasscode(ctx.repos.settings, ctx.repos.sessions);
 
-    cleanups.push(() => {
+    cleanups.push(async () => {
       ctx.scheduler.stopAll();
+      ctx.stopRun?.();
+      await ctx.waitForActiveRun?.();
       ctx.dbHandle.close();
       fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 3 });
     });
@@ -82,6 +98,33 @@ describe('@jobpilot/server', () => {
     const providers = await agent.get('/api/providers');
     expect(providers.status).toBe(200);
     expect(providers.body.providers.length).toBeGreaterThanOrEqual(1);
+    expect(providers.body.health).toBeDefined();
+    expect(providers.body.networkConfig).toBeDefined();
+
+    // Base URL validation blocks Gemini without trailing slash
+    const badGemini = await agent.put('/api/providers').send({
+      id: 'gemini',
+      name: 'Google Gemini',
+      baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+      model: 'gemini-2.5-flash',
+      priority: 1,
+      enabled: true,
+      localOnly: false,
+      rpmLimit: 15,
+      dailyLimit: 1500,
+    });
+    expect(badGemini.status).toBe(400);
+
+    // Network & proxy config endpoint persists settings cleanly
+    const netUpdate = await agent.put('/api/providers/network').send({
+      proxyUrl: null,
+      noProxy: 'localhost,127.0.0.1',
+      preferIpv4: true,
+      connectTimeoutMs: 8000,
+      totalTimeoutMs: 45000,
+    });
+    expect(netUpdate.status).toBe(200);
+    expect(netUpdate.body.networkConfig.preferIpv4).toBe(true);
 
     // Secrets saved via API must never be echoed back
     const putProvider = await agent.put('/api/providers').send({
@@ -124,8 +167,15 @@ describe('@jobpilot/server', () => {
       .set('Host', '127.0.0.1:4310');
     expect(csrfBlocked.status).toBe(403);
 
-    const runRes = await agent.post('/api/runs');
+    const runRes = await agent.post('/api/runs').send({ sources: ['greenhouse'] });
     expect(runRes.status).toBe(202);
+    expect(runRes.body.runId).toBeTruthy();
+    expect(runRes.body.sources).toEqual(['greenhouse']);
+
+    const stopRes = await agent.post('/api/runs/stop');
+    expect(stopRes.status).toBe(200);
+    expect(typeof stopRes.body.stopped).toBe('boolean');
+    await ctx.waitForActiveRun?.();
 
     const metrics = await agent.get('/api/metrics');
     expect(metrics.status).toBe(200);
@@ -176,7 +226,7 @@ describe('@jobpilot/server', () => {
       dedupeHash: 'srv-test-hash-1',
     });
 
-    const jobsList = await agent.get('/api/jobs');
+    const jobsList = await agent.get('/api/jobs?source=greenhouse,lever');
     expect(jobsList.status).toBe(200);
     expect(jobsList.body.total).toBe(1);
 

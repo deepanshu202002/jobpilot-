@@ -18,6 +18,7 @@
     "@jobpilot/core": "workspace:*",
     "@jobpilot/db": "workspace:*",
     "@jobpilot/llm": "workspace:*",
+    "@jobpilot/matching": "workspace:*",
     "@jobpilot/server": "workspace:*",
     "@jobpilot/shared": "workspace:*",
     "@jobpilot/tailor": "workspace:*",

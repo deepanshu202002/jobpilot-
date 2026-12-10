@@ -102,6 +102,7 @@ export const jobs = sqliteTable(
     fetchedAt: text('fetched_at').notNull(),
     dedupeHash: text('dedupe_hash').notNull(),
     status: text('status').notNull().default('new'),
+    searchQuery: text('search_query'),
   },
   (table) => [
     uniqueIndex('jobs_dedupe_hash_idx').on(table.dedupeHash),
@@ -121,11 +122,18 @@ export const jobScores = sqliteTable(
     score: real('score').notNull(),
     reasonsJson: text('reasons_json').notNull().default('[]'),
     hardMismatchesJson: text('hard_mismatches_json').notNull().default('[]'),
+    detailsJson: text('details_json').notNull().default('{}'),
     model: text('model').notNull(),
     createdAt: text('created_at').notNull(),
   },
   (table) => [index('job_scores_job_id_idx').on(table.jobId)],
 );
+
+export const jobRequirementsCache = sqliteTable('job_requirements_cache', {
+  dedupeHash: text('dedupe_hash').primaryKey(),
+  requirementsJson: text('requirements_json').notNull(),
+  updatedAt: text('updated_at').notNull(),
+});
 
 export const tailoredDocuments = sqliteTable('tailored_documents', {
   id: text('id').primaryKey(),

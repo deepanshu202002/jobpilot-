@@ -1,14 +1,65 @@
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Plus, Trash2 } from 'lucide-react';
-import { FACT_KINDS, type FactKind } from '@jobpilot/shared';
+import { FACT_KINDS, type FactKind, type ProfilePreferences } from '@jobpilot/shared';
 import { apiClient } from '../api/client.js';
 import { Badge } from '../components/ui/Badge.js';
 import { Button } from '../components/ui/Button.js';
 import { Card } from '../components/ui/Card.js';
 import { Input, Textarea } from '../components/ui/Input.js';
 import { EmptyState, ErrorState, Skeleton } from '../components/ui/States.js';
+import { TagInput } from '../components/ui/TagInput.js';
 import { useUiStore } from '../store/ui.js';
+
+const ROLE_SUGGESTIONS = [
+  'Full Stack Developer',
+  'Software Engineer',
+  'AI/ML Engineer',
+  'Backend Engineer',
+  'Frontend Engineer',
+  'DevOps Engineer',
+  'Cloud Engineer',
+  'Associate Product Manager',
+] as const;
+
+const CITY_SUGGESTIONS = [
+  'Remote',
+  'Bengaluru',
+  'Hyderabad',
+  'Pune',
+  'Mumbai',
+  'Delhi NCR',
+  'Gurugram',
+  'Noida',
+  'Chennai',
+  'San Francisco',
+  'New York',
+  'London',
+] as const;
+
+const SENIORITY_SUGGESTIONS = [
+  'Intern',
+  'Fresher / Entry-level',
+  'Junior (1-2 yrs)',
+  'Mid-level',
+  'Senior',
+] as const;
+
+const DEAL_BREAKER_SUGGESTIONS = [
+  'Unpaid',
+  'Security clearance required',
+  'Bond / service agreement',
+  'Cold calling',
+] as const;
+
+const EXPERIENCE_PRESETS = [
+  { label: '0 yrs (Fresher)', value: '0' },
+  { label: '0.5 yr (Intern)', value: '0.5' },
+  { label: '1 yr', value: '1' },
+  { label: '2 yrs', value: '2' },
+  { label: '3 yrs', value: '3' },
+  { label: '5 yrs', value: '5' },
+] as const;
 
 export function ProfilePage() {
   const queryClient = useQueryClient();
@@ -24,11 +75,26 @@ export function ProfilePage() {
   const [location, setLocation] = useState('');
   const [github, setGithub] = useState('');
   const [linkedin, setLinkedin] = useState('');
-  const [targetRoles, setTargetRoles] = useState('');
-  const [locationsText, setLocationsText] = useState('');
-  const [dealBreakers, setDealBreakers] = useState('');
+
+  const [yearsOfExperience, setYearsOfExperience] = useState<string>('');
+  const [targetRoles, setTargetRoles] = useState<string[]>([]);
+  const [seniority, setSeniority] = useState<string[]>([]);
+  const [locations, setLocations] = useState<string[]>([]);
+  const [remotePreference, setRemotePreference] =
+    useState<ProfilePreferences['remotePreference']>('any');
+  const [dealBreakers, setDealBreakers] = useState<string[]>([]);
+  const [blockedCompanies, setBlockedCompanies] = useState<string[]>([]);
   const [workAuth, setWorkAuth] = useState('');
-  const [scoreThreshold, setScoreThreshold] = useState('70');
+  const [minSalary, setMinSalary] = useState('');
+  const [salaryCurrency, setSalaryCurrency] = useState('USD');
+  const [maxJobAgeDays, setMaxJobAgeDays] = useState<string>('30');
+  const [scoreThreshold, setScoreThreshold] = useState('75');
+  const [reviewThreshold, setReviewThreshold] = useState('55');
+  const [maxYearsGap, setMaxYearsGap] = useState('1');
+  const [excludedTitleKeywords, setExcludedTitleKeywords] = useState<string[]>([]);
+  const [employmentTypes, setEmploymentTypes] = useState<string[]>(['full_time']);
+  const [countInternshipsAsExp, setCountInternshipsAsExp] = useState(false);
+  const [countProjectsAsExp, setCountProjectsAsExp] = useState(false);
   const [dailyCap, setDailyCap] = useState('10');
 
   const [newFactKind, setNewFactKind] = useState<FactKind>('experience');
@@ -50,11 +116,32 @@ export function ProfilePage() {
   useEffect(() => {
     const prefs = prefsQuery.data?.preferences;
     if (prefs) {
-      setTargetRoles(prefs.targetRoles.join(', '));
-      setLocationsText(prefs.locations.join(', '));
-      setDealBreakers(prefs.dealBreakers.join(', '));
+      setYearsOfExperience(
+        prefs.yearsOfExperience !== null && prefs.yearsOfExperience !== undefined
+          ? String(prefs.yearsOfExperience)
+          : '',
+      );
+      setTargetRoles(prefs.targetRoles);
+      setSeniority(prefs.seniority);
+      setLocations(prefs.locations);
+      setRemotePreference(prefs.remotePreference);
+      setDealBreakers(prefs.dealBreakers);
+      setBlockedCompanies(prefs.blockedCompanies ?? []);
       setWorkAuth(prefs.workAuthorization);
+      setMinSalary(prefs.minSalary !== null ? String(prefs.minSalary) : '');
+      setSalaryCurrency(prefs.salaryCurrency || 'USD');
+      setMaxJobAgeDays(
+        prefs.maxJobAgeDays !== null && prefs.maxJobAgeDays !== undefined
+          ? String(prefs.maxJobAgeDays)
+          : '',
+      );
       setScoreThreshold(String(prefs.scoreThreshold));
+      setReviewThreshold(String(prefs.reviewThreshold ?? 55));
+      setMaxYearsGap(String(prefs.maxYearsGap ?? 1));
+      setExcludedTitleKeywords(prefs.excludedTitleKeywords ?? []);
+      setEmploymentTypes(prefs.employmentTypes ?? ['full_time']);
+      setCountInternshipsAsExp(Boolean(prefs.countInternshipsAsExperience));
+      setCountProjectsAsExp(Boolean(prefs.countProjectsAsExperience));
       setDailyCap(String(prefs.dailyApplicationCap));
     }
   }, [prefsQuery.data]);
@@ -71,33 +158,98 @@ export function ProfilePage() {
           linkedin: linkedin.trim() || undefined,
         },
       });
+      const parsedExp =
+        yearsOfExperience.trim() === ''
+          ? null
+          : Math.max(0, Math.min(50, Number(yearsOfExperience)));
+      const parsedMinSalary =
+        minSalary.trim() === '' ? null : Math.max(0, Math.round(Number(minSalary)));
+
       const existing = prefsQuery.data?.preferences;
-      if (existing) {
-        await apiClient.savePreferences({
-          ...existing,
-          targetRoles: targetRoles
-            .split(',')
-            .map((s) => s.trim())
-            .filter(Boolean),
-          locations: locationsText
-            .split(',')
-            .map((s) => s.trim())
-            .filter(Boolean),
-          dealBreakers: dealBreakers
-            .split(',')
-            .map((s) => s.trim())
-            .filter(Boolean),
-          workAuthorization: workAuth.trim(),
-          scoreThreshold: Number(scoreThreshold) || 70,
-          dailyApplicationCap: Number(dailyCap) || 10,
-        });
-      }
+      const basePrefs: ProfilePreferences = existing ?? {
+        targetRoles: [],
+        roleResumeMap: {},
+        locations: [],
+        remotePreference: 'any',
+        seniority: [],
+        yearsOfExperience: null,
+        maxYearsGap: 1,
+        countInternshipsAsExperience: false,
+        countProjectsAsExperience: false,
+        roleSynonyms: {},
+        excludedTitleKeywords: [],
+        employmentTypes: ['full_time'],
+        maxJobAgeDays: 30,
+        scraperSlowMode: false,
+        scraperActiveHoursStart: null,
+        scraperActiveHoursEnd: null,
+        minSalary: null,
+        salaryCurrency: 'USD',
+        dealBreakers: [],
+        blockedCompanies: [],
+        workAuthorization: '',
+        scoreThreshold: 75,
+        reviewThreshold: 55,
+        borderlineBand: 8,
+        dailyApplicationCap: 10,
+        dailyOutreachCap: 5,
+        scheduleCron: 'interval:45m',
+        approvalExpiryHours: 48,
+        liveMode: false,
+        autoApplyEnabled: false,
+        autoApplyMinScore: 85,
+        localOnlyMode: false,
+        enabledSources: [
+          'remotive',
+          'greenhouse',
+          'lever',
+          'ashby',
+          'arbeitnow',
+          'himalayas',
+          'jobicy',
+          'remoteok',
+        ],
+      };
+
+      await apiClient.savePreferences({
+        ...basePrefs,
+        yearsOfExperience:
+          parsedExp !== null && Number.isNaN(parsedExp) ? basePrefs.yearsOfExperience : parsedExp,
+        targetRoles,
+        seniority,
+        locations,
+        remotePreference,
+        dealBreakers,
+        blockedCompanies,
+        workAuthorization: workAuth.trim(),
+        minSalary:
+          parsedMinSalary !== null && Number.isNaN(parsedMinSalary)
+            ? basePrefs.minSalary
+            : parsedMinSalary,
+        salaryCurrency: salaryCurrency.trim() || 'USD',
+        maxJobAgeDays: maxJobAgeDays === '' ? null : Number(maxJobAgeDays) || 30,
+        scoreThreshold: Number(scoreThreshold) || 75,
+        reviewThreshold: Number(reviewThreshold) || 55,
+        maxYearsGap: Number(maxYearsGap) || 1,
+        excludedTitleKeywords,
+        employmentTypes,
+        countInternshipsAsExperience: countInternshipsAsExp,
+        countProjectsAsExperience: countProjectsAsExp,
+        dailyApplicationCap: Number(dailyCap) || 10,
+      });
     },
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['profile'] });
       void queryClient.invalidateQueries({ queryKey: ['preferences'] });
       void queryClient.invalidateQueries({ queryKey: ['setupStatus'] });
       pushToast({ title: 'Profile & preferences saved', variant: 'success' });
+    },
+    onError: (err) => {
+      pushToast({
+        title: 'Failed to save profile',
+        description: err instanceof Error ? err.message : 'Check input values and try again.',
+        variant: 'danger',
+      });
     },
   });
 
@@ -136,57 +288,394 @@ export function ProfilePage() {
 
   return (
     <div className="space-y-6">
-      <h1 className="text-xl font-bold text-fg">Profile & Verified Facts</h1>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-xl font-bold text-fg">Profile & Verified Facts</h1>
+          <p className="text-xs text-fg-muted">
+            Configure your experience level, multiple target roles, preferred cities, and grounded
+            profile facts.
+          </p>
+        </div>
+        <Button
+          loading={saveProfileMutation.isPending}
+          onClick={() => saveProfileMutation.mutate()}
+        >
+          Save Profile & Preferences
+        </Button>
+      </div>
 
-      <Card title="Candidate Profile & Targeting">
+      <Card
+        title="1. Candidate Identity & Experience"
+        description="Your total years of experience directly calibrates JD seniority checks and relevance scoring."
+      >
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <Input label="Full Name" value={fullName} onChange={(e) => setFullName(e.target.value)} />
           <Input label="Email" value={email} onChange={(e) => setEmail(e.target.value)} />
           <Input label="Phone" value={phone} onChange={(e) => setPhone(e.target.value)} />
-          <Input label="Location" value={location} onChange={(e) => setLocation(e.target.value)} />
-          <Input label="GitHub URL" value={github} onChange={(e) => setGithub(e.target.value)} />
           <Input
-            label="LinkedIn URL"
-            value={linkedin}
-            onChange={(e) => setLinkedin(e.target.value)}
+            label="Current City / Base Location"
+            value={location}
+            onChange={(e) => setLocation(e.target.value)}
+            placeholder="e.g. Bengaluru, India"
           />
-          <Input
-            label="Target Roles (comma-separated)"
-            value={targetRoles}
-            onChange={(e) => setTargetRoles(e.target.value)}
-            placeholder="AI Engineer, ML Engineer"
-          />
-          <Input
-            label="Preferred Locations (comma-separated)"
-            value={locationsText}
-            onChange={(e) => setLocationsText(e.target.value)}
-            placeholder="Remote, Bengaluru, San Francisco"
-          />
-          <Input
-            label="Deal-breakers (comma-separated)"
-            value={dealBreakers}
-            onChange={(e) => setDealBreakers(e.target.value)}
-            placeholder="Security clearance required, Unpaid"
-          />
+          <div className="space-y-1.5">
+            <Input
+              label="Years of Experience"
+              type="number"
+              step="0.5"
+              min="0"
+              max="50"
+              value={yearsOfExperience}
+              onChange={(e) => setYearsOfExperience(e.target.value)}
+              placeholder="e.g. 0 for Fresher, 1.5, 3"
+            />
+            <div className="flex flex-wrap gap-1.5">
+              {EXPERIENCE_PRESETS.map((preset) => (
+                <button
+                  key={preset.value}
+                  type="button"
+                  onClick={() => setYearsOfExperience(preset.value)}
+                  className={`rounded-sm border px-2 py-0.5 text-[11px] transition-colors ${
+                    yearsOfExperience === preset.value
+                      ? 'border-accent bg-accent/15 font-medium text-fg'
+                      : 'border-border bg-surface-muted/60 text-fg-muted hover:text-fg'
+                  }`}
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
+          </div>
           <Input
             label="Work Authorization"
             value={workAuth}
             onChange={(e) => setWorkAuth(e.target.value)}
-            placeholder="Authorized to work in US / India"
+            placeholder="e.g. Authorized in India / US citizen"
           />
           <Input
-            label="Score Threshold (0-100)"
+            label="GitHub URL"
+            value={github}
+            onChange={(e) => setGithub(e.target.value)}
+            placeholder="https://github.com/username"
+          />
+          <Input
+            label="LinkedIn URL"
+            value={linkedin}
+            onChange={(e) => setLinkedin(e.target.value)}
+            placeholder="https://linkedin.com/in/username"
+          />
+        </div>
+        <div className="mt-4 space-y-4 border-t border-border pt-4">
+          <TagInput
+            label="Excluded Title Keywords (Hard Gate)"
+            values={excludedTitleKeywords}
+            onChange={setExcludedTitleKeywords}
+            placeholder="e.g. senior, staff, lead, support, sales..."
+            suggestions={['senior', 'staff', 'principal', 'lead', 'manager', 'director', 'support']}
+          />
+          <div className="flex flex-wrap items-center gap-4 text-xs">
+            <span className="font-medium text-fg-muted">Allowed Employment Types:</span>
+            {(['full_time', 'contract', 'internship', 'part_time'] as const).map((et) => (
+              <label key={et} className="flex cursor-pointer items-center gap-1.5">
+                <input
+                  type="checkbox"
+                  checked={employmentTypes.includes(et)}
+                  onChange={(e) =>
+                    setEmploymentTypes((prev) =>
+                      e.target.checked ? [...prev, et] : prev.filter((x) => x !== et),
+                    )
+                  }
+                  className="h-3.5 w-3.5 rounded border-border accent-accent"
+                />
+                <span>{et}</span>
+              </label>
+            ))}
+          </div>
+          <div className="flex flex-wrap gap-6 text-xs">
+            <label className="flex cursor-pointer items-center gap-2">
+              <input
+                type="checkbox"
+                checked={countInternshipsAsExp}
+                onChange={(e) => setCountInternshipsAsExp(e.target.checked)}
+                className="h-3.5 w-3.5 rounded border-border accent-accent"
+              />
+              <span>Count internships toward total years of experience</span>
+            </label>
+            <label className="flex cursor-pointer items-center gap-2">
+              <input
+                type="checkbox"
+                checked={countProjectsAsExp}
+                onChange={(e) => setCountProjectsAsExp(e.target.checked)}
+                className="h-3.5 w-3.5 rounded border-border accent-accent"
+              />
+              <span>Count projects toward total years of experience</span>
+            </label>
+          </div>
+        </div>
+      </Card>
+
+      <Card
+        title="2. Target Roles & Career Stage"
+        description="Add each role individually using the box or quick-add pills below — no comma formatting required."
+      >
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+          <TagInput
+            id="target-roles-input"
+            label="Target Job Roles"
+            values={targetRoles}
+            onChange={setTargetRoles}
+            placeholder="Add a role (e.g. Full Stack Developer) and press Enter"
+            suggestions={ROLE_SUGGESTIONS}
+            emptyText="No target roles added yet"
+          />
+          <TagInput
+            id="seniority-input"
+            label="Preferred Seniority Levels"
+            values={seniority}
+            onChange={setSeniority}
+            placeholder="Add seniority level (e.g. Entry-level) and press Enter"
+            suggestions={SENIORITY_SUGGESTIONS}
+            emptyText="Any seniority level"
+          />
+        </div>
+        <div className="mt-4 space-y-4 border-t border-border pt-4">
+          <TagInput
+            label="Excluded Title Keywords (Hard Gate)"
+            values={excludedTitleKeywords}
+            onChange={setExcludedTitleKeywords}
+            placeholder="e.g. senior, staff, lead, support, sales..."
+            suggestions={['senior', 'staff', 'principal', 'lead', 'manager', 'director', 'support']}
+          />
+          <div className="flex flex-wrap items-center gap-4 text-xs">
+            <span className="font-medium text-fg-muted">Allowed Employment Types:</span>
+            {(['full_time', 'contract', 'internship', 'part_time'] as const).map((et) => (
+              <label key={et} className="flex cursor-pointer items-center gap-1.5">
+                <input
+                  type="checkbox"
+                  checked={employmentTypes.includes(et)}
+                  onChange={(e) =>
+                    setEmploymentTypes((prev) =>
+                      e.target.checked ? [...prev, et] : prev.filter((x) => x !== et),
+                    )
+                  }
+                  className="h-3.5 w-3.5 rounded border-border accent-accent"
+                />
+                <span>{et}</span>
+              </label>
+            ))}
+          </div>
+          <div className="flex flex-wrap gap-6 text-xs">
+            <label className="flex cursor-pointer items-center gap-2">
+              <input
+                type="checkbox"
+                checked={countInternshipsAsExp}
+                onChange={(e) => setCountInternshipsAsExp(e.target.checked)}
+                className="h-3.5 w-3.5 rounded border-border accent-accent"
+              />
+              <span>Count internships toward total years of experience</span>
+            </label>
+            <label className="flex cursor-pointer items-center gap-2">
+              <input
+                type="checkbox"
+                checked={countProjectsAsExp}
+                onChange={(e) => setCountProjectsAsExp(e.target.checked)}
+                className="h-3.5 w-3.5 rounded border-border accent-accent"
+              />
+              <span>Count projects toward total years of experience</span>
+            </label>
+          </div>
+        </div>
+      </Card>
+
+      <Card
+        title="3. Work Mode & Multiple Cities / Locations"
+        description="Add as many preferred cities or countries as you are open to working in."
+      >
+        <div className="space-y-4">
+          <div className="max-w-xs space-y-1">
+            <label htmlFor="remote-pref" className="block text-xs font-medium text-fg">
+              Work Mode Preference
+            </label>
+            <select
+              id="remote-pref"
+              value={remotePreference}
+              onChange={(e) =>
+                setRemotePreference(e.target.value as ProfilePreferences['remotePreference'])
+              }
+              className="h-9 w-full rounded-sm border border-border bg-surface px-3 text-sm text-fg"
+            >
+              <option value="any">Any (Remote, Hybrid & Onsite)</option>
+              <option value="remote_only">Remote Only</option>
+              <option value="hybrid">Hybrid</option>
+              <option value="onsite">Onsite</option>
+            </select>
+          </div>
+
+          <TagInput
+            id="preferred-cities-input"
+            label="Preferred Cities & Locations"
+            values={locations}
+            onChange={setLocations}
+            placeholder="Type a city (e.g. Bengaluru, Pune, Remote) and press Enter"
+            suggestions={CITY_SUGGESTIONS}
+            emptyText="Open to all locations"
+          />
+        </div>
+        <div className="mt-4 space-y-4 border-t border-border pt-4">
+          <TagInput
+            label="Excluded Title Keywords (Hard Gate)"
+            values={excludedTitleKeywords}
+            onChange={setExcludedTitleKeywords}
+            placeholder="e.g. senior, staff, lead, support, sales..."
+            suggestions={['senior', 'staff', 'principal', 'lead', 'manager', 'director', 'support']}
+          />
+          <div className="flex flex-wrap items-center gap-4 text-xs">
+            <span className="font-medium text-fg-muted">Allowed Employment Types:</span>
+            {(['full_time', 'contract', 'internship', 'part_time'] as const).map((et) => (
+              <label key={et} className="flex cursor-pointer items-center gap-1.5">
+                <input
+                  type="checkbox"
+                  checked={employmentTypes.includes(et)}
+                  onChange={(e) =>
+                    setEmploymentTypes((prev) =>
+                      e.target.checked ? [...prev, et] : prev.filter((x) => x !== et),
+                    )
+                  }
+                  className="h-3.5 w-3.5 rounded border-border accent-accent"
+                />
+                <span>{et}</span>
+              </label>
+            ))}
+          </div>
+          <div className="flex flex-wrap gap-6 text-xs">
+            <label className="flex cursor-pointer items-center gap-2">
+              <input
+                type="checkbox"
+                checked={countInternshipsAsExp}
+                onChange={(e) => setCountInternshipsAsExp(e.target.checked)}
+                className="h-3.5 w-3.5 rounded border-border accent-accent"
+              />
+              <span>Count internships toward total years of experience</span>
+            </label>
+            <label className="flex cursor-pointer items-center gap-2">
+              <input
+                type="checkbox"
+                checked={countProjectsAsExp}
+                onChange={(e) => setCountProjectsAsExp(e.target.checked)}
+                className="h-3.5 w-3.5 rounded border-border accent-accent"
+              />
+              <span>Count projects toward total years of experience</span>
+            </label>
+          </div>
+        </div>
+      </Card>
+
+      <Card
+        title="4. Matching Rules, Compensation & Blocklists"
+        description="Control minimum relevance score, salary expectations, deal-breakers, and companies to never apply to."
+      >
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
+          <Input
+            label="Apply Threshold (0-100)"
             type="number"
+            min="0"
+            max="100"
             value={scoreThreshold}
             onChange={(e) => setScoreThreshold(e.target.value)}
           />
           <Input
+            label="Review Threshold (0-100)"
+            type="number"
+            min="0"
+            max="100"
+            value={reviewThreshold}
+            onChange={(e) => setReviewThreshold(e.target.value)}
+          />
+          <Input
+            label="Max Years Gap Tolerance"
+            type="number"
+            min="0"
+            max="10"
+            step="0.5"
+            value={maxYearsGap}
+            onChange={(e) => setMaxYearsGap(e.target.value)}
+          />
+          <Input
             label="Daily Application Cap"
             type="number"
+            min="1"
+            max="100"
             value={dailyCap}
             onChange={(e) => setDailyCap(e.target.value)}
           />
+          <div className="space-y-1">
+            <label htmlFor="max-job-age" className="block text-xs font-medium text-fg">
+              Fresh Jobs Limit (Max Age)
+            </label>
+            <select
+              id="max-job-age"
+              value={maxJobAgeDays}
+              onChange={(e) => setMaxJobAgeDays(e.target.value)}
+              className="h-9 w-full rounded-sm border border-border bg-surface px-3 text-sm text-fg"
+            >
+              <option value="1">Last 24 hours (1 day)</option>
+              <option value="3">Last 3 days</option>
+              <option value="7">Last 7 days</option>
+              <option value="14">Last 14 days</option>
+              <option value="30">Last 30 days (Default)</option>
+              <option value="60">Last 60 days (2 months)</option>
+              <option value="90">Last 90 days (3 months)</option>
+              <option value="180">Last 6 months</option>
+              <option value="">Any age</option>
+            </select>
+          </div>
+          <Input
+            label="Minimum Annual Salary"
+            type="number"
+            min="0"
+            value={minSalary}
+            onChange={(e) => setMinSalary(e.target.value)}
+            placeholder="Optional"
+          />
+          <div className="space-y-1">
+            <label htmlFor="salary-currency" className="block text-xs font-medium text-fg">
+              Salary Currency
+            </label>
+            <select
+              id="salary-currency"
+              value={salaryCurrency}
+              onChange={(e) => setSalaryCurrency(e.target.value)}
+              className="h-9 w-full rounded-sm border border-border bg-surface px-3 text-sm text-fg"
+            >
+              <option value="INR">INR</option>
+              <option value="USD">USD</option>
+              <option value="EUR">EUR</option>
+              <option value="GBP">GBP</option>
+            </select>
+          </div>
         </div>
+
+        <div className="mt-5 grid grid-cols-1 gap-5 lg:grid-cols-2">
+          <TagInput
+            id="deal-breakers-input"
+            label="Deal-breakers"
+            values={dealBreakers}
+            onChange={setDealBreakers}
+            placeholder="Add a deal-breaker and press Enter"
+            suggestions={DEAL_BREAKER_SUGGESTIONS}
+            emptyText="No deal-breakers configured"
+          />
+          <TagInput
+            id="blocked-companies-input"
+            label="Blocked Companies"
+            values={blockedCompanies}
+            onChange={setBlockedCompanies}
+            placeholder="Add company name to exclude permanently"
+            emptyText="No blocked companies"
+            hint='Companies blocked via AI chat ("Don&apos;t apply to this company again") also appear here.'
+          />
+        </div>
+
         <div className="mt-4">
           <Button
             loading={saveProfileMutation.isPending}
@@ -194,6 +683,53 @@ export function ProfilePage() {
           >
             Save Profile & Preferences
           </Button>
+        </div>
+        <div className="mt-4 space-y-4 border-t border-border pt-4">
+          <TagInput
+            label="Excluded Title Keywords (Hard Gate)"
+            values={excludedTitleKeywords}
+            onChange={setExcludedTitleKeywords}
+            placeholder="e.g. senior, staff, lead, support, sales..."
+            suggestions={['senior', 'staff', 'principal', 'lead', 'manager', 'director', 'support']}
+          />
+          <div className="flex flex-wrap items-center gap-4 text-xs">
+            <span className="font-medium text-fg-muted">Allowed Employment Types:</span>
+            {(['full_time', 'contract', 'internship', 'part_time'] as const).map((et) => (
+              <label key={et} className="flex cursor-pointer items-center gap-1.5">
+                <input
+                  type="checkbox"
+                  checked={employmentTypes.includes(et)}
+                  onChange={(e) =>
+                    setEmploymentTypes((prev) =>
+                      e.target.checked ? [...prev, et] : prev.filter((x) => x !== et),
+                    )
+                  }
+                  className="h-3.5 w-3.5 rounded border-border accent-accent"
+                />
+                <span>{et}</span>
+              </label>
+            ))}
+          </div>
+          <div className="flex flex-wrap gap-6 text-xs">
+            <label className="flex cursor-pointer items-center gap-2">
+              <input
+                type="checkbox"
+                checked={countInternshipsAsExp}
+                onChange={(e) => setCountInternshipsAsExp(e.target.checked)}
+                className="h-3.5 w-3.5 rounded border-border accent-accent"
+              />
+              <span>Count internships toward total years of experience</span>
+            </label>
+            <label className="flex cursor-pointer items-center gap-2">
+              <input
+                type="checkbox"
+                checked={countProjectsAsExp}
+                onChange={(e) => setCountProjectsAsExp(e.target.checked)}
+                className="h-3.5 w-3.5 rounded border-border accent-accent"
+              />
+              <span>Count projects toward total years of experience</span>
+            </label>
+          </div>
         </div>
       </Card>
 

@@ -1,7 +1,11 @@
 import OpenAI from 'openai';
 import type { SecretsVault } from '@jobpilot/core';
 import type { ProviderRepository, SettingsRepository } from '@jobpilot/db';
-import { resolveProviderApiKey } from '@jobpilot/llm';
+import {
+  createUndiciTransport,
+  resolveLlmNetworkConfig,
+  resolveProviderApiKey,
+} from '@jobpilot/llm';
 import { deterministicFallbackEmbed, normalizeVector } from './vector-store.js';
 
 export interface EmbeddingResult {
@@ -27,12 +31,15 @@ export class EmbeddingService {
       const apiKey = resolveProviderApiKey(provider, this.vault, this.settingsRepo);
       if (!apiKey || !provider.embeddingModel) continue;
 
+      const networkCfg = resolveLlmNetworkConfig(this.settingsRepo);
+      const transport = createUndiciTransport(provider.baseUrl, networkCfg, 15_000);
       try {
         const client = new OpenAI({
           baseURL: provider.baseUrl,
           apiKey,
           timeout: 15_000,
           maxRetries: 0,
+          fetch: transport.fetch,
         });
         const resp = await client.embeddings.create({
           model: provider.embeddingModel,
@@ -48,6 +55,8 @@ export class EmbeddingService {
         }
       } catch {
         // Fail over to next embedding provider or local fallback
+      } finally {
+        await transport.close();
       }
     }
 

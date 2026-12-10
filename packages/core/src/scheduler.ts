@@ -7,21 +7,67 @@ export interface SchedulerJob {
   running: boolean;
 }
 
+interface SchedulerEntry {
+  expression: string;
+  stop: () => void;
+  nextRunAt: () => string | null;
+  isRunning: () => boolean;
+}
+
+function parseIntervalMs(expression: string): number | null {
+  const match = expression.trim().match(/^(?:interval:)?(\d+)\s*(s|m|h)$/i);
+  if (!match) return null;
+  const value = Number(match[1]);
+  const unit = match[2]!.toLowerCase();
+  if (!Number.isFinite(value) || value <= 0) return null;
+  const mult = unit === 'h' ? 3_600_000 : unit === 'm' ? 60_000 : 1_000;
+  return value * mult;
+}
+
 export class Scheduler {
-  private readonly jobs = new Map<string, { cron: Cron; expression: string }>();
+  private readonly jobs = new Map<string, SchedulerEntry>();
 
   schedule(name: string, expression: string, handler: () => Promise<void> | void): void {
     this.cancel(name);
+    const intervalMs = parseIntervalMs(expression);
+    if (intervalMs !== null) {
+      let running = false;
+      let nextTs = Date.now() + intervalMs;
+      const timer = setInterval(() => {
+        if (running) return;
+        running = true;
+        nextTs = Date.now() + intervalMs;
+        void Promise.resolve(handler()).finally(() => {
+          running = false;
+        });
+      }, intervalMs);
+      this.jobs.set(name, {
+        expression,
+        stop: () => clearInterval(timer),
+        nextRunAt: () => new Date(nextTs).toISOString(),
+        isRunning: () => running,
+      });
+      return;
+    }
+
     const job = new Cron(expression, { protect: true }, async () => {
       await handler();
     });
-    this.jobs.set(name, { cron: job, expression });
+    this.jobs.set(name, {
+      expression,
+      stop: () => job.stop(),
+      nextRunAt: () => {
+        const next = job.nextRun();
+        return next ? next.toISOString() : null;
+      },
+      isRunning: () => job.isRunning(),
+    });
   }
 
   cancel(name: string): void {
     const existing = this.jobs.get(name);
     if (existing) {
-      existing.cron.stop();
+      existing.stop();
       this.jobs.delete(name);
     }
   }
@@ -35,12 +81,11 @@ export class Scheduler {
   list(): SchedulerJob[] {
     const out: SchedulerJob[] = [];
     for (const [name, entry] of this.jobs.entries()) {
-      const next = entry.cron.nextRun();
       out.push({
         name,
         cron: entry.expression,
-        nextRunAt: next ? next.toISOString() : null,
-        running: entry.cron.isRunning(),
+        nextRunAt: entry.nextRunAt(),
+        running: entry.isRunning(),
       });
     }
     return out;

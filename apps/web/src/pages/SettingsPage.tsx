@@ -1,7 +1,11 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertTriangle, CheckCircle2, Download, Trash2 } from 'lucide-react';
-import { PROVIDER_PRESETS, type ProviderConfigInput } from '@jobpilot/shared';
+import {
+  PROVIDER_PRESETS,
+  type LlmNetworkConfig,
+  type ProviderConfigInput,
+} from '@jobpilot/shared';
 import { apiClient } from '../api/client.js';
 import { Badge } from '../components/ui/Badge.js';
 import { Button } from '../components/ui/Button.js';
@@ -19,6 +23,7 @@ export function SettingsPage() {
   const [wipeOpen, setWipeOpen] = useState(false);
   const [liveConfirmOpen, setLiveConfirmOpen] = useState(false);
   const [linkedinConfirmOpen, setLinkedinConfirmOpen] = useState(false);
+  const [naukriConfirmOpen, setNaukriConfirmOpen] = useState(false);
   const defaultPreset = PROVIDER_PRESETS.find((p) => p.id === 'groq') ?? PROVIDER_PRESETS[0]!;
   const [selectedPresetId, setSelectedPresetId] = useState(defaultPreset.id);
   const [modelInput, setModelInput] = useState(defaultPreset.defaultModel);
@@ -27,13 +32,39 @@ export function SettingsPage() {
   const [availableModels, setAvailableModels] = useState<string[]>([]);
   const [editingProviderId, setEditingProviderId] = useState<string | null>(null);
   const [editModel, setEditModel] = useState('');
+  const [editBaseUrl, setEditBaseUrl] = useState('');
   const [editPriority, setEditPriority] = useState('0');
   const [editApiKey, setEditApiKey] = useState('');
   const [editModelsList, setEditModelsList] = useState<string[]>([]);
+  const [testResults, setTestResults] = useState<
+    Record<
+      string,
+      {
+        ok: boolean;
+        category?: string | null;
+        statusCode?: number | null;
+        latencyMs: number;
+        message: string;
+        fixHint?: string;
+        stages?: Record<string, { ok: boolean; ms: number; detail: string }>;
+      }
+    >
+  >({});
+  const [proxyUrlInput, setProxyUrlInput] = useState('');
+  const [noProxyInput, setNoProxyInput] = useState('');
+  const [preferIpv4Input, setPreferIpv4Input] = useState(false);
+  const [connectTimeoutInput, setConnectTimeoutInput] = useState('10000');
+  const [totalTimeoutInput, setTotalTimeoutInput] = useState('60000');
+  const [netInitialized, setNetInitialized] = useState(false);
   const [rpmLimit, setRpmLimit] = useState(String(defaultPreset.suggestedRpmLimit));
   const [dailyLimit, setDailyLimit] = useState(String(defaultPreset.suggestedDailyLimit));
   const [tgToken, setTgToken] = useState('');
   const [tgChatId, setTgChatId] = useState('');
+  const [inkboxApiKey, setInkboxApiKey] = useState('');
+  const [showInkboxKey, setShowInkboxKey] = useState(false);
+  const [inkboxHandle, setInkboxHandle] = useState('');
+  const [inkboxPhone, setInkboxPhone] = useState('');
+  const [inkboxEmail, setInkboxEmail] = useState('');
   const [gmailUser, setGmailUser] = useState('');
   const [gmailAppPassword, setGmailAppPassword] = useState('');
   const [loginUrl, setLoginUrl] = useState('https://www.naukri.com');
@@ -113,6 +144,17 @@ export function SettingsPage() {
     },
   });
 
+  const naukriMutation = useMutation({
+    mutationFn: apiClient.toggleNaukri,
+    onSuccess: (res) => {
+      void queryClient.invalidateQueries({ queryKey: ['connections'] });
+      pushToast({
+        title: res.enabled ? 'Naukri browser module enabled' : 'Naukri module disabled',
+        variant: res.enabled ? 'warning' : 'info',
+      });
+    },
+  });
+
   const pluginMutation = useMutation({
     mutationFn: apiClient.configurePlugin,
     onSuccess: (res) => {
@@ -120,6 +162,44 @@ export function SettingsPage() {
       pushToast({
         title: `${res.plugin} ${res.enabled ? 'enabled' : 'disabled'}`,
         variant: 'info',
+      });
+    },
+  });
+
+  const setupInkboxMutation = useMutation({
+    mutationFn: apiClient.setupInkboxIMessage,
+    onSuccess: (res) => {
+      setInkboxApiKey('');
+      void queryClient.invalidateQueries({ queryKey: ['connections'] });
+      pushToast({
+        title: `iMessage ready (@${res.agentHandle})`,
+        description: res.message,
+        variant: 'success',
+      });
+    },
+    onError: (err) => {
+      pushToast({
+        title: 'Inkbox setup failed',
+        description: err instanceof Error ? err.message : 'Error',
+        variant: 'danger',
+      });
+    },
+  });
+
+  const testInkboxMutation = useMutation({
+    mutationFn: apiClient.testInkboxIMessage,
+    onSuccess: () => {
+      pushToast({
+        title: 'Test iMessage sent',
+        description: 'Check Apple Messages on your phone/Mac.',
+        variant: 'success',
+      });
+    },
+    onError: (err) => {
+      pushToast({
+        title: 'Test iMessage failed',
+        description: err instanceof Error ? err.message : 'Error',
+        variant: 'danger',
       });
     },
   });
@@ -145,10 +225,29 @@ export function SettingsPage() {
   const testProviderMutation = useMutation({
     mutationFn: (id: string) => apiClient.testProvider(id),
     onSuccess: (res) => {
+      setTestResults((prev) => ({ ...prev, [res.providerId]: res }));
+      void queryClient.invalidateQueries({ queryKey: ['providers'] });
       pushToast({
-        title: res.ok ? `Connected (${res.latencyMs}ms)` : 'Connection failed',
+        title: res.ok
+          ? `Connected (${res.latencyMs}ms)`
+          : `Connection failed (${res.category ?? 'error'}${res.statusCode ? ` HTTP ${res.statusCode}` : ''})`,
         description: res.fixHint ?? res.message,
         variant: res.ok ? 'success' : 'danger',
+      });
+    },
+  });
+
+  const saveNetworkMutation = useMutation({
+    mutationFn: (cfg: LlmNetworkConfig) => apiClient.saveLlmNetworkConfig(cfg),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['providers'] });
+      pushToast({ title: 'LLM network & proxy settings saved', variant: 'success' });
+    },
+    onError: (err) => {
+      pushToast({
+        title: 'Invalid network setting',
+        description: err instanceof Error ? err.message : 'Check URL and timeout bounds.',
+        variant: 'danger',
       });
     },
   });
@@ -196,6 +295,13 @@ export function SettingsPage() {
       void queryClient.invalidateQueries({ queryKey: ['preferences'] });
       pushToast({ title: 'Preferences updated', variant: 'success' });
     },
+    onError: (err) => {
+      pushToast({
+        title: 'Failed to update preferences',
+        description: err instanceof Error ? err.message : 'Check settings and try again.',
+        variant: 'danger',
+      });
+    },
   });
 
   const wipeMutation = useMutation({
@@ -224,9 +330,22 @@ export function SettingsPage() {
   }
 
   const providers = providersQuery.data?.providers ?? [];
+  const healthMap = providersQuery.data?.health ?? {};
   const usageList = usageQuery.data?.usage ?? [];
   const prefs = prefsQuery.data?.preferences;
   const preset = PROVIDER_PRESETS.find((p) => p.id === selectedPresetId) ?? PROVIDER_PRESETS[0]!;
+
+  useEffect(() => {
+    const net = providersQuery.data?.networkConfig;
+    if (net && !netInitialized) {
+      setProxyUrlInput(net.proxyUrl ?? '');
+      setNoProxyInput(net.noProxy ?? '');
+      setPreferIpv4Input(Boolean(net.preferIpv4));
+      setConnectTimeoutInput(String(net.connectTimeoutMs ?? 10000));
+      setTotalTimeoutInput(String(net.totalTimeoutMs ?? 60000));
+      setNetInitialized(true);
+    }
+  }, [netInitialized, providersQuery.data]);
 
   return (
     <div className="space-y-6">
@@ -254,11 +373,13 @@ export function SettingsPage() {
           {providers.map((p) => {
             const todayUsage = usageList.find((u) => u.providerId === p.id);
             const isEditing = editingProviderId === p.id;
+            const h = healthMap[p.id];
+            const diag = testResults[p.id];
             return (
               <div key={p.id} className="space-y-3 rounded-sm border border-border p-3">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="space-y-1">
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <span className="text-sm font-semibold">{p.name}</span>
                       <Badge variant={p.localOnly ? 'success' : 'info'}>
                         {p.localOnly ? 'Local' : 'Cloud'}
@@ -266,6 +387,20 @@ export function SettingsPage() {
                       <Badge variant={p.enabled ? 'success' : 'neutral'}>
                         {p.enabled ? `Priority ${p.priority}` : 'Disabled'}
                       </Badge>
+                      {h && h.status !== 'unknown' && (
+                        <Badge
+                          variant={
+                            h.status === 'healthy'
+                              ? 'success'
+                              : h.status === 'misconfigured'
+                                ? 'danger'
+                                : 'warning'
+                          }
+                        >
+                          {h.status}
+                          {h.lastErrorCategory ? ` [${h.lastErrorCategory}]` : ''}
+                        </Badge>
+                      )}
                     </div>
                     <p className="font-mono text-xs text-fg-muted">
                       {p.model} · {p.baseUrl}
@@ -273,7 +408,15 @@ export function SettingsPage() {
                     <p className="text-xs text-fg-muted">
                       Today: {todayUsage?.requests ?? 0}/{p.dailyLimit} reqs ·{' '}
                       {todayUsage?.tokens ?? 0} tokens · {todayUsage?.errors ?? 0} errors
+                      {h?.cooldownUntil && Date.parse(h.cooldownUntil) > Date.now()
+                        ? ` · Cooldown until ${new Date(h.cooldownUntil).toLocaleTimeString()}`
+                        : ''}
                     </p>
+                    {h?.lastFixHint && h.status !== 'healthy' && (
+                      <p className="text-xs text-warning">
+                        Last issue ({h.lastErrorCategory ?? 'error'}): {h.lastFixHint}
+                      </p>
+                    )}
                   </div>
 
                   <div className="flex items-center gap-2">
@@ -288,6 +431,7 @@ export function SettingsPage() {
                         }
                         setEditingProviderId(p.id);
                         setEditModel(p.model);
+                        setEditBaseUrl(p.baseUrl);
                         setEditPriority(String(p.priority));
                         setEditApiKey('');
                         setEditModelsList([]);
@@ -324,6 +468,36 @@ export function SettingsPage() {
                     />
                   </div>
                 </div>
+
+                {diag && (
+                  <div
+                    className={`rounded-sm border px-3 py-2 text-xs ${
+                      diag.ok
+                        ? 'border-success/40 bg-success/10 text-fg'
+                        : 'border-danger/40 bg-danger/10 text-fg'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center gap-2 font-medium">
+                      <span>{diag.ok ? 'PASS' : `FAIL [${diag.category ?? 'unknown'}]`}</span>
+                      {diag.statusCode && <span>HTTP {diag.statusCode}</span>}
+                      <span>{diag.latencyMs}ms</span>
+                    </div>
+                    <p className="mt-0.5 text-fg-muted">{diag.message}</p>
+                    {diag.fixHint && <p className="mt-0.5 font-medium">Fix: {diag.fixHint}</p>}
+                    {diag.stages && (
+                      <div className="mt-1 flex flex-wrap gap-1.5 text-[11px]">
+                        {Object.entries(diag.stages).map(([k, st]) => (
+                          <span
+                            key={k}
+                            className="rounded border border-border bg-surface px-1.5 py-0.5 font-mono"
+                          >
+                            {k}: {st.ok ? 'OK' : 'FAIL'} ({st.ms}ms)
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 {isEditing && (
                   <div className="space-y-3 border-t border-border pt-3">
@@ -383,6 +557,20 @@ export function SettingsPage() {
                     )}
 
                     <div className="flex flex-wrap items-end gap-3">
+                      <div className="min-w-[240px] flex-1">
+                        <Input
+                          id={`edit-baseurl-${p.id}`}
+                          label="Base URL (scheme & trailing slash validated)"
+                          value={editBaseUrl}
+                          onChange={(e) => setEditBaseUrl(e.target.value)}
+                          placeholder={p.baseUrl}
+                          hint={
+                            p.id === 'gemini'
+                              ? 'Must be https://generativelanguage.googleapis.com/v1beta/openai/'
+                              : undefined
+                          }
+                        />
+                      </div>
                       <div className="min-w-[220px] flex-1">
                         <Input
                           id={`edit-apikey-${p.id}`}
@@ -401,7 +589,7 @@ export function SettingsPage() {
                           saveProviderMutation.mutate({
                             id: p.id,
                             name: p.name,
-                            baseUrl: p.baseUrl,
+                            baseUrl: editBaseUrl.trim() || p.baseUrl,
                             model: editModel.trim() || p.model,
                             embeddingModel: p.embeddingModel,
                             priority: Number.isFinite(Number(editPriority))
@@ -569,6 +757,77 @@ export function SettingsPage() {
             </Button>
           </div>
         </form>
+
+        {/* Proxy, IPv4 & Timeouts */}
+        <form
+          className="mt-5 grid grid-cols-1 gap-3 border-t border-border pt-4 sm:grid-cols-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            saveNetworkMutation.mutate({
+              proxyUrl: proxyUrlInput.trim() || null,
+              noProxy: noProxyInput.trim() || null,
+              preferIpv4: preferIpv4Input,
+              connectTimeoutMs: Math.max(1000, Number(connectTimeoutInput) || 10000),
+              totalTimeoutMs: Math.max(2000, Number(totalTimeoutInput) || 60000),
+            });
+          }}
+        >
+          <div className="sm:col-span-2">
+            <p className="text-sm font-medium">LLM Network, Proxy & DNS Options</p>
+            <p className="text-xs text-fg-muted">
+              Honors HTTP_PROXY/HTTPS_PROXY/NO_PROXY env vars automatically via undici. For custom
+              enterprise CAs, set <code className="font-mono">NODE_EXTRA_CA_CERTS</code> in your
+              environment (TLS certificate verification is always enforced).
+            </p>
+          </div>
+          <Input
+            label="Explicit Proxy URL (optional)"
+            value={proxyUrlInput}
+            onChange={(e) => setProxyUrlInput(e.target.value)}
+            placeholder="http://127.0.0.1:8888"
+          />
+          <Input
+            label="NO_PROXY hosts (comma separated)"
+            value={noProxyInput}
+            onChange={(e) => setNoProxyInput(e.target.value)}
+            placeholder="localhost,127.0.0.1"
+          />
+          <Input
+            label="Connect Timeout (ms)"
+            type="number"
+            min={1000}
+            max={60000}
+            value={connectTimeoutInput}
+            onChange={(e) => setConnectTimeoutInput(e.target.value)}
+          />
+          <Input
+            label="Total Request Timeout (ms)"
+            type="number"
+            min={2000}
+            max={600000}
+            value={totalTimeoutInput}
+            onChange={(e) => setTotalTimeoutInput(e.target.value)}
+          />
+          <div className="flex items-center justify-between gap-4 sm:col-span-2">
+            <div>
+              <p className="text-sm font-medium">Prefer IPv4 DNS Ordering (ipv4first)</p>
+              <p className="text-xs text-fg-muted">
+                Recommended if IPv6 stalls or drops connections to Gemini / OpenAI APIs.
+              </p>
+            </div>
+            <Switch checked={preferIpv4Input} onCheckedChange={setPreferIpv4Input} />
+          </div>
+          <div className="sm:col-span-2">
+            <Button
+              type="submit"
+              variant="secondary"
+              size="sm"
+              loading={saveNetworkMutation.isPending}
+            >
+              Save Network Settings
+            </Button>
+          </div>
+        </form>
       </Card>
 
       {prefs && (
@@ -609,13 +868,107 @@ export function SettingsPage() {
                 }}
               />
             </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-4 border-t border-border pt-4">
+              <div>
+                <p className="text-sm font-medium">Pipeline Search Schedule</p>
+                <p className="text-xs text-fg-muted">
+                  How often jobpilot automatically searches all enabled sites and company career
+                  pages (currently: <span className="font-mono">{prefs.scheduleCron}</span>).
+                </p>
+              </div>
+              <select
+                aria-label="Pipeline Search Schedule"
+                value={prefs.scheduleCron}
+                onChange={(e) =>
+                  savePrefsMutation.mutate({ ...prefs, scheduleCron: e.target.value })
+                }
+                className="h-9 rounded-sm border border-border bg-surface px-3 text-sm text-fg"
+              >
+                <option value="interval:15m">Every 15 minutes</option>
+                <option value="interval:30m">Every 30 minutes</option>
+                <option value="interval:45m">Every 45 minutes</option>
+                <option value="0 * * * *">Every 60 minutes (hourly)</option>
+                <option value="0 */2 * * *">Every 2 hours</option>
+                {![
+                  'interval:15m',
+                  'interval:30m',
+                  'interval:45m',
+                  '0 * * * *',
+                  '0 */2 * * *',
+                ].includes(prefs.scheduleCron) && (
+                  <option value={prefs.scheduleCron}>Custom ({prefs.scheduleCron})</option>
+                )}
+              </select>
+            </div>
+
+            <div className="flex items-center justify-between gap-4 border-t border-border pt-4">
+              <div>
+                <p className="text-sm font-medium">Slow Mode Pacing (2x delays)</p>
+                <p className="text-xs text-fg-muted">
+                  Doubles all human-like read pauses, scroll delays, and click think-time floors.
+                </p>
+              </div>
+              <Switch
+                checked={prefs.scraperSlowMode ?? false}
+                onCheckedChange={(scraperSlowMode) =>
+                  savePrefsMutation.mutate({ ...prefs, scraperSlowMode })
+                }
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-4 border-t border-border pt-4">
+              <div>
+                <p className="text-sm font-medium">Scraper Active Hours Window (optional)</p>
+                <p className="text-xs text-fg-muted">
+                  Restrict browser scraping to local hours (0–24). Leave blank to allow anytime.
+                </p>
+              </div>
+              <div className="flex items-center gap-2 text-xs">
+                <label className="flex items-center gap-1">
+                  Start
+                  <input
+                    aria-label="Active hours start"
+                    type="number"
+                    min={0}
+                    max={23}
+                    placeholder="8"
+                    value={prefs.scraperActiveHoursStart ?? ''}
+                    onChange={(e) => {
+                      const val = e.target.value.trim();
+                      const start = val === '' ? null : Math.max(0, Math.min(23, Number(val)));
+                      savePrefsMutation.mutate({ ...prefs, scraperActiveHoursStart: start });
+                    }}
+                    className="h-8 w-16 rounded-sm border border-border bg-surface px-2 text-sm text-fg"
+                  />
+                </label>
+                <span>to</span>
+                <label className="flex items-center gap-1">
+                  End
+                  <input
+                    aria-label="Active hours end"
+                    type="number"
+                    min={1}
+                    max={24}
+                    placeholder="22"
+                    value={prefs.scraperActiveHoursEnd ?? ''}
+                    onChange={(e) => {
+                      const val = e.target.value.trim();
+                      const end = val === '' ? null : Math.max(1, Math.min(24, Number(val)));
+                      savePrefsMutation.mutate({ ...prefs, scraperActiveHoursEnd: end });
+                    }}
+                    className="h-8 w-16 rounded-sm border border-border bg-surface px-2 text-sm text-fg"
+                  />
+                </label>
+              </div>
+            </div>
           </div>
         </Card>
       )}
 
       <Card
-        title="Telegram Approval Channel"
-        description="Webhook-free long polling via grammy. Create a bot with @BotFather, paste its token, then send /start to the bot."
+        title="Telegram Approval & Q&A Channel"
+        description="Webhook-free long polling via grammy. Create a bot with @BotFather, paste its token, then send /start in Telegram. You'll receive Apply/Skip buttons, reply directly with missing form info/OTPs, and can send /status or /run."
       >
         <div className="mb-3 flex flex-wrap items-center gap-2 text-xs">
           <Badge variant={connectionsQuery.data?.telegram.hasToken ? 'success' : 'neutral'}>
@@ -662,8 +1015,138 @@ export function SettingsPage() {
       </Card>
 
       <Card
+        title="iMessage & Email Channel (Inkbox)"
+        description="Two-way iMessage approvals (reply APPLY / SKIP) and missing-field answers from iPhone/Mac via Inkbox."
+      >
+        <div className="mb-3 flex flex-wrap items-center gap-2 text-xs">
+          <Badge variant={connectionsQuery.data?.inkbox.configured ? 'success' : 'neutral'}>
+            {connectionsQuery.data?.inkbox.configured ? 'Configured' : 'Not configured'}
+          </Badge>
+          {connectionsQuery.data?.inkbox.agentHandle && (
+            <Badge variant="info">@{connectionsQuery.data.inkbox.agentHandle}</Badge>
+          )}
+          {connectionsQuery.data?.inkbox.running && <Badge variant="success">Polling active</Badge>}
+          <div className="ml-auto flex items-center gap-2">
+            <span className="text-fg-muted">Enabled</span>
+            <Switch
+              checked={connectionsQuery.data?.inkbox.enabled ?? false}
+              onCheckedChange={(enabled) => pluginMutation.mutate({ plugin: 'inkbox', enabled })}
+            />
+          </div>
+        </div>
+
+        {connectionsQuery.data?.inkbox.connectCommand &&
+          connectionsQuery.data?.inkbox.triageNumber && (
+            <div className="mb-4 rounded-sm border border-accent/30 bg-accent/10 p-3 text-xs text-fg">
+              <p className="font-semibold">Step to link your Apple Messages:</p>
+              <p className="mt-1">
+                From your iPhone or Mac Messages app, text{' '}
+                <code className="rounded bg-surface px-1.5 py-0.5 font-mono font-semibold">
+                  {connectionsQuery.data.inkbox.connectCommand}
+                </code>{' '}
+                to{' '}
+                <code className="rounded bg-surface px-1.5 py-0.5 font-mono font-semibold">
+                  {connectionsQuery.data.inkbox.triageNumber}
+                </code>
+                , then click <strong>Send Test iMessage</strong>.
+              </p>
+            </div>
+          )}
+
+        <form
+          className="grid grid-cols-1 gap-3 sm:grid-cols-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            setupInkboxMutation.mutate({
+              apiKey: inkboxApiKey || undefined,
+              agentHandle:
+                inkboxHandle || connectionsQuery.data?.inkbox.agentHandle || 'jobpilot-agent',
+              recipientPhone: inkboxPhone || connectionsQuery.data?.inkbox.recipientPhone || '',
+              recipientEmail:
+                inkboxEmail || connectionsQuery.data?.inkbox.recipientEmail || undefined,
+            });
+          }}
+        >
+          <div className="flex items-end gap-2">
+            <div className="flex-1">
+              <Input
+                id="inkbox-api-key"
+                name="inkbox_api_key"
+                autoComplete="new-password"
+                label="Inkbox API Key (AES-256-GCM encrypted)"
+                type={showInkboxKey ? 'text' : 'password'}
+                value={inkboxApiKey}
+                onChange={(e) => setInkboxApiKey(e.target.value)}
+                placeholder={
+                  connectionsQuery.data?.inkbox.hasApiKey
+                    ? 'Saved (leave blank to keep existing)'
+                    : 'ApiKey_...'
+                }
+                hint="Use the full key (ApiKey_<id>.<secret>), not just the Key ID."
+              />
+            </div>
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              className="mb-5"
+              onClick={() => setShowInkboxKey((v) => !v)}
+            >
+              {showInkboxKey ? 'Hide' : 'Show'}
+            </Button>
+          </div>
+          <Input
+            label="Unique Agent Handle (no @)"
+            value={inkboxHandle}
+            onChange={(e) => setInkboxHandle(e.target.value)}
+            placeholder={connectionsQuery.data?.inkbox.agentHandle ?? 'e.g. jobpilot-deepanshu-01'}
+            hint="Globally unique on Inkbox; auto-creates with iMessage enabled."
+          />
+          <Input
+            label="Your iPhone / Apple Messages Number (E.164)"
+            value={inkboxPhone}
+            onChange={(e) => setInkboxPhone(e.target.value)}
+            placeholder={connectionsQuery.data?.inkbox.recipientPhone ?? '+919876543210'}
+            hint="Include country code (+91, +1, etc.)."
+          />
+          <Input
+            label="Fallback Notification Email (optional)"
+            type="email"
+            value={inkboxEmail}
+            onChange={(e) => setInkboxEmail(e.target.value)}
+            placeholder={connectionsQuery.data?.inkbox.recipientEmail ?? 'you@example.com'}
+          />
+          <div className="flex flex-wrap gap-2 sm:col-span-2">
+            <Button
+              type="submit"
+              size="sm"
+              loading={setupInkboxMutation.isPending}
+              disabled={
+                !(inkboxPhone || connectionsQuery.data?.inkbox.recipientPhone) ||
+                !(inkboxApiKey || connectionsQuery.data?.inkbox.hasApiKey)
+              }
+            >
+              Provision & Save iMessage
+            </Button>
+            {connectionsQuery.data?.inkbox.configured &&
+              connectionsQuery.data?.inkbox.recipientPhone && (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  loading={testInkboxMutation.isPending}
+                  onClick={() => testInkboxMutation.mutate()}
+                >
+                  Send Test iMessage
+                </Button>
+              )}
+          </div>
+        </form>
+      </Card>
+
+      <Card
         title="Gmail Integration (Job Alerts, Reply Tracking & Drafts)"
-        description="Uses IMAP with a Google App Password (encrypted at rest). Drafts are never auto-sent."
+        description="Uses IMAP with a Google App Password (encrypted at rest). Drafts are never auto-sent. Create a 16-char App Password at https://myaccount.google.com/apppasswords (requires 2-Step Verification), then enable gmail-alerts in Jobs -> Configure Job Boards."
       >
         <div className="mb-3 flex items-center gap-2 text-xs">
           <Badge variant={connectionsQuery.data?.gmail.configured ? 'success' : 'neutral'}>
@@ -708,6 +1191,29 @@ export function SettingsPage() {
         title="Persistent Browser Profile (Manual One-Time Logins)"
         description="Log in once in jobpilot's dedicated Chromium profile (~/.jobpilot/browser-profile). Passwords are never stored or shared with the LLM."
       >
+        <div className="mb-3 flex flex-wrap gap-1.5">
+          {[
+            { label: 'Naukri', url: 'https://www.naukri.com/nlogin/login' },
+            { label: 'Cutshort', url: 'https://cutshort.io/login' },
+            { label: 'Instahyre', url: 'https://www.instahyre.com/login/' },
+            { label: 'Wellfound', url: 'https://wellfound.com/login' },
+            { label: 'LinkedIn', url: 'https://www.linkedin.com/login' },
+            { label: 'Google / Gmail', url: 'https://accounts.google.com/' },
+          ].map((site) => (
+            <Button
+              key={site.label}
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={() => {
+                setLoginUrl(site.url);
+                openLoginMutation.mutate(site.url);
+              }}
+            >
+              Login: {site.label}
+            </Button>
+          ))}
+        </div>
         <div className="flex flex-wrap items-end gap-3">
           <div className="min-w-[260px] flex-1">
             <Input
@@ -754,15 +1260,21 @@ export function SettingsPage() {
 
           <div className="flex items-center justify-between gap-4 border-t border-border pt-4">
             <div>
-              <p className="text-sm font-medium">Inkbox Channel Plugin</p>
+              <p className="text-sm font-medium">Naukri Module</p>
               <p className="text-xs text-fg-muted">
-                Optional email / iMessage notifications via @inkbox/sdk (set INKBOX_API_KEY in
-                .env).
+                Opt-in browser search collection for Naukri with daily caps and polite pacing. Use
+                at your own risk per Naukri Terms of Service.
               </p>
             </div>
             <Switch
-              checked={connectionsQuery.data?.inkbox.enabled ?? false}
-              onCheckedChange={(enabled) => pluginMutation.mutate({ plugin: 'inkbox', enabled })}
+              checked={connectionsQuery.data?.naukri.enabled ?? false}
+              onCheckedChange={(checked) => {
+                if (checked) {
+                  setNaukriConfirmOpen(true);
+                } else {
+                  naukriMutation.mutate(false);
+                }
+              }}
             />
           </div>
 
@@ -825,9 +1337,18 @@ export function SettingsPage() {
         open={linkedinConfirmOpen}
         onOpenChange={setLinkedinConfirmOpen}
         title="Enable Optional LinkedIn Jobs-Only Module?"
-        description="Automated access to LinkedIn may violate LinkedIn's User Agreement and carries account-restriction risk. jobpilot restricts this module to /jobs/* first-page discovery with tight caps. Enable only if you accept this responsibility."
+        description="Automated access to LinkedIn may violate LinkedIn's User Agreement and carries account-restriction risk. jobpilot restricts this module to /jobs/* discovery with tight caps and pacing floors. Enable only if you accept this responsibility."
         confirmLabel="Enable at My Own Risk"
         onConfirm={() => linkedinMutation.mutate(true)}
+      />
+
+      <ConfirmDialog
+        open={naukriConfirmOpen}
+        onOpenChange={setNaukriConfirmOpen}
+        title="Enable Optional Naukri Jobs Module?"
+        description="Automated access to Naukri may violate Naukri's Terms of Service and carries account-restriction risk. jobpilot restricts this module to job search/detail pages with daily caps and polite pacing. Enable only if you accept this responsibility."
+        confirmLabel="Enable at My Own Risk"
+        onConfirm={() => naukriMutation.mutate(true)}
       />
 
       <ConfirmDialog

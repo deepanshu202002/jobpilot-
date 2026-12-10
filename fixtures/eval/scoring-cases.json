@@ -1,0 +1,1223 @@
+[
+  {
+    "id": "sc-01-junior-ai-rag",
+    "title": "Junior AI Engineer",
+    "company": "NeuralStack Labs",
+    "location": "Bengaluru",
+    "remote": false,
+    "description": "Hiring a Junior AI Engineer (0-2 years experience) to build Python and FastAPI microservices, LangChain RAG pipelines, and prompt evaluations. B.Tech or MS in CS/IT preferred. Must have hands-on Python, FastAPI, LangChain, RAG, and Docker.",
+    "expectedSeniority": "junior",
+    "expectedMinYears": 0,
+    "expectedDecision": "apply",
+    "expectedScoreRange": [75, 100],
+    "expectedGate": null,
+    "stubTable": [
+      {
+        "requirement": "AI Engineer",
+        "category": "role",
+        "matchedFactIds": ["f-exp1"],
+        "status": "matched",
+        "confidence": 0.95,
+        "evidence": "AI projects and backend role"
+      },
+      {
+        "requirement": "Python",
+        "category": "must_skill",
+        "matchedFactIds": ["f-skill"],
+        "status": "matched",
+        "confidence": 0.95,
+        "evidence": "Python skill"
+      },
+      {
+        "requirement": "FastAPI",
+        "category": "must_skill",
+        "matchedFactIds": ["f-proj1"],
+        "status": "matched",
+        "confidence": 0.95,
+        "evidence": "FastAPI project"
+      },
+      {
+        "requirement": "LangChain & RAG",
+        "category": "must_skill",
+        "matchedFactIds": ["f-proj1"],
+        "status": "matched",
+        "confidence": 0.95,
+        "evidence": "RAG pipeline"
+      },
+      {
+        "requirement": "Docker",
+        "category": "must_skill",
+        "matchedFactIds": ["f-skill"],
+        "status": "matched",
+        "confidence": 0.9,
+        "evidence": "Docker skill"
+      }
+    ]
+  },
+  {
+    "id": "sc-02-fresher-genai-dev",
+    "title": "Generative AI Developer (Fresher Eligible)",
+    "company": "PromptCraft AI",
+    "location": "Gurugram",
+    "remote": false,
+    "description": "Freshers welcome! Build generative AI assistants using Gemini API, Python, FastAPI, vector search, and React UIs. 0-1 years experience required.",
+    "expectedSeniority": "entry",
+    "expectedMinYears": 0,
+    "expectedDecision": "apply",
+    "expectedScoreRange": [78, 100],
+    "expectedGate": null,
+    "stubTable": [
+      {
+        "requirement": "Generative AI Developer",
+        "category": "role",
+        "matchedFactIds": ["f-proj1"],
+        "status": "matched",
+        "confidence": 0.95,
+        "evidence": "Built LLM RAG app"
+      },
+      {
+        "requirement": "Python",
+        "category": "must_skill",
+        "matchedFactIds": ["f-skill"],
+        "status": "matched",
+        "confidence": 0.95,
+        "evidence": "Python"
+      },
+      {
+        "requirement": "FastAPI",
+        "category": "must_skill",
+        "matchedFactIds": ["f-proj1"],
+        "status": "matched",
+        "confidence": 0.95,
+        "evidence": "FastAPI"
+      },
+      {
+        "requirement": "Gemini",
+        "category": "must_skill",
+        "matchedFactIds": ["f-skill"],
+        "status": "matched",
+        "confidence": 0.9,
+        "evidence": "Gemini API"
+      }
+    ]
+  },
+  {
+    "id": "sc-03-ml-intern-or-entry",
+    "title": "Entry Level ML Engineer",
+    "company": "SignalSense",
+    "location": "Noida",
+    "remote": false,
+    "description": "Entry level Machine Learning Engineer requiring 0-1 years of experience with PyTorch, Python, FastAPI, and NLP model fine-tuning (DistilBERT/Transformers). Full-time role in Noida.",
+    "expectedSeniority": "entry",
+    "expectedMinYears": 0,
+    "expectedDecision": "apply",
+    "expectedScoreRange": [75, 100],
+    "expectedGate": null,
+    "stubTable": [
+      {
+        "requirement": "ML Engineer",
+        "category": "role",
+        "matchedFactIds": ["f-proj2"],
+        "status": "matched",
+        "confidence": 0.9,
+        "evidence": "DistilBERT fine-tuning"
+      },
+      {
+        "requirement": "PyTorch",
+        "category": "must_skill",
+        "matchedFactIds": ["f-skill"],
+        "status": "matched",
+        "confidence": 0.9,
+        "evidence": "PyTorch"
+      },
+      {
+        "requirement": "Python",
+        "category": "must_skill",
+        "matchedFactIds": ["f-skill"],
+        "status": "matched",
+        "confidence": 0.95,
+        "evidence": "Python"
+      },
+      {
+        "requirement": "FastAPI",
+        "category": "must_skill",
+        "matchedFactIds": ["f-proj2"],
+        "status": "matched",
+        "confidence": 0.9,
+        "evidence": "Deployed model with FastAPI"
+      }
+    ]
+  },
+  {
+    "id": "sc-04-applied-ai-hybrid",
+    "title": "Applied AI Engineer",
+    "company": "Verity Systems",
+    "location": "Bengaluru (Hybrid)",
+    "remote": false,
+    "description": "Full-time Applied AI Engineer with 1+ year experience building agentic LLM workflows, embeddings, PostgreSQL/MongoDB vector indexing, and REST APIs in Python and TypeScript.",
+    "expectedSeniority": "junior",
+    "expectedMinYears": 1,
+    "expectedDecision": "apply",
+    "expectedScoreRange": [75, 100],
+    "expectedGate": null,
+    "stubTable": [
+      {
+        "requirement": "Applied AI Engineer",
+        "category": "role",
+        "matchedFactIds": ["f-proj1"],
+        "status": "matched",
+        "confidence": 0.95,
+        "evidence": "End-to-end RAG"
+      },
+      {
+        "requirement": "Python & TypeScript",
+        "category": "must_skill",
+        "matchedFactIds": ["f-skill"],
+        "status": "matched",
+        "confidence": 0.95,
+        "evidence": "Python & TS"
+      },
+      {
+        "requirement": "MongoDB/Vector Search",
+        "category": "must_skill",
+        "matchedFactIds": ["f-proj1"],
+        "status": "matched",
+        "confidence": 0.9,
+        "evidence": "MongoDB Atlas Vector Search"
+      }
+    ]
+  },
+  {
+    "id": "sc-05-llm-engineer-mumbai",
+    "title": "LLM Engineer",
+    "company": "FinSight Tech",
+    "location": "Mumbai",
+    "remote": false,
+    "description": "Full-time LLM Engineer (1 year experience) proficient in Python, RAG, OpenAI/Gemini APIs, Docker, and FastAPI microservices for financial document Q&A.",
+    "expectedSeniority": "junior",
+    "expectedMinYears": 1,
+    "expectedDecision": "apply",
+    "expectedScoreRange": [75, 100],
+    "expectedGate": null,
+    "stubTable": [
+      {
+        "requirement": "LLM Engineer",
+        "category": "role",
+        "matchedFactIds": ["f-proj1"],
+        "status": "matched",
+        "confidence": 0.95,
+        "evidence": "Document Q&A RAG"
+      },
+      {
+        "requirement": "Python",
+        "category": "must_skill",
+        "matchedFactIds": ["f-skill"],
+        "status": "matched",
+        "confidence": 0.95,
+        "evidence": "Python"
+      },
+      {
+        "requirement": "FastAPI",
+        "category": "must_skill",
+        "matchedFactIds": ["f-proj1"],
+        "status": "matched",
+        "confidence": 0.95,
+        "evidence": "FastAPI"
+      },
+      {
+        "requirement": "Docker",
+        "category": "must_skill",
+        "matchedFactIds": ["f-skill"],
+        "status": "matched",
+        "confidence": 0.9,
+        "evidence": "Docker"
+      }
+    ]
+  },
+  {
+    "id": "sc-06-ai-backend-engineer",
+    "title": "AI Engineer - Backend & APIs",
+    "company": "ContextGrid",
+    "location": "Bengaluru",
+    "remote": false,
+    "description": "Looking for an AI Engineer with 0-2 years experience in Python, FastAPI, Redis, PostgreSQL, LLM streaming endpoints, and CI/CD.",
+    "expectedSeniority": "junior",
+    "expectedMinYears": 0,
+    "expectedDecision": "apply",
+    "expectedScoreRange": [75, 100],
+    "expectedGate": null,
+    "stubTable": [
+      {
+        "requirement": "AI Engineer",
+        "category": "role",
+        "matchedFactIds": ["f-exp1"],
+        "status": "matched",
+        "confidence": 0.9,
+        "evidence": "Backend + AI"
+      },
+      {
+        "requirement": "Python & FastAPI",
+        "category": "must_skill",
+        "matchedFactIds": ["f-proj1"],
+        "status": "matched",
+        "confidence": 0.95,
+        "evidence": "Streaming FastAPI"
+      },
+      {
+        "requirement": "PostgreSQL & Redis",
+        "category": "must_skill",
+        "matchedFactIds": ["f-skill"],
+        "status": "matched",
+        "confidence": 0.9,
+        "evidence": "Postgres/Redis"
+      }
+    ]
+  },
+  {
+    "id": "sc-07-nlp-assoc",
+    "title": "Associate AI / NLP Engineer",
+    "company": "LexAI",
+    "location": "Gurugram",
+    "remote": false,
+    "description": "Associate AI Engineer (1-2 yrs experience) to fine-tune Hugging Face Transformers, build RAG chunking pipelines, and expose FastAPI services. AWS deployment a plus.",
+    "expectedSeniority": "junior",
+    "expectedMinYears": 1,
+    "expectedDecision": "apply",
+    "expectedScoreRange": [75, 100],
+    "expectedGate": null,
+    "stubTable": [
+      {
+        "requirement": "Associate AI Engineer",
+        "category": "role",
+        "matchedFactIds": ["f-proj2"],
+        "status": "matched",
+        "confidence": 0.9,
+        "evidence": "Transformers"
+      },
+      {
+        "requirement": "Hugging Face Transformers",
+        "category": "must_skill",
+        "matchedFactIds": ["f-proj2"],
+        "status": "matched",
+        "confidence": 0.95,
+        "evidence": "DistilBERT fine-tuning"
+      },
+      {
+        "requirement": "RAG & FastAPI",
+        "category": "must_skill",
+        "matchedFactIds": ["f-proj1"],
+        "status": "matched",
+        "confidence": 0.95,
+        "evidence": "RAG & FastAPI"
+      }
+    ]
+  },
+  {
+    "id": "sc-08-genai-fullstack",
+    "title": "AI / Full Stack Engineer",
+    "company": "BuilderOps",
+    "location": "Bengaluru",
+    "remote": false,
+    "description": "Junior AI & Full Stack Engineer (0-2 years experience) with TypeScript, React, Python, FastAPI, LangChain, and Docker to ship LLM workflows end-to-end.",
+    "expectedSeniority": "junior",
+    "expectedMinYears": 0,
+    "expectedDecision": "apply",
+    "expectedScoreRange": [75, 100],
+    "expectedGate": null,
+    "stubTable": [
+      {
+        "requirement": "AI Full Stack Engineer",
+        "category": "role",
+        "matchedFactIds": ["f-exp1", "f-proj1"],
+        "status": "matched",
+        "confidence": 0.95,
+        "evidence": "Full Stack + AI"
+      },
+      {
+        "requirement": "TypeScript & React",
+        "category": "must_skill",
+        "matchedFactIds": ["f-exp1"],
+        "status": "matched",
+        "confidence": 0.9,
+        "evidence": "React/TS"
+      },
+      {
+        "requirement": "Python & LangChain",
+        "category": "must_skill",
+        "matchedFactIds": ["f-proj1"],
+        "status": "matched",
+        "confidence": 0.95,
+        "evidence": "LangChain"
+      }
+    ]
+  },
+  {
+    "id": "sc-09-ai-platform-junior",
+    "title": "Junior ML Platform Engineer",
+    "company": "VectorWave",
+    "location": "Noida",
+    "remote": false,
+    "description": "Junior ML Engineer with minimum 1 year experience in Python, Docker, FastAPI, Hugging Face, and cloud deployment on AWS. Full-time permanent role.",
+    "expectedSeniority": "junior",
+    "expectedMinYears": 1,
+    "expectedDecision": "apply",
+    "expectedScoreRange": [75, 100],
+    "expectedGate": null,
+    "stubTable": [
+      {
+        "requirement": "ML Engineer",
+        "category": "role",
+        "matchedFactIds": ["f-proj2"],
+        "status": "matched",
+        "confidence": 0.9,
+        "evidence": "ML deployment"
+      },
+      {
+        "requirement": "Python",
+        "category": "must_skill",
+        "matchedFactIds": ["f-skill"],
+        "status": "matched",
+        "confidence": 0.95,
+        "evidence": "Python"
+      },
+      {
+        "requirement": "Docker & AWS",
+        "category": "must_skill",
+        "matchedFactIds": ["f-skill"],
+        "status": "matched",
+        "confidence": 0.9,
+        "evidence": "Docker & AWS"
+      }
+    ]
+  },
+  {
+    "id": "sc-10-ai-research-eng",
+    "title": "Applied ML Engineer (Grad / 0-1 Yrs)",
+    "company": "Kinetix AI",
+    "location": "Bengaluru",
+    "remote": false,
+    "description": "Graduate Applied ML Engineer with 0-1 years experience in PyTorch, Python, RAG evaluation, and REST APIs. B.Tech or Master's in CS/Analytics welcome.",
+    "expectedSeniority": "entry",
+    "expectedMinYears": 0,
+    "expectedDecision": "apply",
+    "expectedScoreRange": [75, 100],
+    "expectedGate": null,
+    "stubTable": [
+      {
+        "requirement": "Applied ML Engineer",
+        "category": "role",
+        "matchedFactIds": ["f-proj2"],
+        "status": "matched",
+        "confidence": 0.9,
+        "evidence": "ML projects"
+      },
+      {
+        "requirement": "PyTorch & Python",
+        "category": "must_skill",
+        "matchedFactIds": ["f-skill"],
+        "status": "matched",
+        "confidence": 0.95,
+        "evidence": "PyTorch"
+      },
+      {
+        "requirement": "MSc/B.Tech CS/Analytics",
+        "category": "domain",
+        "matchedFactIds": ["f-edu1", "f-edu2"],
+        "status": "matched",
+        "confidence": 0.95,
+        "evidence": "B.Tech + MSc"
+      }
+    ]
+  },
+  {
+    "id": "sc-11-partial-k8s-tf-gap",
+    "title": "MLOps / AI Engineer",
+    "company": "InfraMind",
+    "location": "Bengaluru",
+    "remote": false,
+    "description": "Full-time MLOps & AI Engineer (1-2 years experience). Must have Python, Docker, Kubernetes, Terraform, MLflow, and Airflow for distributed training pipelines.",
+    "expectedSeniority": "junior",
+    "expectedMinYears": 1,
+    "expectedDecision": "review",
+    "expectedScoreRange": [45, 74],
+    "expectedGate": null,
+    "stubTable": [
+      {
+        "requirement": "AI/MLOps Engineer",
+        "category": "role",
+        "matchedFactIds": ["f-proj1"],
+        "status": "partial",
+        "confidence": 0.8,
+        "evidence": "AI Engineer"
+      },
+      {
+        "requirement": "Python",
+        "category": "must_skill",
+        "matchedFactIds": ["f-skill"],
+        "status": "matched",
+        "confidence": 0.95,
+        "evidence": "Python"
+      },
+      {
+        "requirement": "Docker",
+        "category": "must_skill",
+        "matchedFactIds": ["f-skill"],
+        "status": "matched",
+        "confidence": 0.9,
+        "evidence": "Docker"
+      },
+      {
+        "requirement": "Kubernetes",
+        "category": "must_skill",
+        "matchedFactIds": [],
+        "status": "missing",
+        "confidence": 0.9,
+        "evidence": "Not present in facts"
+      },
+      {
+        "requirement": "Terraform",
+        "category": "must_skill",
+        "matchedFactIds": [],
+        "status": "missing",
+        "confidence": 0.9,
+        "evidence": "Not present in facts"
+      }
+    ]
+  },
+  {
+    "id": "sc-12-partial-rust-cpp-gap",
+    "title": "Inference AI Engineer",
+    "company": "EdgeCompute",
+    "location": "Bengaluru",
+    "remote": false,
+    "description": "Junior AI Engineer (1+ year experience) optimizing LLM inference kernels in C++, Rust, CUDA, Python, and PyTorch.",
+    "expectedSeniority": "junior",
+    "expectedMinYears": 1,
+    "expectedDecision": "review",
+    "expectedScoreRange": [40, 74],
+    "expectedGate": null,
+    "stubTable": [
+      {
+        "requirement": "AI Engineer",
+        "category": "role",
+        "matchedFactIds": ["f-proj1"],
+        "status": "partial",
+        "confidence": 0.8,
+        "evidence": "LLM apps, not CUDA kernels"
+      },
+      {
+        "requirement": "Python & PyTorch",
+        "category": "must_skill",
+        "matchedFactIds": ["f-skill"],
+        "status": "matched",
+        "confidence": 0.9,
+        "evidence": "Python & PyTorch"
+      },
+      {
+        "requirement": "C++",
+        "category": "must_skill",
+        "matchedFactIds": [],
+        "status": "missing",
+        "confidence": 0.95,
+        "evidence": "Missing"
+      },
+      {
+        "requirement": "Rust",
+        "category": "must_skill",
+        "matchedFactIds": [],
+        "status": "missing",
+        "confidence": 0.95,
+        "evidence": "Missing"
+      }
+    ]
+  },
+  {
+    "id": "sc-13-partial-2yrs-tolerance",
+    "title": "AI Engineer (2+ yrs)",
+    "company": "QuantaApps",
+    "location": "Mumbai",
+    "remote": false,
+    "description": "AI Engineer with at least 2 years of experience in Python, FastAPI, LangChain, and production RAG pipelines. Full-time in Mumbai.",
+    "expectedSeniority": "junior",
+    "expectedMinYears": 2,
+    "expectedDecision": "review",
+    "expectedScoreRange": [50, 70],
+    "expectedGate": null,
+    "stubTable": [
+      {
+        "requirement": "AI Engineer",
+        "category": "role",
+        "matchedFactIds": ["f-proj1"],
+        "status": "matched",
+        "confidence": 0.9,
+        "evidence": "Matches role"
+      },
+      {
+        "requirement": "2+ years experience",
+        "category": "experience",
+        "matchedFactIds": ["f-exp1"],
+        "status": "partial",
+        "confidence": 0.75,
+        "evidence": "Candidate has 1 yr vs 2 yrs min"
+      },
+      {
+        "requirement": "Python & LangChain",
+        "category": "must_skill",
+        "matchedFactIds": ["f-proj1"],
+        "status": "matched",
+        "confidence": 0.95,
+        "evidence": "Matched"
+      }
+    ]
+  },
+  {
+    "id": "sc-14-partial-stub-jd",
+    "title": "ML Engineer",
+    "company": "Alaan",
+    "location": "Bengaluru (On-site)",
+    "remote": false,
+    "description": "ML Engineer Alaan Bengaluru (On-site) Posted 2 weeks ago · Easy Apply",
+    "expectedSeniority": "unknown",
+    "expectedMinYears": null,
+    "expectedDecision": "review",
+    "expectedScoreRange": [35, 65],
+    "expectedGate": null,
+    "stubTable": [
+      {
+        "requirement": "ML Engineer",
+        "category": "role",
+        "matchedFactIds": ["f-proj2"],
+        "status": "matched",
+        "confidence": 0.6,
+        "evidence": "Title only; JD details missing"
+      }
+    ]
+  },
+  {
+    "id": "sc-15-partial-spark-kafka",
+    "title": "AI Data Pipeline Engineer",
+    "company": "StreamCore",
+    "location": "Gurugram",
+    "remote": false,
+    "description": "Full-time AI/ML Data Engineer (1-2 yrs). Required: Python, Spark, Kafka, Snowflake, dbt, and RAG indexing workflows.",
+    "expectedSeniority": "junior",
+    "expectedMinYears": 1,
+    "expectedDecision": "review",
+    "expectedScoreRange": [40, 72],
+    "expectedGate": null,
+    "stubTable": [
+      {
+        "requirement": "AI Data Engineer",
+        "category": "role",
+        "matchedFactIds": ["f-proj1"],
+        "status": "partial",
+        "confidence": 0.75,
+        "evidence": "RAG & Python"
+      },
+      {
+        "requirement": "Python",
+        "category": "must_skill",
+        "matchedFactIds": ["f-skill"],
+        "status": "matched",
+        "confidence": 0.95,
+        "evidence": "Python"
+      },
+      {
+        "requirement": "Spark",
+        "category": "must_skill",
+        "matchedFactIds": [],
+        "status": "missing",
+        "confidence": 0.9,
+        "evidence": "Missing"
+      },
+      {
+        "requirement": "Kafka",
+        "category": "must_skill",
+        "matchedFactIds": [],
+        "status": "missing",
+        "confidence": 0.9,
+        "evidence": "Missing"
+      },
+      {
+        "requirement": "Snowflake",
+        "category": "must_skill",
+        "matchedFactIds": [],
+        "status": "missing",
+        "confidence": 0.9,
+        "evidence": "Missing"
+      }
+    ]
+  },
+  {
+    "id": "sc-16-partial-one-missing-skill",
+    "title": "Conversational AI Engineer",
+    "company": "VoiceBot",
+    "location": "Bengaluru",
+    "remote": false,
+    "description": "AI Engineer with 0-2 years experience in Python, FastAPI, WebSockets, LangChain, and Go microservices. Full-time role.",
+    "expectedSeniority": "junior",
+    "expectedMinYears": 0,
+    "expectedDecision": "review",
+    "expectedScoreRange": [55, 74],
+    "expectedGate": null,
+    "stubTable": [
+      {
+        "requirement": "AI Engineer",
+        "category": "role",
+        "matchedFactIds": ["f-proj1"],
+        "status": "matched",
+        "confidence": 0.9,
+        "evidence": "AI role"
+      },
+      {
+        "requirement": "Python & FastAPI",
+        "category": "must_skill",
+        "matchedFactIds": ["f-proj1"],
+        "status": "matched",
+        "confidence": 0.95,
+        "evidence": "Matched"
+      },
+      {
+        "requirement": "Go",
+        "category": "must_skill",
+        "matchedFactIds": [],
+        "status": "missing",
+        "confidence": 0.9,
+        "evidence": "No Go in facts"
+      }
+    ]
+  },
+  {
+    "id": "sc-17-partial-azure-missing",
+    "title": "Azure OpenAI Engineer",
+    "company": "CloudBridge",
+    "location": "Noida",
+    "remote": false,
+    "description": "AI Engineer (1 year experience) building RAG apps using Python, Azure AI Search, Terraform, and TypeScript.",
+    "expectedSeniority": "junior",
+    "expectedMinYears": 1,
+    "expectedDecision": "review",
+    "expectedScoreRange": [45, 72],
+    "expectedGate": null,
+    "stubTable": [
+      {
+        "requirement": "AI Engineer",
+        "category": "role",
+        "matchedFactIds": ["f-proj1"],
+        "status": "matched",
+        "confidence": 0.9,
+        "evidence": "RAG apps"
+      },
+      {
+        "requirement": "Python & TypeScript",
+        "category": "must_skill",
+        "matchedFactIds": ["f-skill"],
+        "status": "matched",
+        "confidence": 0.95,
+        "evidence": "Python & TS"
+      },
+      {
+        "requirement": "Azure",
+        "category": "must_skill",
+        "matchedFactIds": [],
+        "status": "missing",
+        "confidence": 0.9,
+        "evidence": "AWS only, missing Azure"
+      },
+      {
+        "requirement": "Terraform",
+        "category": "must_skill",
+        "matchedFactIds": [],
+        "status": "missing",
+        "confidence": 0.9,
+        "evidence": "Missing"
+      }
+    ]
+  },
+  {
+    "id": "sc-18-partial-unknown-years",
+    "title": "AI Applications Engineer",
+    "company": "AppForge",
+    "location": "Bengaluru",
+    "remote": false,
+    "description": "Full-time AI Applications Engineer building internal agentic automations in Python, FastAPI, GraphQL, and Kubernetes.",
+    "expectedSeniority": "unknown",
+    "expectedMinYears": null,
+    "expectedDecision": "review",
+    "expectedScoreRange": [45, 72],
+    "expectedGate": null,
+    "stubTable": [
+      {
+        "requirement": "AI Applications Engineer",
+        "category": "role",
+        "matchedFactIds": ["f-proj1"],
+        "status": "matched",
+        "confidence": 0.9,
+        "evidence": "Agentic workflows"
+      },
+      {
+        "requirement": "Python & FastAPI",
+        "category": "must_skill",
+        "matchedFactIds": ["f-proj1"],
+        "status": "matched",
+        "confidence": 0.95,
+        "evidence": "Matched"
+      },
+      {
+        "requirement": "GraphQL",
+        "category": "must_skill",
+        "matchedFactIds": [],
+        "status": "missing",
+        "confidence": 0.85,
+        "evidence": "Missing GraphQL"
+      },
+      {
+        "requirement": "Kubernetes",
+        "category": "must_skill",
+        "matchedFactIds": [],
+        "status": "missing",
+        "confidence": 0.85,
+        "evidence": "Missing K8s"
+      }
+    ]
+  },
+  {
+    "id": "sc-19-partial-2yrs-edge",
+    "title": "AI Integration Engineer (1-2 yrs)",
+    "company": "SyncWorks",
+    "location": "Gurugram",
+    "remote": false,
+    "description": "AI Engineer with 1-2 years experience using Python, Django, Celery, OpenAI API, and vector databases.",
+    "expectedSeniority": "junior",
+    "expectedMinYears": 1,
+    "expectedDecision": "review",
+    "expectedScoreRange": [50, 74],
+    "expectedGate": null,
+    "stubTable": [
+      {
+        "requirement": "AI Engineer",
+        "category": "role",
+        "matchedFactIds": ["f-proj1"],
+        "status": "matched",
+        "confidence": 0.9,
+        "evidence": "Matched"
+      },
+      {
+        "requirement": "Python",
+        "category": "must_skill",
+        "matchedFactIds": ["f-skill"],
+        "status": "matched",
+        "confidence": 0.95,
+        "evidence": "Matched"
+      },
+      {
+        "requirement": "Django",
+        "category": "must_skill",
+        "matchedFactIds": [],
+        "status": "missing",
+        "confidence": 0.9,
+        "evidence": "FastAPI only"
+      }
+    ]
+  },
+  {
+    "id": "sc-20-partial-golang-rag",
+    "title": "AI Systems Developer",
+    "company": "MeshTech",
+    "location": "Bengaluru",
+    "remote": false,
+    "description": "Build low-latency RAG retrieval services using Python, Golang, PostgreSQL, and pgvector. Full-time, 0-2 years experience.",
+    "expectedSeniority": "junior",
+    "expectedMinYears": 0,
+    "expectedDecision": "review",
+    "expectedScoreRange": [50, 74],
+    "expectedGate": null,
+    "stubTable": [
+      {
+        "requirement": "AI Developer",
+        "category": "role",
+        "matchedFactIds": ["f-proj1"],
+        "status": "matched",
+        "confidence": 0.85,
+        "evidence": "RAG retrieval"
+      },
+      {
+        "requirement": "Python & PostgreSQL",
+        "category": "must_skill",
+        "matchedFactIds": ["f-skill"],
+        "status": "matched",
+        "confidence": 0.95,
+        "evidence": "Matched"
+      },
+      {
+        "requirement": "Golang",
+        "category": "must_skill",
+        "matchedFactIds": [],
+        "status": "missing",
+        "confidence": 0.9,
+        "evidence": "Missing Go"
+      }
+    ]
+  },
+  {
+    "id": "sc-21-gate-senior-title",
+    "title": "Senior AI Engineer",
+    "company": "ScaleStack",
+    "location": "Bengaluru",
+    "remote": false,
+    "description": "Senior AI Engineer (5+ years experience) leading production LLM systems with Python, PyTorch, and AWS.",
+    "expectedSeniority": "senior",
+    "expectedMinYears": 5,
+    "expectedDecision": "reject",
+    "expectedScoreRange": [0, 0],
+    "expectedGate": "seniority_mismatch",
+    "stubTable": []
+  },
+  {
+    "id": "sc-22-gate-staff-ml",
+    "title": "Staff Machine Learning Engineer",
+    "company": "Hyperscale AI",
+    "location": "Bengaluru",
+    "remote": false,
+    "description": "Staff ML Engineer with 8+ years experience architecting distributed PyTorch training clusters and inference serving.",
+    "expectedSeniority": "lead",
+    "expectedMinYears": 8,
+    "expectedDecision": "reject",
+    "expectedScoreRange": [0, 0],
+    "expectedGate": "seniority_mismatch",
+    "stubTable": []
+  },
+  {
+    "id": "sc-23-gate-principal-ai",
+    "title": "Principal AI Architect",
+    "company": "OmniCorp",
+    "location": "Gurugram",
+    "remote": false,
+    "description": "Principal Architect with minimum 10 years software and ML systems experience.",
+    "expectedSeniority": "lead",
+    "expectedMinYears": 10,
+    "expectedDecision": "reject",
+    "expectedScoreRange": [0, 0],
+    "expectedGate": "seniority_mismatch",
+    "stubTable": []
+  },
+  {
+    "id": "sc-24-gate-sr-abbr",
+    "title": "Sr. ML Engineer",
+    "company": "DeepMetric",
+    "location": "Noida",
+    "remote": false,
+    "description": "Sr. ML Engineer requiring 4-6 years experience in Python and MLOps.",
+    "expectedSeniority": "senior",
+    "expectedMinYears": 4,
+    "expectedDecision": "reject",
+    "expectedScoreRange": [0, 0],
+    "expectedGate": "seniority_mismatch",
+    "stubTable": []
+  },
+  {
+    "id": "sc-25-gate-lead-llm",
+    "title": "Tech Lead - Generative AI",
+    "company": "Vertex India",
+    "location": "Bengaluru",
+    "remote": false,
+    "description": "Tech Lead managing a squad of 6 ML engineers. Requires 6+ yrs experience.",
+    "expectedSeniority": "lead",
+    "expectedMinYears": 6,
+    "expectedDecision": "reject",
+    "expectedScoreRange": [0, 0],
+    "expectedGate": "seniority_mismatch",
+    "stubTable": []
+  },
+  {
+    "id": "sc-26-gate-eng-manager",
+    "title": "Engineering Manager - AI Platform",
+    "company": "NovaCloud",
+    "location": "Mumbai",
+    "remote": false,
+    "description": "Engineering Manager owning AI teams, hiring, and roadmap. At least 7 years experience required.",
+    "expectedSeniority": "manager",
+    "expectedMinYears": 7,
+    "expectedDecision": "reject",
+    "expectedScoreRange": [0, 0],
+    "expectedGate": "seniority_mismatch",
+    "stubTable": []
+  },
+  {
+    "id": "sc-27-gate-vp-ai",
+    "title": "VP of Artificial Intelligence",
+    "company": "EnterpriseOne",
+    "location": "Bengaluru",
+    "remote": false,
+    "description": "Executive leader driving AI transformation across enterprise divisions. 12+ years required.",
+    "expectedSeniority": "executive",
+    "expectedMinYears": 12,
+    "expectedDecision": "reject",
+    "expectedScoreRange": [0, 0],
+    "expectedGate": "seniority_mismatch",
+    "stubTable": []
+  },
+  {
+    "id": "sc-28-gate-3to5yrs-no-senior-title",
+    "title": "AI Engineer",
+    "company": "CoreLabs",
+    "location": "Bengaluru",
+    "remote": false,
+    "description": "Hiring an AI Engineer with 3-5 years of hands-on experience building LLM services in Python and AWS.",
+    "expectedSeniority": "mid",
+    "expectedMinYears": 3,
+    "expectedDecision": "reject",
+    "expectedScoreRange": [0, 0],
+    "expectedGate": "seniority_mismatch",
+    "stubTable": []
+  },
+  {
+    "id": "sc-29-gate-min4yrs",
+    "title": "Machine Learning Engineer II",
+    "company": "DataStream",
+    "location": "Gurugram",
+    "remote": false,
+    "description": "Minimum 4 years of industry experience training production ML pipelines.",
+    "expectedSeniority": "mid",
+    "expectedMinYears": 4,
+    "expectedDecision": "reject",
+    "expectedScoreRange": [0, 0],
+    "expectedGate": "seniority_mismatch",
+    "stubTable": []
+  },
+  {
+    "id": "sc-30-gate-3plus-yrs",
+    "title": "GenAI Systems Engineer",
+    "company": "AlphaScale",
+    "location": "Bengaluru",
+    "remote": false,
+    "description": "Requires 3+ yrs experience deploying LLMs in production with FastAPI and Kubernetes.",
+    "expectedSeniority": "mid",
+    "expectedMinYears": 3,
+    "expectedDecision": "reject",
+    "expectedScoreRange": [0, 0],
+    "expectedGate": "seniority_mismatch",
+    "stubTable": []
+  },
+  {
+    "id": "sc-31-gate-internship-excluded",
+    "title": "AI Engineering Intern",
+    "company": "SeedStart",
+    "location": "Bengaluru",
+    "remote": false,
+    "description": "6-month summer internship program for undergraduate students learning Python and GenAI.",
+    "expectedSeniority": "intern",
+    "expectedMinYears": null,
+    "expectedDecision": "reject",
+    "expectedScoreRange": [0, 0],
+    "expectedGate": "employment_type",
+    "stubTable": []
+  },
+  {
+    "id": "sc-32-gate-contract-excluded",
+    "title": "ML Engineer (6 Month Contract)",
+    "company": "FlexStaff",
+    "location": "Bengaluru",
+    "remote": false,
+    "description": "Fixed-term 6 month contract contractor role for Python ML Engineer with 1-2 years experience.",
+    "expectedSeniority": "junior",
+    "expectedMinYears": 1,
+    "expectedDecision": "reject",
+    "expectedScoreRange": [0, 0],
+    "expectedGate": "employment_type",
+    "stubTable": []
+  },
+  {
+    "id": "sc-33-gate-wrong-field-sales",
+    "title": "Enterprise Account Executive",
+    "company": "Stripe",
+    "location": "Bengaluru",
+    "remote": false,
+    "description": "Drive enterprise SaaS quota attainment and pipeline generation across India. 2+ years B2B sales.",
+    "expectedSeniority": "junior",
+    "expectedMinYears": 2,
+    "expectedDecision": "reject",
+    "expectedScoreRange": [0, 0],
+    "expectedGate": "excluded_title_keyword",
+    "stubTable": []
+  },
+  {
+    "id": "sc-34-gate-wrong-field-support",
+    "title": "Customer Support Engineer",
+    "company": "Vercel",
+    "location": "Bengaluru",
+    "remote": false,
+    "description": "Respond to Zendesk customer tickets, triage Next.js billing issues, and maintain support SLAs.",
+    "expectedSeniority": "unknown",
+    "expectedMinYears": null,
+    "expectedDecision": "reject",
+    "expectedScoreRange": [0, 0],
+    "expectedGate": "excluded_title_keyword",
+    "stubTable": []
+  },
+  {
+    "id": "sc-35-gate-wrong-field-recruiter",
+    "title": "Technical Recruiter - AI Hiring",
+    "company": "HireFast",
+    "location": "Bengaluru",
+    "remote": false,
+    "description": "Source ML Engineers and schedule interviews for AI startups.",
+    "expectedSeniority": "unknown",
+    "expectedMinYears": null,
+    "expectedDecision": "reject",
+    "expectedScoreRange": [0, 0],
+    "expectedGate": "excluded_title_keyword",
+    "stubTable": []
+  },
+  {
+    "id": "sc-36-gate-wrong-field-servicedesk",
+    "title": "Tier III Service Desk Engineer",
+    "company": "Unio Digital",
+    "location": "Bengaluru",
+    "remote": false,
+    "description": "Resolve L3 IT helpdesk incidents, Active Directory password resets, and Windows workstation patching.",
+    "expectedSeniority": "unknown",
+    "expectedMinYears": null,
+    "expectedDecision": "reject",
+    "expectedScoreRange": [0, 0],
+    "expectedGate": "excluded_title_keyword",
+    "stubTable": []
+  },
+  {
+    "id": "sc-37-gate-wrong-field-deployment-strat",
+    "title": "Deployment Strategist - AMER Industries",
+    "company": "Databricks",
+    "location": "Bengaluru",
+    "remote": false,
+    "description": "Work with enterprise executives to manage post-sales adoption strategy.",
+    "expectedSeniority": "unknown",
+    "expectedMinYears": null,
+    "expectedDecision": "reject",
+    "expectedScoreRange": [0, 0],
+    "expectedGate": "excluded_title_keyword",
+    "stubTable": []
+  },
+  {
+    "id": "sc-38-gate-wrong-field-frontend-qa",
+    "title": "Manual QA Tester",
+    "company": "AppCheck",
+    "location": "Bengaluru",
+    "remote": false,
+    "description": "Execute manual regression test plans on mobile apps and file Jira bug tickets.",
+    "expectedSeniority": "unknown",
+    "expectedMinYears": null,
+    "expectedDecision": "reject",
+    "expectedScoreRange": [0, 0],
+    "expectedGate": "role_mismatch",
+    "stubTable": []
+  },
+  {
+    "id": "sc-39-gate-clearance-us",
+    "title": "AI Engineer - Public Sector",
+    "company": "GovTech AI",
+    "location": "Bengaluru",
+    "remote": false,
+    "description": "Build RAG applications. Must hold active US Secret clearance and US citizenship required.",
+    "expectedSeniority": "unknown",
+    "expectedMinYears": null,
+    "expectedDecision": "reject",
+    "expectedScoreRange": [0, 0],
+    "expectedGate": "work_authorization",
+    "stubTable": []
+  },
+  {
+    "id": "sc-40-gate-location-paris",
+    "title": "Applied AI Engineer",
+    "company": "Anthropic",
+    "location": "Paris, France",
+    "remote": false,
+    "description": "Work onsite in Paris building Claude enterprise workflows with 0-2 years experience.",
+    "expectedSeniority": "junior",
+    "expectedMinYears": 0,
+    "expectedDecision": "reject",
+    "expectedScoreRange": [0, 0],
+    "expectedGate": "location_mismatch",
+    "stubTable": []
+  },
+  {
+    "id": "sc-41-gate-location-us",
+    "title": "Junior ML Engineer",
+    "company": "BayAI",
+    "location": "San Francisco, CA",
+    "remote": false,
+    "description": "Full-time onsite role in San Francisco working on LLM post-training with 0-1 yrs experience.",
+    "expectedSeniority": "junior",
+    "expectedMinYears": 0,
+    "expectedDecision": "reject",
+    "expectedScoreRange": [0, 0],
+    "expectedGate": "location_mismatch",
+    "stubTable": []
+  },
+  {
+    "id": "sc-42-gate-blocked-company",
+    "title": "AI Engineer",
+    "company": "SpamCorp India",
+    "location": "Bengaluru",
+    "remote": false,
+    "description": "Full-time AI Engineer with 0-2 years experience in Python and FastAPI.",
+    "expectedSeniority": "junior",
+    "expectedMinYears": 0,
+    "expectedDecision": "reject",
+    "expectedScoreRange": [0, 0],
+    "expectedGate": "company_blocked",
+    "stubTable": []
+  },
+  {
+    "id": "sc-43-gate-dealbreaker-php",
+    "title": "AI Engineer - Legacy CMS",
+    "company": "OldWeb",
+    "location": "Bengaluru",
+    "remote": false,
+    "description": "Integrate chatbots into legacy PHP WordPress plugins. Requires heavy WordPress PHP development.",
+    "expectedSeniority": "unknown",
+    "expectedMinYears": null,
+    "expectedDecision": "reject",
+    "expectedScoreRange": [0, 0],
+    "expectedGate": "deal_breaker",
+    "stubTable": []
+  },
+  {
+    "id": "sc-44-borderline-2pass-check",
+    "title": "AI / ML Engineer",
+    "company": "MetricFlow",
+    "location": "Bengaluru",
+    "remote": false,
+    "description": "Build Python ML evaluation services and FastAPI backends, plus Spark ETL batch jobs. 1-2 years experience preferred.",
+    "expectedSeniority": "junior",
+    "expectedMinYears": 1,
+    "expectedDecision": "review",
+    "expectedScoreRange": [55, 76],
+    "expectedGate": null,
+    "stubTable": [
+      {
+        "requirement": "AI/ML Engineer",
+        "category": "role",
+        "matchedFactIds": ["f-proj2"],
+        "status": "matched",
+        "confidence": 0.9,
+        "evidence": "AI/ML role"
+      },
+      {
+        "requirement": "Python & FastAPI",
+        "category": "must_skill",
+        "matchedFactIds": ["f-proj1"],
+        "status": "matched",
+        "confidence": 0.95,
+        "evidence": "Python & FastAPI"
+      },
+      {
+        "requirement": "Spark",
+        "category": "must_skill",
+        "matchedFactIds": [],
+        "status": "missing",
+        "confidence": 0.9,
+        "evidence": "Missing Spark"
+      }
+    ]
+  }
+]

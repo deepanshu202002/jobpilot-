@@ -15,3 +15,13 @@
 ## Local-Only Mode
 
 Enable **Local-Only Mode** in Settings (or Setup Wizard) to block all cloud providers and guarantee resumes and JDs never leave your machine.
+
+## Gemini OpenAI-Compatible Endpoint & Network Options
+
+- **Exact Base URL:** `https://generativelanguage.googleapis.com/v1beta/openai/` (trailing slash required and enforced on save).
+- **Authentication:** Sent as `Authorization: Bearer <GEMINI_API_KEY>`.
+- **Network & Proxy:** All LLM calls route through `undici` (`Agent` or `ProxyAgent`), honoring `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`, explicit UI/env `LLM_PROXY_URL`, `preferIpv4` (`LLM_PREFER_IPV4=true`), `connectTimeoutMs` (`10000` default), and `totalTimeoutMs` (`60000` default). Custom CA bundles work via `NODE_EXTRA_CA_CERTS` (certificate checks are never disabled).
+- **Failover & Cooldown:**
+  - `network`, `timeout`, `dns`, `proxy`, `quota` (`429`), and `server` (`5xx`) trigger transient retries (with exponential backoff + jitter on network/timeout/DNS), place the failing provider in exponential cooldown (`30s`–`15m`), emit SSE `provider.alert`, and fail over to the next healthy provider.
+  - `auth` (`401`/`403`), `bad_request` (`400`), `bad_base_url` (`404`), `region_unsupported`, and `tls` errors halt loudly with the exact category and fix hint instead of silently masking misconfiguration.
+- **Diagnostics:** Run `pnpm jobpilot doctor --llm` or click **Test Connection** in Setup Wizard / Settings to inspect DNS, TCP, TLS, and authenticated `/models` + mini completion checks.

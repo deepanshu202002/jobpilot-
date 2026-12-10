@@ -82,3 +82,21 @@ Status legend: `[x]` done | `[~]` in progress | `[ ]` pending | `[!]` blocked
 - [x] `.github/workflows/ci.yml`, `release.yml`, issue/PR templates, Dependabot, `CHANGELOG.md`
 - [x] Full docs (`ARCHITECTURE.md`, `DECISIONS.md`, `API.md`, `SECURITY.md`, `ADDING-A-SOURCE.md`, `ADDING-AN-APPLIER.md`, `PROVIDERS.md`, `TROUBLESHOOTING.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `README.md`)
 - [x] Security audit, gitleaks check, `pnpm audit`, full end-to-end verification
+
+## Phase 10: Browser Source Hardening & Polite Pacing
+
+- [x] Live headed browser diagnosis for LinkedIn, Naukri, Cutshort, and generic boards (`docs/SOURCES-DEBUG.md` + `fixtures/debug/`)
+- [x] Reusable `ListCollector` (`packages/sources/src/browser/list-collector.ts`) supporting URL pagination, inner-container scroll auto-detection, window scroll, Load-more clicking, wheel gestures, IntersectionObserver nudging, hydration checks, and `SelectorDriftError`
+- [x] Deterministic seeded `Pacer` (`packages/sources/src/browser/pacing.ts`) with log-normal delays, eased wheel ticks, reverse scrolls, read pauses, read-time scaling, session cooldowns, daily caps, active hours, 1x/2x slow mode, and backoff
+- [x] Per-site `config.ts` and `selectors.ts` (`linkedin`, `naukri`, `cuttshort`, `generic`), refactored adapters, and opt-in Naukri & LinkedIn modules with disclaimers
+- [x] PolicyGuard safeguards (`assertAllowedJobUrl`, pacing floors, daily hard caps), visible-only CAPTCHA detection, `jobpilot doctor --sources`, SSE telemetry logs, and UI controls
+- [x] Playwright mock job-site E2E suite (all 9 variants), recorded fixture parser tests, seeded Pacer & PolicyGuard unit tests, and Step 1 regressions
+
+## Phase 11: Discovery Precision, Hard Gates & Calibrated Scoring
+
+- [x] Exported and audited last 100 scored jobs in `~/.jobpilot/jobpilot.db` (`docs/MATCHING-DEBUG.md`)
+- [x] Structured JD extraction (`packages/matching/src/extract.ts`) cached by `dedupe_hash` with evidence snippets
+- [x] Candidate experience breakdown (`candidate.ts`) & hard gates before LLM (`gates.ts` -> `rejected_gate` status)
+- [x] Discovery role-synonym queries, negative terms, live LinkedIn/Naukri experience params, and query precision stats (`query-planner.ts`)
+- [x] Code-computed rubric scorer (`scorer.ts`: 30/30/25/15, caps, chunked JDs, retrieved facts, `temperature: 0`, borderline 2-pass average) & `skills/matcher.md` anchored examples
+- [x] 44-case scoring eval dataset (`fixtures/eval/scoring-cases.json`), `jobpilot eval scoring`, UI feedback labels, JobDetail/Jobs/Overview dashboards, `docs/MATCHING.md`

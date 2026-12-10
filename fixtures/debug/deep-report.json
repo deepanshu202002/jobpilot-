@@ -1,0 +1,141 @@
+{
+  "linkedin": {
+    "url": "https://www.linkedin.com/jobs/search-results/?currentJobId=4496420847&keywords=Full%20Stack%20Developer&f_TPR=r604800",
+    "leftScrollTop": 700,
+    "leftScrollHeight": 3106,
+    "leftPaneClass": "k3ikfs k3i90 k3iayy k3ig3i k3ia3g k3ig56 k3if2a k3igjm k3ibnl k3icyp k3iaeg k3iia8 k3iket",
+    "matchedCount": 21,
+    "dataAttrs": [
+      {
+        "tag": "div",
+        "attrs": [
+          "class=k3i5c k3ia2a k3if12 k3igjm k3iaeg k3iket",
+          "style=border-color:var(--8904467f, var(--k3ic1));background-color:"
+        ],
+        "text": "Full-Stack | Developer | | | Product | Engineering | Full-Stack | Developer | | | Product | Engineering | RekNomics | Bengaluru | (On-site) | Posted | 6 | days | ago | 6 | days | ago"
+      },
+      {
+        "tag": "div",
+        "attrs": [
+          "class=k3i5c k3ia2a k3if12 k3igjm k3iaeg k3iket",
+          "style=border-color:var(--43f264c9, var(--k3ic1));background-color:"
+        ],
+        "text": "Full | Stack | Web | Developer | – | React | / | Node.js | (Verified | job) | Full | Stack | Web | Developer | – | React | / | Node.js | EXL | Gurugram | 1 | connection | works | here | Posted | 1 | d"
+      },
+      {
+        "tag": "div",
+        "attrs": [
+          "class=k3i5c k3ia2a k3if12 k3igjm k3iaeg k3iket",
+          "style=border-color:var(--f1486da3, var(--k3ic1));background-color:"
+        ],
+        "text": "Software | Engineer | - | Full | Stack | Developer | (Verified | job) | Software | Engineer | - | Full | Stack | Developer | Stryker | Gurugram | (Hybrid) | 1 | connection | works | here | Posted | 6 "
+      },
+      {
+        "tag": "div",
+        "attrs": [
+          "class=k3i5c k3ia2a k3if12 k3igjm k3iaeg k3iket",
+          "style=border-color:var(--1f76f815, var(--k3ic1));background-color:"
+        ],
+        "text": "Full | stack | AI | Engineer | Full | stack | AI | Engineer | LuminaData | Inc. | India | (Remote) | Viewed | · | Be | an | early | applicant | · | Easy | Apply"
+      },
+      {
+        "tag": "div",
+        "attrs": [
+          "class=k3i5c k3ia2a k3if12 k3igjm k3iaeg k3iket",
+          "style=border-color:var(--488b9cac, var(--k3ic1));background-color:"
+        ],
+        "text": "Full | Stack | Developer | in | Chennai, | Delhi, | Bangalore, | Kolkata, | Mumbai | Full | Stack | Developer | in | Chennai, | Delhi, | Bangalore, | Kolkata, | Mumbai | HONHR | Bengaluru | (On-site) "
+      }
+    ],
+    "pagination": [
+      {
+        "tag": "button",
+        "text": "1",
+        "ariaLabel": "Page 1",
+        "href": ""
+      },
+      {
+        "tag": "button",
+        "text": "2",
+        "ariaLabel": "Page 2",
+        "href": ""
+      },
+      {
+        "tag": "button",
+        "text": "3",
+        "ariaLabel": "Page 3",
+        "href": ""
+      },
+      {
+        "tag": "button",
+        "text": "Next",
+        "ariaLabel": "",
+        "href": ""
+      }
+    ]
+  },
+  "naukriPagination": {
+    "pageLinks": [
+      {
+        "text": "Previous",
+        "href": "",
+        "cls": "styles_btn-secondary__2AsIP styles_previous__PobAs"
+      },
+      {
+        "text": "1",
+        "href": "/full-stack-developer-jobs-in-bengaluru",
+        "cls": "styles_selected__j3uvq"
+      },
+      {
+        "text": "2",
+        "href": "/full-stack-developer-jobs-in-bengaluru-2",
+        "cls": ""
+      },
+      {
+        "text": "3",
+        "href": "/full-stack-developer-jobs-in-bengaluru-3",
+        "cls": ""
+      },
+      {
+        "text": "4",
+        "href": "/full-stack-developer-jobs-in-bengaluru-4",
+        "cls": ""
+      },
+      {
+        "text": "5",
+        "href": "/full-stack-developer-jobs-in-bengaluru-5",
+        "cls": ""
+      },
+      {
+        "text": "6",
+        "href": "/full-stack-developer-jobs-in-bengaluru-6",
+        "cls": ""
+      },
+      {
+        "text": "7",
+        "href": "/full-stack-developer-jobs-in-bengaluru-7",
+        "cls": ""
+      },
+      {
+        "text": "Next",
+        "href": "/full-stack-developer-jobs-in-bengaluru-2",
+        "cls": "styles_btn-secondary__2AsIP"
+      }
+    ],
+    "recaptchaVis": [
+      {
+        "tag": "IFRAME",
+        "w": 0,
+        "h": 0,
+        "visible": false
+      }
+    ]
+  },
+  "cuttshortRole": {
+    "url": "https://cutshort.io/jobs/full-stack-developer-jobs",
+    "title": "Cutshort",
+    "jobLinkCount": 0,
+    "cards": [],
+    "pages": []
+  }
+}

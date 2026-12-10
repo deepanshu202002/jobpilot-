@@ -1,0 +1,9 @@
+node_modules/
+dist/
+build/
+coverage/
+fixtures/debug/
+.jobpilot/
+playwright-report/
+test-results/
+tmp/

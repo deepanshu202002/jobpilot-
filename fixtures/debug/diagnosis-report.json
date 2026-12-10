@@ -1,0 +1,800 @@
+[
+  {
+    "id": "linkedin",
+    "startUrl": "https://www.linkedin.com/jobs/search/?keywords=Full%20Stack%20Developer&location=Bengaluru&f_TPR=r604800",
+    "finalUrl": "https://www.linkedin.com/jobs/search-results/?currentJobId=4496420847&keywords=Full%20Stack%20Developer&f_TPR=r604800",
+    "httpStatus": 200,
+    "challengeOrAuth": null,
+    "scrollableContainers": [
+      {
+        "tag": "div",
+        "id": "",
+        "cls": "k3ikfs k3i90 k3iayy k3ig3i k3ia3g k3ig56 k3if2a k3igjm k3ibnl k3icyp k3iaeg k3iia8 k3iket",
+        "scrollHeight": 3169,
+        "clientHeight": 661,
+        "scrollTop": 0,
+        "rect": {
+          "x": 77,
+          "y": 199,
+          "w": 451,
+          "h": 661
+        },
+        "containsCards": 0
+      },
+      {
+        "tag": "div",
+        "id": "",
+        "cls": "k3ikfs k3iayy k3ig3i k3ia3g k3ig56 k3if2a k3igjm k3iia8 k3iket",
+        "scrollHeight": 940,
+        "clientHeight": 661,
+        "scrollTop": 0,
+        "rect": {
+          "x": 527,
+          "y": 199,
+          "w": 676,
+          "h": 661
+        },
+        "containsCards": 0
+      }
+    ],
+    "steps": [
+      {
+        "step": "initial",
+        "cardCount": 0,
+        "linkCount": 0,
+        "skeletonCount": 0,
+        "docScrollY": 0,
+        "docScrollHeight": 860,
+        "docClientHeight": 860,
+        "scrollables": [
+          {
+            "tag": "div",
+            "id": "",
+            "cls": "k3ikfs k3i90 k3iayy k3ig3i k3ia3g k3ig56 k3if2a k3igjm k3ibnl k3icyp k3iaeg k3iia8 k3iket",
+            "scrollHeight": 3169,
+            "clientHeight": 661,
+            "scrollTop": 0,
+            "rect": {
+              "x": 77,
+              "y": 199,
+              "w": 451,
+              "h": 661
+            },
+            "containsCards": 0
+          },
+          {
+            "tag": "div",
+            "id": "",
+            "cls": "k3ikfs k3iayy k3ig3i k3ia3g k3ig56 k3if2a k3igjm k3iia8 k3iket",
+            "scrollHeight": 940,
+            "clientHeight": 661,
+            "scrollTop": 0,
+            "rect": {
+              "x": 527,
+              "y": 199,
+              "w": 676,
+              "h": 661
+            },
+            "containsCards": 0
+          }
+        ]
+      },
+      {
+        "step": "wheel-1",
+        "cardCount": 0,
+        "linkCount": 1,
+        "skeletonCount": 0,
+        "docScrollY": 0,
+        "docScrollHeight": 1082,
+        "docClientHeight": 860,
+        "scrollables": [
+          {
+            "tag": "div",
+            "id": "",
+            "cls": "k3ikfs k3ig4m k3iayy k3ig3i k3ia3g k3ig8m k3if2a k3igjm k3iiad k3iia8 k3iket",
+            "scrollHeight": 1591,
+            "clientHeight": 661,
+            "scrollTop": 0,
+            "rect": {
+              "x": 527,
+              "y": 199,
+              "w": 676,
+              "h": 661
+            },
+            "containsCards": 1
+          },
+          {
+            "tag": "div",
+            "id": "",
+            "cls": "k3ikfs k3i90 k3iayy k3ig3i k3ia3g k3ig56 k3if2a k3igjm k3ibnl k3icyp k3iaeg k3iia8 k3iket",
+            "scrollHeight": 3169,
+            "clientHeight": 661,
+            "scrollTop": 0,
+            "rect": {
+              "x": 77,
+              "y": 199,
+              "w": 451,
+              "h": 661
+            },
+            "containsCards": 0
+          }
+        ]
+      },
+      {
+        "step": "wheel-2",
+        "cardCount": 0,
+        "linkCount": 2,
+        "skeletonCount": 0,
+        "docScrollY": 0,
+        "docScrollHeight": 860,
+        "docClientHeight": 860,
+        "scrollables": [
+          {
+            "tag": "div",
+            "id": "",
+            "cls": "k3ikfs k3ig4m k3iayy k3ig3i k3ia3g k3ig8m k3if2a k3igjm k3iiad k3iia8 k3iket",
+            "scrollHeight": 2126,
+            "clientHeight": 661,
+            "scrollTop": 947.2000122070312,
+            "rect": {
+              "x": 527,
+              "y": 199,
+              "w": 676,
+              "h": 661
+            },
+            "containsCards": 2
+          },
+          {
+            "tag": "div",
+            "id": "",
+            "cls": "k3ikfs k3i90 k3iayy k3ig3i k3ia3g k3ig56 k3if2a k3igjm k3ibnl k3icyp k3iaeg k3iia8 k3iket",
+            "scrollHeight": 3169,
+            "clientHeight": 661,
+            "scrollTop": 0,
+            "rect": {
+              "x": 77,
+              "y": 199,
+              "w": 451,
+              "h": 661
+            },
+            "containsCards": 0
+          }
+        ]
+      },
+      {
+        "step": "wheel-3",
+        "cardCount": 0,
+        "linkCount": 2,
+        "skeletonCount": 0,
+        "docScrollY": 0,
+        "docScrollHeight": 860,
+        "docClientHeight": 860,
+        "scrollables": [
+          {
+            "tag": "div",
+            "id": "",
+            "cls": "k3ikfs k3ig4m k3iayy k3ig3i k3ia3g k3ig8m k3if2a k3igjm k3iiad k3iia8 k3iket",
+            "scrollHeight": 2126,
+            "clientHeight": 661,
+            "scrollTop": 1464.800048828125,
+            "rect": {
+              "x": 527,
+              "y": 199,
+              "w": 676,
+              "h": 661
+            },
+            "containsCards": 2
+          },
+          {
+            "tag": "div",
+            "id": "",
+            "cls": "k3ikfs k3i90 k3iayy k3ig3i k3ia3g k3ig56 k3if2a k3igjm k3ibnl k3icyp k3iaeg k3iia8 k3iket",
+            "scrollHeight": 3169,
+            "clientHeight": 661,
+            "scrollTop": 0,
+            "rect": {
+              "x": 77,
+              "y": 199,
+              "w": 451,
+              "h": 661
+            },
+            "containsCards": 0
+          }
+        ]
+      }
+    ],
+    "buttonsFound": [
+      {
+        "tag": "button",
+        "text": "1",
+        "href": "",
+        "cls": "k3ikoq k3ikom k3it0 k3ibnt k3ijrj k3ijr2 k3igfi k3iazu k3ih9y k3iiam k3ikor k3ik"
+      },
+      {
+        "tag": "button",
+        "text": "2",
+        "href": "",
+        "cls": "k3ikoq k3ikom k3it0 k3ibnt k3ijrj k3ijr2 k3igfi k3iazu k3ih9y k3iiam k3ikor k3ik"
+      },
+      {
+        "tag": "button",
+        "text": "3",
+        "href": "",
+        "cls": "k3ikoq k3ikom k3it0 k3ibnt k3ijrj k3ijr2 k3igfi k3iazu k3ih9y k3iiam k3ikor k3ik"
+      },
+      {
+        "tag": "button",
+        "text": "Next",
+        "href": "",
+        "cls": "k3ij6t k3ij6s k3it0 k3ia26 k3ifvv k3ijqj k3ijr2 k3ij6w k3ij6v k3ij6u k3iazu k3ih"
+      },
+      {
+        "tag": "a",
+        "text": "Show more",
+        "href": "https://www.linkedin.com/company/deloitte/life/",
+        "cls": "k3ij6t k3ij6s k3it0 k3ia26 k3ifvv k3ijqj k3ijr2 k3ij6y k3ij6v k3ij6u k3iazu k3ih"
+      }
+    ],
+    "paginationLinks": [],
+    "skeletonCount": 0,
+    "sampleCardAnatomy": [
+      {
+        "tag": "div",
+        "cls": "k3ijrn k3iewa k3ijr7",
+        "dataAttrs": [],
+        "anchors": [
+          {
+            "cls": "k3ifvv k3ikin",
+            "href": "https://www.linkedin.com/jobs/view/4496420847/?trackingId=gtWir4VhbLUX303pr%2FkpUQ%3D%3D&refId=fQZKSu12GSHCReXBSUznfw%3D",
+            "text": "Full Stack Engineer"
+          },
+          {
+            "cls": "k3ifvv k3ikin",
+            "href": "#",
+            "text": ""
+          }
+        ],
+        "textPreview": "Full Stack Engineer"
+      },
+      {
+        "tag": "div",
+        "cls": "k3iayq k3iket",
+        "dataAttrs": [
+          "data-display-contents=true"
+        ],
+        "anchors": [
+          {
+            "cls": "k3ifvv k3ikin",
+            "href": "https://www.linkedin.com/jobs/view/4496420847/?trackingId=gtWir4VhbLUX303pr%2FkpUQ%3D%3D&refId=fQZKSu12GSHCReXBSUznfw%3D",
+            "text": "Full Stack Engineer"
+          },
+          {
+            "cls": "k3ifvv k3ikin",
+            "href": "#",
+            "text": ""
+          }
+        ],
+        "textPreview": "Full Stack Engineer"
+      }
+    ],
+    "error": null
+  },
+  {
+    "id": "naukri",
+    "startUrl": "https://www.naukri.com/full-stack-developer-jobs-in-bengaluru?jobAge=7",
+    "finalUrl": "https://www.naukri.com/full-stack-developer-jobs-in-bengaluru?jobAge=7",
+    "httpStatus": 200,
+    "challengeOrAuth": {
+      "title": "Full Stack Developer Jobs In Bengaluru - 124 Full Stack Developer Job Vacancies In Bengaluru",
+      "hasPassword": false,
+      "hasCaptcha": true,
+      "isAuthWallUrl": false,
+      "challengeText": false,
+      "textSnippet": "Prepare\nParticipate\nOpportunities\nfull stack developer, bengaluru\n1\nAll Filters\nApplied (1)\nWork mode\n\nWork from office\n(112)\n\nRemote\n(6)\n\nHybrid\n(6)\n\nDepartment\n\nEngineering - Software & QA\n(45)\n\nData Science & Analytics\n(19)\n\nIT & Information Security\n(9)\n\nFinance & Accounting\n(7)\n\nView More\nSalary\n\n0-3 Lakhs\n(54)\n\n3-6 Lakhs\n(90)\n\n6-10 Lakhs\n(71)\n\n10-15 Lakhs\n(18)\n\nView More\nCompany type\n\nCorporate\n(38)\n\nForeign MNC\n(35)\n\nStartup\n(8)\n\nRole category\n\nSoftware Development\n(31)\n\nData Science & Ma"
+    },
+    "scrollableContainers": [],
+    "steps": [
+      {
+        "step": "initial",
+        "cardCount": 40,
+        "linkCount": 20,
+        "skeletonCount": 1,
+        "docScrollY": 0,
+        "docScrollHeight": 6578,
+        "docClientHeight": 860,
+        "scrollables": []
+      },
+      {
+        "step": "wheel-1",
+        "cardCount": 40,
+        "linkCount": 20,
+        "skeletonCount": 1,
+        "docScrollY": 650.4000244140625,
+        "docScrollHeight": 6582,
+        "docClientHeight": 860,
+        "scrollables": []
+      },
+      {
+        "step": "wheel-2",
+        "cardCount": 40,
+        "linkCount": 20,
+        "skeletonCount": 1,
+        "docScrollY": 1300,
+        "docScrollHeight": 6582,
+        "docClientHeight": 860,
+        "scrollables": []
+      },
+      {
+        "step": "wheel-3",
+        "cardCount": 40,
+        "linkCount": 20,
+        "skeletonCount": 1,
+        "docScrollY": 1950.4000244140625,
+        "docScrollHeight": 6582,
+        "docClientHeight": 860,
+        "scrollables": []
+      }
+    ],
+    "buttonsFound": [
+      {
+        "tag": "a",
+        "text": "CareerVerse",
+        "href": "https://www.naukri.com/campus/contests/career-fair-2026?src=gnbParticipate",
+        "cls": ""
+      },
+      {
+        "tag": "button",
+        "text": "1",
+        "href": "",
+        "cls": "nI-gNb-drawer__icon"
+      },
+      {
+        "tag": "button",
+        "text": "View More",
+        "href": "",
+        "cls": "styles_read-more-link__DU4hQ"
+      },
+      {
+        "tag": "button",
+        "text": "View More",
+        "href": "",
+        "cls": "styles_read-more-link__DU4hQ"
+      },
+      {
+        "tag": "button",
+        "text": "View More",
+        "href": "",
+        "cls": "styles_read-more-link__DU4hQ"
+      },
+      {
+        "tag": "button",
+        "text": "View More",
+        "href": "",
+        "cls": "styles_read-more-link__DU4hQ"
+      },
+      {
+        "tag": "button",
+        "text": "View More",
+        "href": "",
+        "cls": "styles_read-more-link__DU4hQ"
+      },
+      {
+        "tag": "button",
+        "text": "View More",
+        "href": "",
+        "cls": "styles_read-more-link__DU4hQ"
+      },
+      {
+        "tag": "button",
+        "text": "View More",
+        "href": "",
+        "cls": "styles_read-more-link__DU4hQ"
+      },
+      {
+        "tag": "a",
+        "text": "AI Full Stack Developer (Java)",
+        "href": "https://www.naukri.com/job-listings-ai-full-stack-developer-java-cgi-information-systems-and-management-consultants-bengaluru-0-to-5-years-071226503893",
+        "cls": "title "
+      },
+      {
+        "tag": "a",
+        "text": "CGI",
+        "href": "https://www.naukri.com/cgi-jobs-careers-217",
+        "cls": " comp-name mw-25"
+      },
+      {
+        "tag": "a",
+        "text": "Java Full Stack Developer with AWS",
+        "href": "https://www.naukri.com/job-listings-java-full-stack-developer-with-aws-cgi-information-systems-and-management-consultants-bengaluru-0-to-5-years-071226503894",
+        "cls": "title "
+      },
+      {
+        "tag": "a",
+        "text": "CGI",
+        "href": "https://www.naukri.com/cgi-jobs-careers-217",
+        "cls": " comp-name mw-25"
+      },
+      {
+        "tag": "a",
+        "text": "Fullstack Developer",
+        "href": "https://www.naukri.com/job-listings-fullstack-developer-creative-hands-hr-hyderabad-chennai-bengaluru-0-to-5-years-081226002534",
+        "cls": "title "
+      },
+      {
+        "tag": "a",
+        "text": "Posted by Creative Hands HR",
+        "href": "https://www.naukri.com/creative-hands-hr-jobs-careers-1270772",
+        "cls": ""
+      }
+    ],
+    "paginationLinks": [],
+    "skeletonCount": 1,
+    "sampleCardAnatomy": [
+      {
+        "tag": "div",
+        "cls": "srp-jobtuple-wrapper",
+        "dataAttrs": [
+          "data-job-id=071226503893"
+        ],
+        "anchors": [
+          {
+            "cls": "title ",
+            "href": "https://www.naukri.com/job-listings-ai-full-stack-developer-java-cgi-information-systems-and-management-consultants-beng",
+            "text": "AI Full Stack Developer (Java)"
+          },
+          {
+            "cls": " comp-name mw-25",
+            "href": "https://www.naukri.com/cgi-jobs-careers-217",
+            "text": "CGI"
+          },
+          {
+            "cls": "rating",
+            "href": "https://www.ambitionbox.com/reviews/cgi-inc-reviews?utm_campaign=srp_ratings&utm_medium=desktop&utm_source=naukri&cvid=9",
+            "text": "3.9"
+          },
+          {
+            "cls": " review ver-line",
+            "href": "https://www.ambitionbox.com/reviews/cgi-inc-reviews?utm_campaign=srp_ratings&utm_medium=desktop&utm_source=naukri&cvid=9",
+            "text": "6315 Reviews"
+          }
+        ],
+        "textPreview": "AI Full Stack Developer (Java)CGI3.96315 Reviews0-5 YrsBengaluru Design, develop, and deploy scalable and efficient AI-powered applications using Java....AlgorithmsCodingFull StackIntelligenceProgramJava ProgrammingDBMSD"
+      },
+      {
+        "tag": "div",
+        "cls": "cust-job-tuple layout-wrapper lay-2 sjw__tuple ",
+        "dataAttrs": [],
+        "anchors": [
+          {
+            "cls": "title ",
+            "href": "https://www.naukri.com/job-listings-ai-full-stack-developer-java-cgi-information-systems-and-management-consultants-beng",
+            "text": "AI Full Stack Developer (Java)"
+          },
+          {
+            "cls": " comp-name mw-25",
+            "href": "https://www.naukri.com/cgi-jobs-careers-217",
+            "text": "CGI"
+          },
+          {
+            "cls": "rating",
+            "href": "https://www.ambitionbox.com/reviews/cgi-inc-reviews?utm_campaign=srp_ratings&utm_medium=desktop&utm_source=naukri&cvid=9",
+            "text": "3.9"
+          },
+          {
+            "cls": " review ver-line",
+            "href": "https://www.ambitionbox.com/reviews/cgi-inc-reviews?utm_campaign=srp_ratings&utm_medium=desktop&utm_source=naukri&cvid=9",
+            "text": "6315 Reviews"
+          }
+        ],
+        "textPreview": "AI Full Stack Developer (Java)CGI3.96315 Reviews0-5 YrsBengaluru Design, develop, and deploy scalable and efficient AI-powered applications using Java....AlgorithmsCodingFull StackIntelligenceProgramJava ProgrammingDBMSD"
+      }
+    ],
+    "error": null
+  },
+  {
+    "id": "cuttshort",
+    "startUrl": "https://cutshort.io/jobs?q=Full%20Stack%20Developer",
+    "finalUrl": "https://cutshort.io/jobs?q=Full%20Stack%20Developer",
+    "httpStatus": 200,
+    "challengeOrAuth": null,
+    "scrollableContainers": [
+      {
+        "tag": "div",
+        "id": "unauthPageScrollableContainer",
+        "cls": "sc-75e92f35-1 jlVsey",
+        "scrollHeight": 6327,
+        "clientHeight": 800,
+        "scrollTop": 0,
+        "rect": {
+          "x": 0,
+          "y": 60,
+          "w": 1280,
+          "h": 800
+        },
+        "containsCards": 54
+      }
+    ],
+    "steps": [
+      {
+        "step": "initial",
+        "cardCount": 27,
+        "linkCount": 27,
+        "skeletonCount": 0,
+        "docScrollY": 0,
+        "docScrollHeight": 860,
+        "docClientHeight": 860,
+        "scrollables": [
+          {
+            "tag": "div",
+            "id": "unauthPageScrollableContainer",
+            "cls": "sc-75e92f35-1 jlVsey",
+            "scrollHeight": 6327,
+            "clientHeight": 800,
+            "scrollTop": 0,
+            "rect": {
+              "x": 0,
+              "y": 60,
+              "w": 1280,
+              "h": 800
+            },
+            "containsCards": 54
+          }
+        ]
+      },
+      {
+        "step": "wheel-1",
+        "cardCount": 27,
+        "linkCount": 27,
+        "skeletonCount": 0,
+        "docScrollY": 0,
+        "docScrollHeight": 860,
+        "docClientHeight": 860,
+        "scrollables": [
+          {
+            "tag": "div",
+            "id": "unauthPageScrollableContainer",
+            "cls": "sc-75e92f35-1 jlVsey",
+            "scrollHeight": 6327,
+            "clientHeight": 800,
+            "scrollTop": 650.4000244140625,
+            "rect": {
+              "x": 0,
+              "y": 60,
+              "w": 1280,
+              "h": 800
+            },
+            "containsCards": 54
+          }
+        ]
+      },
+      {
+        "step": "wheel-2",
+        "cardCount": 27,
+        "linkCount": 27,
+        "skeletonCount": 0,
+        "docScrollY": 0,
+        "docScrollHeight": 860,
+        "docClientHeight": 860,
+        "scrollables": [
+          {
+            "tag": "div",
+            "id": "unauthPageScrollableContainer",
+            "cls": "sc-75e92f35-1 jlVsey",
+            "scrollHeight": 6327,
+            "clientHeight": 800,
+            "scrollTop": 1300,
+            "rect": {
+              "x": 0,
+              "y": 60,
+              "w": 1280,
+              "h": 800
+            },
+            "containsCards": 54
+          }
+        ]
+      },
+      {
+        "step": "wheel-3",
+        "cardCount": 27,
+        "linkCount": 27,
+        "skeletonCount": 0,
+        "docScrollY": 0,
+        "docScrollHeight": 860,
+        "docClientHeight": 860,
+        "scrollables": [
+          {
+            "tag": "div",
+            "id": "unauthPageScrollableContainer",
+            "cls": "sc-75e92f35-1 jlVsey",
+            "scrollHeight": 6327,
+            "clientHeight": 800,
+            "scrollTop": 1950.4000244140625,
+            "rect": {
+              "x": 0,
+              "y": 60,
+              "w": 1280,
+              "h": 800
+            },
+            "containsCards": 54
+          }
+        ]
+      }
+    ],
+    "buttonsFound": [
+      {
+        "tag": "a",
+        "text": "1",
+        "href": "/jobs?q=Full Stack Developer",
+        "cls": ""
+      },
+      {
+        "tag": "a",
+        "text": "2",
+        "href": "/jobs?q=Full Stack Developer&page=2",
+        "cls": ""
+      },
+      {
+        "tag": "a",
+        "text": "3",
+        "href": "/jobs?q=Full Stack Developer&page=3",
+        "cls": ""
+      },
+      {
+        "tag": "a",
+        "text": "4",
+        "href": "/jobs?q=Full Stack Developer&page=4",
+        "cls": ""
+      },
+      {
+        "tag": "a",
+        "text": "5",
+        "href": "/jobs?q=Full Stack Developer&page=5",
+        "cls": ""
+      },
+      {
+        "tag": "a",
+        "text": "6",
+        "href": "/jobs?q=Full Stack Developer&page=6",
+        "cls": ""
+      },
+      {
+        "tag": "a",
+        "text": "254",
+        "href": "/jobs?q=Full Stack Developer&page=254",
+        "cls": ""
+      },
+      {
+        "tag": "a",
+        "text": "",
+        "href": "/jobs?q=Full Stack Developer&page=2",
+        "cls": ""
+      }
+    ],
+    "paginationLinks": [],
+    "skeletonCount": 0,
+    "sampleCardAnatomy": [
+      {
+        "tag": "a",
+        "cls": "sc-89b45c2f-0 sc-89b45c2f-1 cCGhbz elYchA sc-7c1b58ff-8 igBVfN",
+        "dataAttrs": [],
+        "anchors": [],
+        "textPreview": "principal software architect"
+      },
+      {
+        "tag": "a",
+        "cls": "sc-89b45c2f-0 sc-89b45c2f-1 cCGhbz elYchA sc-7c1b58ff-10 cvctmu",
+        "dataAttrs": [],
+        "anchors": [],
+        "textPreview": ""
+      }
+    ],
+    "error": null
+  },
+  {
+    "id": "greenhouse-generic",
+    "startUrl": "https://job-boards.greenhouse.io/anthropic",
+    "finalUrl": "https://job-boards.greenhouse.io/anthropic",
+    "httpStatus": 200,
+    "challengeOrAuth": null,
+    "scrollableContainers": [],
+    "steps": [
+      {
+        "step": "initial",
+        "cardCount": 100,
+        "linkCount": 50,
+        "skeletonCount": 0,
+        "docScrollY": 0,
+        "docScrollHeight": 4353,
+        "docClientHeight": 860,
+        "scrollables": []
+      },
+      {
+        "step": "wheel-1",
+        "cardCount": 100,
+        "linkCount": 50,
+        "skeletonCount": 0,
+        "docScrollY": 650.4000244140625,
+        "docScrollHeight": 4353,
+        "docClientHeight": 860,
+        "scrollables": []
+      },
+      {
+        "step": "wheel-2",
+        "cardCount": 100,
+        "linkCount": 50,
+        "skeletonCount": 0,
+        "docScrollY": 1300,
+        "docScrollHeight": 4353,
+        "docClientHeight": 860,
+        "scrollables": []
+      },
+      {
+        "step": "wheel-3",
+        "cardCount": 100,
+        "linkCount": 50,
+        "skeletonCount": 0,
+        "docScrollY": 1950.4000244140625,
+        "docScrollHeight": 4353,
+        "docClientHeight": 860,
+        "scrollables": []
+      }
+    ],
+    "buttonsFound": [
+      {
+        "tag": "button",
+        "text": "1",
+        "href": "",
+        "cls": "pagination__link pagination__link--active"
+      },
+      {
+        "tag": "button",
+        "text": "2",
+        "href": "",
+        "cls": "pagination__link"
+      },
+      {
+        "tag": "button",
+        "text": "3",
+        "href": "",
+        "cls": "pagination__link"
+      },
+      {
+        "tag": "button",
+        "text": "4",
+        "href": "",
+        "cls": "pagination__link"
+      },
+      {
+        "tag": "button",
+        "text": "14",
+        "href": "",
+        "cls": "pagination__link"
+      }
+    ],
+    "paginationLinks": [],
+    "skeletonCount": 0,
+    "sampleCardAnatomy": [
+      {
+        "tag": "tr",
+        "cls": "job-post",
+        "dataAttrs": [],
+        "anchors": [
+          {
+            "cls": "",
+            "href": "https://job-boards.greenhouse.io/anthropic/jobs/5183044008",
+            "text": "Anthropic Fellows Program, AI Safety & SecurityLondon, UK; Ontario, CAN; Remote-"
+          }
+        ],
+        "textPreview": "Anthropic Fellows Program, AI Safety & SecurityLondon, UK; Ontario, CAN; Remote-Friendly, United States; San Francisco, CA"
+      },
+      {
+        "tag": "a",
+        "cls": "",
+        "dataAttrs": [],
+        "anchors": [],
+        "textPreview": "Anthropic Fellows Program, AI Safety & SecurityLondon, UK; Ontario, CAN; Remote-Friendly, United States; San Francisco, CA"
+      }
+    ],
+    "error": null
+  }
+]

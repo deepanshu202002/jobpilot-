@@ -82,6 +82,7 @@ export class AdzunaSource implements JobSource {
           salaryText,
           postedAt: item.created ?? null,
           dedupeHash: computeDedupeHash(company, item.title, location, jobUrl),
+          searchQuery: q,
         });
       }
     }

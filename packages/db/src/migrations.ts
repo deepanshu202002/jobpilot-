@@ -215,6 +215,19 @@ export const SQLITE_MIGRATIONS: readonly Migration[] = [
       );
     `,
   },
+  {
+    id: 'v2_matching_redesign',
+    sql: `
+      ALTER TABLE jobs ADD COLUMN search_query TEXT;
+      ALTER TABLE job_scores ADD COLUMN details_json TEXT NOT NULL DEFAULT '{}';
+      CREATE TABLE IF NOT EXISTS job_requirements_cache (
+        dedupe_hash TEXT PRIMARY KEY NOT NULL,
+        requirements_json TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS jobs_search_query_idx ON jobs(search_query);
+    `,
+  },
 ];
 
 export function runSqliteMigrations(

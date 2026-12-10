@@ -24,6 +24,11 @@ export function ApplicationsPage() {
     queryFn: apiClient.getApplications,
   });
 
+  const prefsQuery = useQuery({
+    queryKey: ['preferences'],
+    queryFn: apiClient.getPreferences,
+  });
+
   if (appsQuery.isLoading) return <Skeleton className="h-64" />;
   if (appsQuery.isError) {
     return (
@@ -32,12 +37,32 @@ export function ApplicationsPage() {
   }
 
   const apps = appsQuery.data?.applications ?? [];
+  const liveMode = prefsQuery.data?.preferences.liveMode ?? false;
 
   return (
     <div className="space-y-4">
-      <h1 className="text-xl font-bold text-fg">Applications ({apps.length})</h1>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h1 className="text-xl font-bold text-fg">Applications ({apps.length})</h1>
+        <Badge variant={liveMode ? 'danger' : 'warning'}>
+          {liveMode
+            ? 'LIVE MODE (Submits Real Applications)'
+            : 'DRY-RUN MODE (Previews Only — Not Submitted)'}
+        </Badge>
+      </div>
 
-      <Card description="Dry-run mode captures full-page form screenshots without clicking final Submit.">
+      {!liveMode && (
+        <div className="rounded-md border border-warning/40 bg-warning/10 p-3 text-xs text-fg">
+          <strong>Dry-Run Mode is active:</strong> Approved jobs take screenshots and stop before
+          clicking Apply/Submit, so they will not show up on Naukri/Cutshort/LinkedIn yet. To submit
+          real applications after approval, turn on <strong>Live Mode</strong> in{' '}
+          <Link to="/settings" className="font-semibold text-accent underline">
+            Settings
+          </Link>
+          .
+        </div>
+      )}
+
+      <Card description="Review submission results and full-page screenshots captured by the browser applier.">
         {apps.length === 0 ? (
           <EmptyState
             title="No applications recorded yet"
@@ -72,14 +97,18 @@ export function ApplicationsPage() {
                   </div>
 
                   <div className="flex items-center gap-2">
-                    <Badge variant={app.mode === 'submitted' ? 'danger' : 'info'}>{app.mode}</Badge>
+                    <Badge variant={app.mode === 'submitted' ? 'success' : 'warning'}>
+                      {app.mode === 'submitted' ? 'live submit' : 'dry_run (not submitted)'}
+                    </Badge>
                     <Badge
                       variant={
-                        app.status === 'submitted' || app.status === 'filled'
+                        app.status === 'submitted'
                           ? 'success'
-                          : app.status === 'blocked'
-                            ? 'warning'
-                            : 'danger'
+                          : app.status === 'filled'
+                            ? 'info'
+                            : app.status === 'blocked'
+                              ? 'warning'
+                              : 'danger'
                       }
                     >
                       {app.status}

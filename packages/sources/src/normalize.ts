@@ -37,6 +37,10 @@ export function normalizeTextPart(value: string): string {
     .trim();
 }
 
+export function computeRoleSignature(company: string, title: string): string {
+  return `${normalizeTextPart(company)}|${normalizeTextPart(title)}`;
+}
+
 export function computeDedupeHash(
   company: string,
   title: string,
@@ -77,6 +81,44 @@ export function isWithinHours(dateStr: string | null | undefined, lookbackHours:
   if (Number.isNaN(ts)) return true;
   const cutoff = Date.now() - lookbackHours * 3600 * 1000;
   return ts >= cutoff;
+}
+
+/**
+ * Extracts a relative posting date ("2 days ago", "30+ days ago", "1 month ago", "Posted 4 Dec 2026")
+ * from scraped job card text and converts it to an approximate ISO timestamp.
+ */
+export function parseRelativePostedAt(text: string): string {
+  const lower = text.toLowerCase();
+  const now = Date.now();
+  if (/\b(just now|today|few hours ago|few minutes ago)\b/.test(lower)) {
+    return new Date(now).toISOString();
+  }
+  if (/\byesterday\b/.test(lower)) {
+    return new Date(now - 86_400_000).toISOString();
+  }
+  const match = lower.match(/(\d+)\s*\+?\s*(minute|min|hour|hr|day|week|wk|month|mo)s?\s*ago/);
+  if (match) {
+    const qty = Number(match[1]);
+    const unit = match[2] ?? 'day';
+    const multMs = unit.startsWith('min')
+      ? 60_000
+      : unit.startsWith('h')
+        ? 3_600_000
+        : unit.startsWith('w')
+          ? 7 * 86_400_000
+          : unit.startsWith('mo')
+            ? 30 * 86_400_000
+            : 86_400_000;
+    return new Date(now - qty * multMs).toISOString();
+  }
+  const postedDateMatch = text.match(/\bposted\s+(\d{1,2}\s+[A-Za-z]{3,9}\s+\d{4})\b/i);
+  if (postedDateMatch?.[1]) {
+    const parsed = Date.parse(`${postedDateMatch[1]} UTC`);
+    if (!Number.isNaN(parsed)) {
+      return new Date(parsed).toISOString();
+    }
+  }
+  return new Date(now).toISOString();
 }
 
 export async function fetchJsonWithRetry<T>(

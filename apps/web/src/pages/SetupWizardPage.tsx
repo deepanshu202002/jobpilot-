@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowRight, CheckCircle2, RefreshCw } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
@@ -10,7 +10,28 @@ import { FileDropzone } from '../components/ui/FileDropzone.js';
 import { Input } from '../components/ui/Input.js';
 import { Stepper } from '../components/ui/Stepper.js';
 import { Switch } from '../components/ui/Switch.js';
+import { TagInput } from '../components/ui/TagInput.js';
 import { useUiStore } from '../store/ui.js';
+
+const WIZARD_ROLE_SUGGESTIONS = [
+  'Full Stack Developer',
+  'Software Engineer',
+  'AI/ML Engineer',
+  'DevOps Engineer',
+  'Cloud Engineer',
+  'Associate Product Manager',
+] as const;
+
+const WIZARD_CITY_SUGGESTIONS = [
+  'Remote',
+  'Bengaluru',
+  'Hyderabad',
+  'Pune',
+  'Mumbai',
+  'Delhi NCR',
+  'San Francisco',
+  'New York',
+] as const;
 
 const STEPS = [
   { id: 'provider', title: '1. AI Provider' },
@@ -30,17 +51,62 @@ export function SetupWizardPage() {
   const [roleTag, setRoleTag] = useState('AI Engineer');
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
-  const [targetRoles, setTargetRoles] = useState('AI Engineer, ML Engineer');
+  const [yearsOfExperience, setYearsOfExperience] = useState('');
+  const [targetRoles, setTargetRoles] = useState<string[]>([
+    'Full Stack Developer',
+    'Software Engineer',
+    'AI/ML Engineer',
+  ]);
+  const [locations, setLocations] = useState<string[]>(['Remote']);
 
   const providersQuery = useQuery({ queryKey: ['providers'], queryFn: apiClient.getProviders });
   const resumesQuery = useQuery({ queryKey: ['resumes'], queryFn: apiClient.getResumes });
+  const profileQuery = useQuery({ queryKey: ['profile'], queryFn: apiClient.getProfile });
   const prefsQuery = useQuery({ queryKey: ['preferences'], queryFn: apiClient.getPreferences });
+
+  useEffect(() => {
+    const p = profileQuery.data?.profile;
+    if (p) {
+      if (p.fullName) setFullName(p.fullName);
+      if (p.email) setEmail(p.email);
+    }
+  }, [profileQuery.data]);
+
+  useEffect(() => {
+    const pref = prefsQuery.data?.preferences;
+    if (pref) {
+      if (pref.yearsOfExperience !== null && pref.yearsOfExperience !== undefined) {
+        setYearsOfExperience(String(pref.yearsOfExperience));
+      }
+      if (pref.targetRoles.length > 0) setTargetRoles(pref.targetRoles);
+      if (pref.locations.length > 0) setLocations(pref.locations);
+    }
+  }, [prefsQuery.data]);
+
+  const [testResults, setTestResults] = useState<
+    Record<
+      string,
+      {
+        ok: boolean;
+        category?: string | null;
+        statusCode?: number | null;
+        latencyMs: number;
+        message: string;
+        fixHint?: string;
+        stages?: Record<string, { ok: boolean; ms: number; detail: string }>;
+      }
+    >
+  >({});
 
   const testProviderMutation = useMutation({
     mutationFn: (id: string) => apiClient.testProvider(id),
     onSuccess: (res) => {
+      setTestResults((prev) => ({ ...prev, [res.providerId]: res }));
+      void queryClient.invalidateQueries({ queryKey: ['providers'] });
       pushToast({
-        title: res.ok ? `Connected (${res.latencyMs}ms)` : 'Connection check failed',
+        title: res.ok
+          ? `Connected (${res.latencyMs}ms)`
+          : `Connection failed (${res.category ?? 'error'}${res.statusCode ? ` HTTP ${res.statusCode}` : ''})`,
         description: res.fixHint ?? res.message,
         variant: res.ok ? 'success' : 'warning',
       });
@@ -88,17 +154,21 @@ export function SetupWizardPage() {
         fullName: fullName.trim() || 'Jobpilot User',
         email: email.trim(),
         phone: '',
-        location: 'Remote',
+        location: locations[0] ?? 'Remote',
         links: {},
       });
+      const parsedExp =
+        yearsOfExperience.trim() === ''
+          ? null
+          : Math.max(0, Math.min(50, Number(yearsOfExperience)));
       const existing = prefsQuery.data?.preferences;
       if (existing) {
         await apiClient.savePreferences({
           ...existing,
-          targetRoles: targetRoles
-            .split(',')
-            .map((r) => r.trim())
-            .filter(Boolean),
+          yearsOfExperience:
+            parsedExp !== null && Number.isNaN(parsedExp) ? existing.yearsOfExperience : parsedExp,
+          targetRoles,
+          locations,
         });
       }
     },
@@ -139,28 +209,74 @@ export function SetupWizardPage() {
           description="Ollama runs locally for free. You can also add cloud free-tier keys in Settings."
         >
           <div className="space-y-3">
-            {providers.map((p) => (
-              <div
-                key={p.id}
-                className="flex flex-wrap items-center justify-between gap-3 rounded-sm border border-border p-3"
-              >
-                <div>
-                  <div className="flex items-center gap-2">
-                    <span className="text-sm font-semibold">{p.name}</span>
-                    <Badge variant={p.localOnly ? 'success' : 'info'}>{p.model}</Badge>
+            {providers.map((p) => {
+              const diag = testResults[p.id];
+              const h = providersQuery.data?.health?.[p.id];
+              return (
+                <div key={p.id} className="space-y-2 rounded-sm border border-border p-3">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <span className="text-sm font-semibold">{p.name}</span>
+                        <Badge variant={p.localOnly ? 'success' : 'info'}>{p.model}</Badge>
+                        {h && h.status !== 'unknown' && (
+                          <Badge
+                            variant={
+                              h.status === 'healthy'
+                                ? 'success'
+                                : h.status === 'misconfigured'
+                                  ? 'danger'
+                                  : 'warning'
+                            }
+                          >
+                            {h.status}
+                            {h.lastErrorCategory ? ` (${h.lastErrorCategory})` : ''}
+                          </Badge>
+                        )}
+                      </div>
+                      <p className="text-xs text-fg-muted">{p.baseUrl}</p>
+                    </div>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      loading={testProviderMutation.isPending}
+                      onClick={() => testProviderMutation.mutate(p.id)}
+                    >
+                      Test Connection
+                    </Button>
                   </div>
-                  <p className="text-xs text-fg-muted">{p.baseUrl}</p>
+                  {diag && (
+                    <div
+                      className={`rounded-sm border px-2.5 py-2 text-xs ${
+                        diag.ok
+                          ? 'border-success/40 bg-success/10 text-fg'
+                          : 'border-danger/40 bg-danger/10 text-fg'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center gap-2 font-medium">
+                        <span>{diag.ok ? 'PASS' : `FAIL [${diag.category ?? 'unknown'}]`}</span>
+                        {diag.statusCode && <span>HTTP {diag.statusCode}</span>}
+                        <span>{diag.latencyMs}ms</span>
+                      </div>
+                      <p className="mt-0.5 text-fg-muted">{diag.message}</p>
+                      {diag.fixHint && <p className="mt-0.5 font-medium">Fix: {diag.fixHint}</p>}
+                      {diag.stages && (
+                        <div className="mt-1 flex flex-wrap gap-1.5 text-[11px]">
+                          {Object.entries(diag.stages).map(([k, st]) => (
+                            <span
+                              key={k}
+                              className="rounded border border-border bg-surface px-1.5 py-0.5 font-mono"
+                            >
+                              {k}: {st.ok ? 'OK' : 'FAIL'} ({st.ms}ms)
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  loading={testProviderMutation.isPending}
-                  onClick={() => testProviderMutation.mutate(p.id)}
-                >
-                  Test Connection
-                </Button>
-              </div>
-            ))}
+              );
+            })}
           </div>
           <div className="mt-4 flex justify-end">
             <Button onClick={() => setWizardStep(1)}>
@@ -219,8 +335,8 @@ export function SetupWizardPage() {
       )}
 
       {wizardStep === 2 && (
-        <Card title="Step 3: Profile & Target Roles">
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <Card title="Step 3: Profile, Experience & Target Locations">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <Input
               label="Full Name"
               value={fullName}
@@ -233,11 +349,34 @@ export function SetupWizardPage() {
               onChange={(e) => setEmail(e.target.value)}
               placeholder="ada@example.com"
             />
+            <Input
+              label="Years of Experience"
+              type="number"
+              step="0.5"
+              min="0"
+              max="50"
+              value={yearsOfExperience}
+              onChange={(e) => setYearsOfExperience(e.target.value)}
+              placeholder="e.g. 0 for Fresher, 1.5, 3"
+            />
             <div className="sm:col-span-2">
-              <Input
+              <TagInput
+                id="wizard-target-roles"
                 label="Target Roles"
-                value={targetRoles}
-                onChange={(e) => setTargetRoles(e.target.value)}
+                values={targetRoles}
+                onChange={setTargetRoles}
+                placeholder="Type a role and press Enter"
+                suggestions={WIZARD_ROLE_SUGGESTIONS}
+              />
+            </div>
+            <div className="sm:col-span-2">
+              <TagInput
+                id="wizard-locations"
+                label="Preferred Cities / Locations"
+                values={locations}
+                onChange={setLocations}
+                placeholder="Type a city (e.g. Bengaluru, Remote) and press Enter"
+                suggestions={WIZARD_CITY_SUGGESTIONS}
               />
             </div>
           </div>

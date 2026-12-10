@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   PROVIDER_PRESETS,
   ValidationError,
+  matchesLocationFilter,
   profilePreferencesSchema,
   toErrorEnvelope,
 } from './index.js';
@@ -25,7 +26,7 @@ describe('@jobpilot/shared', () => {
     expect(prefs.liveMode).toBe(false);
     expect(prefs.autoApplyEnabled).toBe(false);
     expect(prefs.dailyApplicationCap).toBe(10);
-    expect(prefs.scoreThreshold).toBe(70);
+    expect(prefs.scoreThreshold).toBe(75);
   });
 
   it('includes Ollama as local default provider preset', () => {
@@ -33,5 +34,12 @@ describe('@jobpilot/shared', () => {
     expect(ollama).toBeDefined();
     expect(ollama?.isLocal).toBe(true);
     expect(ollama?.requiresApiKey).toBe(false);
+  });
+
+  it('matches country aliases like India to Hyderabad and Chennai across location filters', () => {
+    expect(matchesLocationFilter('Hyderabad, Telangana', false, 'India')).toBe(true);
+    expect(matchesLocationFilter('Chennai', false, 'India')).toBe(true);
+    expect(matchesLocationFilter('San Francisco, CA', false, 'India')).toBe(false);
+    expect(matchesLocationFilter('Chennai', false, 'Bengaluru, Chennai')).toBe(true);
   });
 });

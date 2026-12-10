@@ -1,4 +1,10 @@
-import type { Job, RunTrigger } from '@jobpilot/shared';
+import {
+  ConflictError,
+  ExternalServiceError,
+  type Job,
+  RateLimitError,
+  type RunTrigger,
+} from '@jobpilot/shared';
 import type { AuditLogger, EventBus, RunLock } from '@jobpilot/core';
 import type {
   JobRepository,
@@ -7,19 +13,34 @@ import type {
   SettingsRepository,
 } from '@jobpilot/db';
 import type { JobScorer } from '@jobpilot/matching';
-import type { SourceRegistry, SourcesConfig } from '@jobpilot/sources';
+import {
+  type SourceRegistry,
+  type SourceRunStats,
+  type SourcesConfig,
+  buildDiscoveryQueries,
+} from '@jobpilot/sources';
 
 export const DEFAULT_SOURCES_CONFIG: SourcesConfig = {
   greenhouseBoards: [],
   leverSites: [],
   ashbyBoards: [],
   adzunaQueries: [],
+  careerUrls: [],
+};
+
+export const STARTER_SOURCES_CONFIG: SourcesConfig = {
+  greenhouseBoards: ['anthropic', 'stripe', 'scaleai', 'databricks', 'figma', 'discord', 'vercel'],
+  leverSites: ['palantir', 'zoox'],
+  ashbyBoards: ['openai', 'perplexity', 'linear', 'cohere', 'elevenlabs'],
+  adzunaQueries: ['ai engineer', 'machine learning engineer'],
+  careerUrls: ['https://mistral.ai/careers'],
 };
 
 export interface PipelineStageHooks {
   onJobScored?: (job: Job, score: number, resumeId: string | null, runId: string) => Promise<void>;
   onPostScoring?: (runId: string) => Promise<void>;
   onTrack?: (runId: string) => Promise<void>;
+  onNotifyUser?: (message: string) => Promise<void>;
 }
 
 export interface PipelineRunStats extends Record<string, unknown> {
@@ -28,7 +49,23 @@ export interface PipelineRunStats extends Record<string, unknown> {
   scored: number;
   aboveThreshold: number;
   belowThreshold: number;
+  rejectedGate?: number;
   sourceErrors: number;
+  sources?: Record<string, SourceRunStats>;
+  queryPrecision?: Array<{
+    query: string;
+    total: number;
+    passedGate: number;
+    aboveThreshold: number;
+    precision: number;
+  }>;
+}
+
+export class RunCancelledError extends Error {
+  constructor(runId: string) {
+    super(`Pipeline run ${runId} cancelled by user`);
+    this.name = 'RunCancelledError';
+  }
 }
 
 export class PipelineOrchestrator {
@@ -47,11 +84,35 @@ export class PipelineOrchestrator {
     },
   ) {}
 
+  requestStop(runId?: string): string | null {
+    return this.deps.runLock.requestCancel(runId);
+  }
+
   async runOnce(
     trigger: RunTrigger = 'manual',
+    runOptions?: {
+      keywordsOverride?: string[];
+      sourcesOverride?: string[];
+      visibleBrowser?: boolean;
+      maxAgeDays?: number | null;
+      yearsOfExperience?: number | null;
+      seniorityOverride?: string[];
+    },
   ): Promise<{ runId: string; stats: PipelineRunStats }> {
+    const activeRunId = this.deps.runLock.getActiveRunId();
+    if (activeRunId !== null) {
+      throw new ConflictError(`Pipeline run ${activeRunId} is already in progress`, {
+        activeRunId,
+      });
+    }
     const run = this.deps.runRepo.createRun(trigger);
     this.deps.runLock.acquire(run.id);
+
+    const throwIfCancelled = () => {
+      if (this.deps.runLock.isCancelled(run.id)) {
+        throw new RunCancelledError(run.id);
+      }
+    };
 
     const log = (level: 'info' | 'warn' | 'error', stage: string, message: string) => {
       this.deps.eventBus.emit({
@@ -90,27 +151,189 @@ export class PipelineOrchestrator {
 
       const profile = this.deps.profileRepo.getProfile();
       const prefs = profile?.preferences;
-      const enabledSources = prefs?.enabledSources ?? ['remotive', 'greenhouse', 'lever', 'ashby'];
+      const enabledSources = prefs?.enabledSources ?? [
+        'remotive',
+        'greenhouse',
+        'lever',
+        'ashby',
+        'arbeitnow',
+        'himalayas',
+        'jobicy',
+        'remoteok',
+      ];
       const sourcesConfig =
         this.deps.settingsRepo.get<SourcesConfig>('sources_config') ?? DEFAULT_SOURCES_CONFIG;
 
       // Stage 1: Scout
-      log('info', 'scout', `Querying ${enabledSources.length} enabled source(s)...`);
-      const fetched = await this.deps.sourceRegistry.fetchEnabled(enabledSources, {
-        lookbackHours: 48,
-        keywords: prefs?.targetRoles ?? [],
-        config: sourcesConfig,
+      const effectiveMaxAgeDays =
+        runOptions?.maxAgeDays !== undefined
+          ? runOptions.maxAgeDays
+          : prefs?.maxJobAgeDays !== undefined
+            ? prefs.maxJobAgeDays
+            : 30;
+      const lookbackHours =
+        effectiveMaxAgeDays !== null && effectiveMaxAgeDays > 0
+          ? effectiveMaxAgeDays * 24
+          : 24 * 365;
+      const activeSources =
+        runOptions?.sourcesOverride && runOptions.sourcesOverride.length > 0
+          ? runOptions.sourcesOverride
+          : enabledSources;
+      const savedVisibleBrowser =
+        this.deps.settingsRepo.get<{ enabled?: boolean }>('scraper_visible_browser')?.enabled ??
+        false;
+      const effectiveVisibleBrowser = runOptions?.visibleBrowser ?? savedVisibleBrowser;
+      const effectiveYears =
+        runOptions?.yearsOfExperience !== undefined
+          ? runOptions.yearsOfExperience
+          : (prefs?.yearsOfExperience ?? null);
+      const effectiveSeniority =
+        runOptions?.seniorityOverride !== undefined
+          ? runOptions.seniorityOverride
+          : (prefs?.seniority ?? []);
+      const plannedQueries = buildDiscoveryQueries({
+        targetRoles:
+          runOptions?.keywordsOverride && runOptions.keywordsOverride.length > 0
+            ? runOptions.keywordsOverride
+            : (prefs?.targetRoles ?? []),
+        roleSynonyms: prefs?.roleSynonyms,
+        excludedTitleKeywords: prefs?.excludedTitleKeywords,
+        yearsOfExperience: effectiveYears,
       });
+      const searchKeywords = plannedQueries.cleanQueries;
+      log(
+        'info',
+        'scout',
+        `Querying ${activeSources.length} portal(s): ${activeSources.join(', ') || 'none'} | queries=[${searchKeywords.join('; ')}]${plannedQueries.negativeTerms.length > 0 ? ` negatives=[-${plannedQueries.negativeTerms.join(' -')}]` : ''}${effectiveYears !== null ? ` (exp=${effectiveYears}y)` : ''}${effectiveSeniority.length > 0 ? ` (levels=${effectiveSeniority.join(',')})` : ''}${effectiveMaxAgeDays ? ` (max ${effectiveMaxAgeDays}d old)` : ''}${effectiveVisibleBrowser ? ' (visible Chrome)' : ''}...`,
+      );
+      if (
+        activeSources.includes('linkedin') &&
+        !(this.deps.settingsRepo.get<{ enabled?: boolean }>('linkedin_enabled')?.enabled ?? false)
+      ) {
+        log(
+          'warn',
+          'scout',
+          'LinkedIn selected, but "LinkedIn Jobs-Only Module" is OFF in Settings -> Optional Sources & Plugins.',
+        );
+      }
+      if (
+        activeSources.includes('naukri') &&
+        !(this.deps.settingsRepo.get<{ enabled?: boolean }>('naukri_enabled')?.enabled ?? false)
+      ) {
+        log(
+          'warn',
+          'scout',
+          'Naukri selected, but "Naukri Module" is OFF in Settings -> Optional Sources & Plugins.',
+        );
+      }
+      throwIfCancelled();
+
+      const envSlowMultiplier =
+        process.env.SCRAPER_SLOW_MODE === '2x' || process.env.SCRAPER_SLOW_MODE === 'true'
+          ? 2
+          : process.env.SCRAPER_SLOW_MODE === '2'
+            ? 2
+            : 1;
+      const slowModeMultiplier = prefs?.scraperSlowMode ? 2 : envSlowMultiplier;
+      const parseHourEnv = (v: string | undefined): number | null => {
+        if (!v || v.trim() === '') return null;
+        const n = Number(v);
+        return Number.isInteger(n) && n >= 0 && n <= 24 ? n : null;
+      };
+      const activeHoursStart =
+        prefs?.scraperActiveHoursStart ?? parseHourEnv(process.env.SCRAPER_ACTIVE_HOURS_START);
+      const activeHoursEnd =
+        prefs?.scraperActiveHoursEnd ?? parseHourEnv(process.env.SCRAPER_ACTIVE_HOURS_END);
+
+      const fetchPromise = this.deps.sourceRegistry.fetchEnabled(activeSources, {
+        lookbackHours,
+        keywords: searchKeywords,
+        locations: prefs?.locations ?? [],
+        yearsOfExperience: effectiveYears,
+        targetSeniorities: effectiveSeniority,
+        excludedTitleKeywords: prefs?.excludedTitleKeywords ?? [],
+        config: sourcesConfig,
+        visible: effectiveVisibleBrowser,
+        slowModeMultiplier,
+        activeHoursStart,
+        activeHoursEnd,
+        settingsRepo: this.deps.settingsRepo,
+        onNotifyUser: this.deps.hooks?.onNotifyUser,
+        onLog: (level, msg) => log(level, 'scout', msg),
+      });
+      // Prevent unhandled rejection if fetch rejects after user cancels mid-scrape
+      fetchPromise.catch(() => undefined);
+
+      const signal = this.deps.runLock.getSignal(run.id);
+      const fetched = await new Promise<Awaited<typeof fetchPromise>>((resolve, reject) => {
+        if (signal?.aborted) {
+          reject(new RunCancelledError(run.id));
+          return;
+        }
+        const onAbort = () => reject(new RunCancelledError(run.id));
+        signal?.addEventListener('abort', onAbort, { once: true });
+        fetchPromise.then(
+          (val) => {
+            signal?.removeEventListener('abort', onAbort);
+            resolve(val);
+          },
+          (err) => {
+            signal?.removeEventListener('abort', onAbort);
+            reject(err);
+          },
+        );
+      });
+
+      throwIfCancelled();
 
       stats.discovered = fetched.jobs.length;
       stats.sourceErrors = fetched.errors.length;
+      stats.sources = fetched.telemetry;
 
       for (const err of fetched.errors) {
         log('warn', 'scout', `Source ${err.sourceId} failed: ${err.message}`);
       }
+      for (const [srcId, srcStats] of Object.entries(fetched.telemetry)) {
+        const level =
+          srcStats.stopReason === 'selector_error'
+            ? 'error'
+            : srcStats.stopReason === 'challenge' ||
+                srcStats.stopReason === 'session_expired' ||
+                srcStats.stopReason === 'backoff'
+              ? 'warn'
+              : 'info';
+        log(
+          level,
+          'scout',
+          `[${srcId}] pagesVisited=${srcStats.pagesVisited} scrollGestures=${srcStats.scrollGestures} cardsSeen=${srcStats.cardsSeen} newJobs=${srcStats.newJobs} duplicates=${srcStats.duplicates} browsingSeconds=${srcStats.browsingSeconds} stopReason=${srcStats.stopReason}${srcStats.error ? ` error=${srcStats.error}` : ''}`,
+        );
+      }
+      const perPortalSummary = Object.entries(fetched.counts)
+        .map(([k, v]) => `${k}=${v}`)
+        .join(', ');
+      if (perPortalSummary) {
+        log('info', 'scout', `Portal results: ${perPortalSummary}`);
+      }
+
+      const ageCutoffMs =
+        effectiveMaxAgeDays !== null && effectiveMaxAgeDays > 0
+          ? Date.now() - effectiveMaxAgeDays * 86_400_000
+          : null;
+      let staleSkipped = 0;
 
       for (const item of fetched.jobs) {
-        const res = this.deps.jobRepo.upsertByDedupeHash(item);
+        throwIfCancelled();
+        if (ageCutoffMs !== null && item.postedAt) {
+          const parsedTs = Date.parse(item.postedAt);
+          if (!Number.isNaN(parsedTs) && parsedTs < ageCutoffMs) {
+            staleSkipped += 1;
+            continue;
+          }
+        }
+        const res = this.deps.jobRepo.upsertByDedupeHash({
+          ...item,
+          searchQuery: item.searchQuery ?? null,
+        });
         if (res.inserted) {
           stats.inserted += 1;
           this.deps.eventBus.emit({
@@ -121,48 +344,181 @@ export class PipelineOrchestrator {
           });
         }
       }
+      if (staleSkipped > 0) {
+        log(
+          'info',
+          'scout',
+          `Skipped ${staleSkipped} stale posting(s) older than ${effectiveMaxAgeDays} days.`,
+        );
+      }
       log('info', 'scout', `Discovered ${stats.discovered} postings (${stats.inserted} new).`);
 
+      throwIfCancelled();
+
       // Stage 2: Matcher
-      const newJobs = this.deps.jobRepo.listRecentByStatus('new', 30);
+      const newJobs = this.deps.jobRepo.listRecentByStatus('new', 120);
       const resumes = this.deps.profileRepo.listResumes();
       const facts = this.deps.profileRepo.listFacts().map(({ embedding: _e, ...rest }) => rest);
 
-      log('info', 'matcher', `Scoring ${newJobs.length} new job(s)...`);
-      for (const job of newJobs) {
-        const { jobScore, nextStatus } = await this.deps.scorer.scoreJob({
-          job,
-          profile,
-          resumes,
-          facts,
-        });
-        stats.scored += 1;
-        if (nextStatus === 'scored') {
-          stats.aboveThreshold += 1;
-        } else {
-          stats.belowThreshold += 1;
+      let loggedRejections = 0;
+      let consecutiveTransientErrors = 0;
+      const isTransientLlmFailure = (err: unknown): boolean => {
+        if (err instanceof RateLimitError) return true;
+        if (err instanceof ExternalServiceError) {
+          const cat =
+            typeof (err.details as { category?: unknown } | undefined)?.category === 'string'
+              ? String((err.details as { category?: unknown }).category)
+              : '';
+          if (
+            cat === 'auth' ||
+            cat === 'bad_request' ||
+            cat === 'bad_base_url' ||
+            cat === 'region_unsupported'
+          ) {
+            return false;
+          }
+          return /503|502|504|500|server|timeout|network|cooldown|overloaded|unavailable/i.test(
+            err.message,
+          );
         }
-        this.deps.eventBus.emit({
-          type: 'job.updated',
-          ts: new Date().toISOString(),
-          jobId: job.id,
-          status: nextStatus,
-        });
+        return false;
+      };
 
-        if (nextStatus === 'scored' && this.deps.hooks?.onJobScored) {
-          await this.deps.hooks.onJobScored(job, jobScore.score, jobScore.resumeId, run.id);
+      log('info', 'matcher', `Scoring ${newJobs.length} new job(s)...`);
+      try {
+        for (const job of newJobs) {
+          throwIfCancelled();
+          let scoreResult: Awaited<ReturnType<JobScorer['scoreJob']>> | null = null;
+          try {
+            scoreResult = await this.deps.scorer.scoreJob({
+              job,
+              profile,
+              resumes,
+              facts,
+            });
+            consecutiveTransientErrors = 0;
+          } catch (firstErr) {
+            if (firstErr instanceof RunCancelledError || !isTransientLlmFailure(firstErr)) {
+              throw firstErr;
+            }
+            const firstMsg = firstErr instanceof Error ? firstErr.message : String(firstErr);
+            log(
+              'warn',
+              'matcher',
+              `Transient LLM error scoring "${job.title}" (${firstMsg.slice(0, 140)}); retrying once after 3s...`,
+            );
+            await new Promise((resolve) => setTimeout(resolve, 3_000));
+            throwIfCancelled();
+            try {
+              scoreResult = await this.deps.scorer.scoreJob({
+                job,
+                profile,
+                resumes,
+                facts,
+              });
+              consecutiveTransientErrors = 0;
+            } catch (retryErr) {
+              if (retryErr instanceof RunCancelledError || !isTransientLlmFailure(retryErr)) {
+                throw retryErr;
+              }
+              consecutiveTransientErrors += 1;
+              const retryMsg = retryErr instanceof Error ? retryErr.message : String(retryErr);
+              log(
+                'warn',
+                'matcher',
+                `Skipping "${job.title}" for now (kept as 'new' for next run) after repeated upstream error: ${retryMsg.slice(0, 160)}`,
+              );
+              if (consecutiveTransientErrors >= 3) {
+                if (stats.scored === 0) {
+                  throw retryErr;
+                }
+                log(
+                  'warn',
+                  'matcher',
+                  'Stopping Stage 2 scoring early after 3 consecutive upstream LLM errors; remaining jobs stay queued as "new".',
+                );
+                break;
+              }
+              continue;
+            }
+          }
+
+          const { jobScore, nextStatus } = scoreResult;
+          throwIfCancelled();
+          stats.scored += 1;
+          if (nextStatus === 'scored') {
+            stats.aboveThreshold += 1;
+          } else if (nextStatus === 'rejected_gate') {
+            stats.rejectedGate = (stats.rejectedGate ?? 0) + 1;
+            stats.belowThreshold += 1;
+            if (loggedRejections < 8) {
+              const gateInfo = jobScore.gate?.gateName
+                ? `[${jobScore.gate.gateName}] ${jobScore.gate.reason}`
+                : (jobScore.hardMismatches[0] ?? 'Rejected by gate');
+              log('info', 'matcher', `Gated out "${job.title}" (${job.company}): ${gateInfo}`);
+              loggedRejections += 1;
+            }
+          } else {
+            stats.belowThreshold += 1;
+            if (loggedRejections < 8) {
+              const reason =
+                jobScore.subScores?.capsApplied?.[0] ??
+                jobScore.hardMismatches[0] ??
+                `Score ${jobScore.score} (${jobScore.subScores?.decision ?? 'reject'})`;
+              log(
+                'info',
+                'matcher',
+                `Skipped "${job.title}" (${job.company} · ${job.location || 'Unspecified'}): ${reason}`,
+              );
+              loggedRejections += 1;
+            }
+          }
+          this.deps.eventBus.emit({
+            type: 'job.updated',
+            ts: new Date().toISOString(),
+            jobId: job.id,
+            status: nextStatus,
+          });
+
+          if (nextStatus === 'scored' && this.deps.hooks?.onJobScored) {
+            try {
+              await this.deps.hooks.onJobScored(job, jobScore.score, jobScore.resumeId, run.id);
+            } catch (hookErr) {
+              if (hookErr instanceof RunCancelledError) throw hookErr;
+              log(
+                'warn',
+                'tailor',
+                `Tailoring failed for "${job.title}": ${hookErr instanceof Error ? hookErr.message : String(hookErr)}`,
+              );
+            }
+          }
         }
+      } catch (matcherErr) {
+        if (!(matcherErr instanceof RunCancelledError)) {
+          const msg = matcherErr instanceof Error ? matcherErr.message : String(matcherErr);
+          log('error', 'matcher', `Stopping run: all LLM providers failed — ${msg}`);
+        }
+        throw matcherErr;
       }
       log(
         'info',
         'matcher',
-        `Scored ${stats.scored} jobs (${stats.aboveThreshold} above threshold, ${stats.belowThreshold} below).`,
+        `Scored ${stats.scored} jobs (${stats.aboveThreshold} apply, ${stats.rejectedGate ?? 0} rejected by gate, ${stats.belowThreshold - (stats.rejectedGate ?? 0)} review/below).`,
       );
+      if (
+        typeof (this.deps.jobRepo as Partial<JobRepository>).getQueryPrecisionStats === 'function'
+      ) {
+        stats.queryPrecision = this.deps.jobRepo.getQueryPrecisionStats(
+          prefs?.scoreThreshold ?? 75,
+        );
+      }
 
+      throwIfCancelled();
       if (this.deps.hooks?.onPostScoring) {
         await this.deps.hooks.onPostScoring(run.id);
       }
 
+      throwIfCancelled();
       if (this.deps.hooks?.onTrack) {
         await this.deps.hooks.onTrack(run.id);
       }
@@ -185,6 +541,26 @@ export class PipelineOrchestrator {
 
       return { runId: run.id, stats };
     } catch (err) {
+      if (err instanceof RunCancelledError || this.deps.runLock.isCancelled(run.id)) {
+        log('warn', 'orchestrator', 'Pipeline stopped by user.');
+        this.deps.runRepo.finishRun(run.id, 'cancelled', { ...stats, cancelled: true });
+        this.deps.eventBus.emit({
+          type: 'run.finished',
+          ts: new Date().toISOString(),
+          runId: run.id,
+          status: 'cancelled',
+          stats: { ...stats, cancelled: true },
+        });
+        await this.deps.auditLogger.log({
+          runId: run.id,
+          actor: 'user',
+          action: 'run.cancelled',
+          target: run.id,
+          payload: stats,
+        });
+        return { runId: run.id, stats };
+      }
+
       const message = err instanceof Error ? err.message : String(err);
       log('error', 'orchestrator', `Run failed: ${message}`);
       this.deps.runRepo.finishRun(run.id, 'failed', { ...stats, error: message });

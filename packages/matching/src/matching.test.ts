@@ -1,6 +1,26 @@
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { profilePreferencesSchema, type Resume } from '@jobpilot/shared';
-import { prefilterJob, selectBestResume } from './index.js';
+import {
+  type Job,
+  type Profile,
+  type ProfileFact,
+  profilePreferencesSchema,
+  type Resume,
+} from '@jobpilot/shared';
+import {
+  JobScorer,
+  chunkJobDescription,
+  computeCandidateExperience,
+  computeRubricSubScores,
+  evaluateHardGates,
+  extractJobRequirements,
+  extractSeniorityDeterministic,
+  extractYearsDeterministic,
+  prefilterJob,
+  runScoringEvalSuite,
+  selectBestResume,
+} from './index.js';
 
 describe('@jobpilot/matching', () => {
   it('flags deal-breakers and non-remote mismatches in prefilter', async () => {
@@ -54,5 +74,546 @@ describe('@jobpilot/matching', () => {
       resumes,
     );
     expect(pick.resume?.id).toBe('r2');
+  });
+
+  it('rejects unrelated roles and blocked companies even if recently posted', async () => {
+    const prefs = profilePreferencesSchema.parse({
+      targetRoles: ['Full Stack Developer', 'Software Engineer', 'AI/ML Engineer'],
+      blockedCompanies: ['SpamCorp'],
+    });
+
+    const writer = await prefilterJob(
+      {
+        title: 'Freelance Writer',
+        company: 'IAPWE',
+        location: 'Remote',
+        remote: true,
+        salaryText: null,
+        description: 'Write blog posts and articles about lifestyle topics.',
+      },
+      prefs,
+      [],
+    );
+    expect(writer.pass).toBe(false);
+    expect(writer.hardMismatches.length).toBeGreaterThan(0);
+
+    const blocked = await prefilterJob(
+      {
+        title: 'Full Stack Developer',
+        company: 'SpamCorp Inc',
+        location: 'Remote',
+        remote: true,
+        salaryText: null,
+        description: 'Build React and Node.js applications with TypeScript.',
+      },
+      prefs,
+      [],
+    );
+    expect(blocked.pass).toBe(false);
+    expect(blocked.hardMismatches.some((m) => m.includes('blocklist'))).toBe(true);
+
+    const fresherPrefs = profilePreferencesSchema.parse({
+      targetRoles: ['Software Engineer'],
+      yearsOfExperience: 0,
+    });
+    const seniorJob = await prefilterJob(
+      {
+        title: 'Software Engineer',
+        location: 'Remote',
+        remote: true,
+        salaryText: null,
+        description:
+          'Requires 5+ years of software engineering experience with distributed systems.',
+      },
+      fresherPrefs,
+      [],
+    );
+    expect(seniorJob.pass).toBe(false);
+    expect(seniorJob.hardMismatches.some((m) => m.includes('5+ years experience'))).toBe(true);
+
+    // Location & strict title checks
+    const cityPrefs = profilePreferencesSchema.parse({
+      targetRoles: ['Full Stack Developer', 'Software Engineer'],
+      locations: ['Bengaluru', 'Pune'],
+      remotePreference: 'any',
+    });
+
+    const wrongCity = await prefilterJob(
+      {
+        title: 'Software Engineer',
+        location: 'Berlin, Germany',
+        remote: false,
+        salaryText: null,
+        description: 'Build TypeScript and Node.js backend APIs.',
+      },
+      cityPrefs,
+      [],
+    );
+    expect(wrongCity.pass).toBe(false);
+    expect(wrongCity.hardMismatches.some((m) => m.includes('preferred cities'))).toBe(true);
+
+    const aliasCity = await prefilterJob(
+      {
+        title: 'Full Stack Developer',
+        location: 'Bangalore, India',
+        remote: false,
+        salaryText: null,
+        description: 'Build React and Node.js full stack services.',
+      },
+      cityPrefs,
+      [],
+    );
+    expect(aliasCity.pass).toBe(true);
+
+    const cityWithRemotePrefs = profilePreferencesSchema.parse({
+      targetRoles: ['Software Engineer'],
+      locations: ['Bengaluru', 'Remote'],
+      remotePreference: 'any',
+    });
+    const usRemoteLocked = await prefilterJob(
+      {
+        title: 'Software Engineer',
+        location: 'Remote - US Only',
+        remote: true,
+        salaryText: null,
+        description: 'Must be located in the United States.',
+      },
+      cityWithRemotePrefs,
+      [],
+    );
+    expect(usRemoteLocked.pass).toBe(false);
+
+    const unrelatedWithTechKeywords = await prefilterJob(
+      {
+        title: 'Customer Success Manager',
+        location: 'Bengaluru',
+        remote: false,
+        salaryText: null,
+        description: 'Partner closely with our software engineering team on Python API onboarding.',
+      },
+      cityPrefs,
+      [],
+    );
+    expect(unrelatedWithTechKeywords.pass).toBe(false);
+  });
+
+  it('extracts deterministic years and seniority without confusing company age or foreign years', async () => {
+    const r3to5 = extractYearsDeterministic(
+      'Senior AI Engineer',
+      'We require 3-5 years of production Python and LLM engineering experience.',
+    );
+    expect(r3to5.minYears).toBe(3);
+    expect(r3to5.maxYears).toBe(5);
+    expect(
+      extractSeniorityDeterministic('Senior AI Engineer', '', r3to5.minYears, r3to5.freshersAllowed)
+        .seniority,
+    ).toBe('senior');
+
+    const r5plus = extractYearsDeterministic(
+      'Backend Engineer',
+      'Minimum 5+ yrs in distributed systems required.',
+    );
+    expect(r5plus.minYears).toBe(5);
+    expect(r5plus.maxYears).toBeNull();
+
+    const r0to1 = extractYearsDeterministic(
+      'Junior ML Engineer',
+      '0-1 years experience; freshers welcome to apply for this entry level role.',
+    );
+    expect(r0to1.minYears).toBe(0);
+    expect(r0to1.maxYears).toBe(1);
+    expect(r0to1.freshersAllowed).toBe(true);
+    expect(
+      extractSeniorityDeterministic(
+        'Junior ML Engineer',
+        'freshers welcome',
+        r0to1.minYears,
+        r0to1.freshersAllowed,
+      ).seniority,
+    ).toBe('junior');
+
+    // Ignores company-age phrasing ("10 years in business")
+    const companyAge = extractYearsDeterministic(
+      'AI Engineer',
+      'Founded over 10 years ago, our startup builds AI agents with Python and FastAPI for enterprise teams.',
+    );
+    expect(companyAge.minYears).toBeNull();
+
+    // Caches extracted requirements by dedupe_hash
+    const cacheMap = new Map<string, Awaited<ReturnType<typeof extractJobRequirements>>>();
+    const job: Job = {
+      id: 'job-ext-1',
+      source: 'linkedin',
+      externalId: 'ext-1',
+      url: 'https://www.linkedin.com/jobs/view/ext-1',
+      title: 'Associate AI Engineer',
+      company: 'AcmeAI',
+      location: 'Bengaluru',
+      remote: false,
+      description:
+        'Looking for an Associate AI Engineer with minimum 2 years experience in Python, FastAPI, LangChain, and RAG.',
+      salaryText: null,
+      postedAt: '2026-12-08T00:00:00.000Z',
+      fetchedAt: '2026-12-08T00:00:00.000Z',
+      dedupeHash: 'hash-ext-1',
+      searchQuery: 'AI Engineer',
+      status: 'new',
+    };
+    const firstReq = await extractJobRequirements(job, {
+      cache: {
+        getCachedRequirements: (h) => cacheMap.get(h) ?? null,
+        setCachedRequirements: (h, r) => {
+          cacheMap.set(h, r);
+        },
+      },
+    });
+    expect(firstReq.minYears).toBe(2);
+    expect(cacheMap.has('hash-ext-1')).toBe(true);
+  });
+
+  it('computes structured candidate experience with separate internships/projects toggles', () => {
+    const profile: Profile = {
+      id: 1,
+      fullName: 'Deepak',
+      email: 'd@example.com',
+      phone: '',
+      location: 'Bengaluru',
+      links: {},
+      preferences: profilePreferencesSchema.parse({
+        targetRoles: ['AI Engineer'],
+        locations: ['Bengaluru'],
+        yearsOfExperience: 0,
+      }),
+      updatedAt: '2026-12-08T00:00:00.000Z',
+    };
+    const facts: ProfileFact[] = [
+      {
+        id: 'fact-intern',
+        kind: 'experience',
+        text: 'AI Engineering Intern building RAG workflows',
+        structured: { isInternship: true, startDate: '2024-01', endDate: '2024-06' },
+        sourceResumeId: null,
+        createdAt: '2026-12-08T00:00:00.000Z',
+      },
+      {
+        id: 'fact-proj',
+        kind: 'project',
+        text: 'Built Multi-Agent Researcher using LangGraph',
+        structured: {},
+        sourceResumeId: null,
+        createdAt: '2026-12-08T00:00:00.000Z',
+      },
+    ];
+    const noIntern = computeCandidateExperience(profile, facts, [], {
+      countInternshipsAsExperience: false,
+      countProjectsAsExperience: false,
+    });
+    expect(noIntern.fullTimeMonths).toBe(0);
+    expect(noIntern.internshipMonths).toBe(6);
+    expect(noIntern.effectiveYears).toBe(0);
+
+    const withIntern = computeCandidateExperience(profile, facts, [], {
+      countInternshipsAsExperience: true,
+      countProjectsAsExperience: true,
+    });
+    expect(withIntern.internshipYears).toBe(0.5);
+    expect(withIntern.effectiveYears).toBeGreaterThanOrEqual(0.5);
+  });
+
+  it('enforces every hard gate before LLM scoring while keeping unknown fields non-blocking', async () => {
+    const prefs = profilePreferencesSchema.parse({
+      targetRoles: ['AI Engineer'],
+      locations: ['Bengaluru', 'Remote'],
+      seniority: ['entry', 'junior'],
+      yearsOfExperience: 1,
+      maxYearsGap: 1,
+      employmentTypes: ['full_time'],
+      blockedCompanies: ['EvilCorp'],
+      dealBreakers: ['PHP WordPress'],
+      excludedTitleKeywords: ['Support Engineer'],
+      workAuthorization: 'India',
+    });
+    const baseJob: Job = {
+      id: 'g-1',
+      source: 'linkedin',
+      externalId: 'g-1',
+      url: 'https://www.linkedin.com/jobs/view/g-1',
+      title: 'Junior AI Engineer',
+      company: 'GoodAI',
+      location: 'Bengaluru',
+      remote: false,
+      description:
+        'Build Python FastAPI LLM pipelines in Bengaluru. Full-time role with 0-2 years experience.',
+      salaryText: null,
+      postedAt: '2026-12-08T00:00:00.000Z',
+      fetchedAt: '2026-12-08T00:00:00.000Z',
+      dedupeHash: 'hash-g-1',
+      searchQuery: null,
+      status: 'new',
+    };
+    const cand = computeCandidateExperience(null, [], [], prefs);
+
+    const blockedReq = await extractJobRequirements({ ...baseJob, company: 'EvilCorp' });
+    expect(
+      evaluateHardGates({ ...baseJob, company: 'EvilCorp' }, blockedReq, cand, prefs).gateName,
+    ).toBe('company_blocked');
+
+    const titleExReq = await extractJobRequirements({ ...baseJob, title: 'AI Support Engineer' });
+    expect(
+      evaluateHardGates({ ...baseJob, title: 'AI Support Engineer' }, titleExReq, cand, prefs)
+        .gateName,
+    ).toBe('excluded_title_keyword');
+
+    const roleMisReq = await extractJobRequirements({ ...baseJob, title: 'iOS Swift Developer' });
+    expect(
+      evaluateHardGates({ ...baseJob, title: 'iOS Swift Developer' }, roleMisReq, cand, prefs)
+        .gateName,
+    ).toBe('role_mismatch');
+
+    const clearanceJob = {
+      ...baseJob,
+      description: `${baseJob.description} Active US Security Clearance required and US citizenship.`,
+    };
+    expect(
+      evaluateHardGates(clearanceJob, await extractJobRequirements(clearanceJob), cand, prefs)
+        .gateName,
+    ).toBe('work_authorization');
+
+    const internJob = {
+      ...baseJob,
+      title: 'AI Intern',
+      description: '6 month internship in Bengaluru.',
+    };
+    expect(
+      evaluateHardGates(internJob, await extractJobRequirements(internJob), cand, prefs).gateName,
+    ).toBe('employment_type');
+
+    const srJob = {
+      ...baseJob,
+      title: 'Senior AI Engineer',
+      description: 'Senior AI Engineer with 6+ years experience.',
+    };
+    expect(
+      evaluateHardGates(srJob, await extractJobRequirements(srJob), cand, prefs).gateName,
+    ).toBe('seniority_mismatch');
+
+    const yearsJob = {
+      ...baseJob,
+      description: 'AI Engineer requiring minimum 5 years of production software work.',
+    };
+    expect(
+      evaluateHardGates(yearsJob, await extractJobRequirements(yearsJob), cand, prefs).gateName,
+    ).toBe('years_gap');
+
+    const locJob = { ...baseJob, location: 'Paris, France', remote: false };
+    expect(
+      evaluateHardGates(locJob, await extractJobRequirements(locJob), cand, prefs).gateName,
+    ).toBe('location_mismatch');
+
+    // Unknown seniority/years should NOT auto-reject, but record unknownWarnings
+    const unknownJob = {
+      ...baseJob,
+      title: 'AI Engineer',
+      description: 'Work on Python LLM APIs in Bengaluru on modern GenAI systems.',
+    };
+    const unknownGate = evaluateHardGates(
+      unknownJob,
+      await extractJobRequirements(unknownJob),
+      cand,
+      prefs,
+    );
+    expect(unknownGate.passed).toBe(true);
+    expect(unknownGate.unknownWarnings.length).toBeGreaterThan(0);
+  });
+
+  it('computes calibrated rubric caps, chunks >12k JDs, and runs JobScorer with 0 LLM calls on gated jobs', async () => {
+    const longDesc = `${'Intro context '.repeat(750)}\nQualifications: Minimum 7 years Kubernetes + Rust + Go.`;
+    const chunks = chunkJobDescription(longDesc);
+    expect(chunks.length).toBeGreaterThan(1);
+    expect(chunks.join('\n')).toContain('Minimum 7 years Kubernetes');
+
+    const prefs = profilePreferencesSchema.parse({
+      targetRoles: ['AI Engineer'],
+      locations: ['Bengaluru'],
+      seniority: ['entry', 'junior'],
+      yearsOfExperience: 1,
+      scoreThreshold: 75,
+      reviewThreshold: 55,
+      borderlineBand: 8,
+    });
+    const cand = computeCandidateExperience(null, [], [], prefs);
+    const shortJob: Job = {
+      id: 'stub-1',
+      source: 'linkedin',
+      externalId: 's1',
+      url: 'https://linkedin.com/jobs/view/s1',
+      title: 'AI Engineer',
+      company: 'Co',
+      location: 'Bengaluru',
+      remote: false,
+      description: 'AI Engineer Bengaluru Python',
+      salaryText: null,
+      postedAt: '2026-12-08T00:00:00.000Z',
+      fetchedAt: '2026-12-08T00:00:00.000Z',
+      dedupeHash: 'h-stub-1',
+      searchQuery: null,
+      status: 'new',
+    };
+    const shortReq = await extractJobRequirements(shortJob);
+    const stubSub = computeRubricSubScores({
+      job: {
+        title: 'AI Engineer',
+        description: 'AI Engineer Bengaluru Python',
+        location: 'Bengaluru',
+        remote: false,
+      },
+      requirements: shortReq,
+      candidate: cand,
+      preferences: prefs,
+      requirementTable: [
+        {
+          requirement: 'AI Engineer',
+          category: 'role',
+          matchedFactIds: ['f1'],
+          status: 'matched',
+          confidence: 0.9,
+          evidence: 'match',
+        },
+      ],
+      resumeCoverageScore: 80,
+      resumeReason: 'Test',
+      unknownWarningsCount: 2,
+    });
+    expect(stubSub.finalScore).toBeLessThanOrEqual(58);
+    expect(stubSub.capsApplied.some((c) => c.includes('< 120'))).toBe(true);
+
+    // JobScorer: gated job executes 0 LLM calls, non-gated job invokes temperature=0 LLM pass + borderline pass
+    let llmCalls = 0;
+    const observedTemps: Array<number | undefined> = [];
+    const addedScores: unknown[] = [];
+    const statusUpdates: Array<{ id: string; status: string }> = [];
+    const stubRepo = {
+      getCachedRequirements: () => null,
+      setCachedRequirements: () => {},
+      addScore: (input: unknown) => {
+        addedScores.push(input);
+        return {
+          id: 'sc-1',
+          createdAt: '2026-12-08T00:00:00.000Z',
+          hardMismatches: [],
+          reasons: [],
+          resumeId: null,
+          model: 'mock',
+          ...(input as Record<string, unknown>),
+        };
+      },
+      updateStatus: (id: string, status: string) => {
+        statusUpdates.push({ id, status });
+      },
+    };
+    let togglePass = 0;
+    const stubLlm = {
+      completeJson: async (req: { temperature?: number }) => {
+        llmCalls += 1;
+        observedTemps.push(req.temperature);
+        togglePass += 1;
+        return {
+          model: 'stub-gemini',
+          data: {
+            requirementTable: [
+              {
+                requirement: 'AI Engineer',
+                category: 'role',
+                matchedFactIds: ['f-1'],
+                status: 'matched',
+                confidence: 0.9,
+                evidence: 'ok',
+              },
+              {
+                requirement: 'Kubernetes',
+                category: 'must_skill',
+                matchedFactIds: [],
+                status: togglePass === 1 ? 'missing' : 'matched',
+                confidence: 0.8,
+                evidence: 'test',
+              },
+            ],
+            roleSummary: 'Strong AI fit',
+            domainSummary: 'LLM domain fit',
+            reasons: ['Matched Python and AI pipeline'],
+          },
+        };
+      },
+    };
+    const scorer = new JobScorer(stubRepo as never, stubLlm as never);
+    const profile: Profile = {
+      id: 1,
+      fullName: 'Deepak',
+      email: 'd@example.com',
+      phone: '',
+      location: 'Bengaluru',
+      links: {},
+      preferences: prefs,
+      updatedAt: '2026-12-08T00:00:00.000Z',
+    };
+    const gatedJob: Job = {
+      id: 'gated-job',
+      source: 'linkedin',
+      externalId: 'gj1',
+      url: 'https://linkedin.com/jobs/view/gj1',
+      title: 'Staff ML Engineer',
+      company: 'MegaCorp',
+      location: 'Bengaluru',
+      remote: false,
+      description:
+        'Requires 7+ years leadership experience in Bengaluru building large ML systems.',
+      salaryText: null,
+      postedAt: '2026-12-08T00:00:00.000Z',
+      fetchedAt: '2026-12-08T00:00:00.000Z',
+      dedupeHash: 'h-gj1',
+      searchQuery: null,
+      status: 'new',
+    };
+    const gatedRes = await scorer.scoreJob({ job: gatedJob, profile, resumes: [], facts: [] });
+    expect(gatedRes.nextStatus).toBe('rejected_gate');
+    expect(llmCalls).toBe(0);
+
+    const borderlineJob: Job = {
+      ...gatedJob,
+      id: 'border-job',
+      externalId: 'bj1',
+      title: 'Junior AI Engineer',
+      dedupeHash: 'h-bj1',
+      description:
+        'Looking for a Junior AI Engineer (0-2 years experience) in Bengaluru with Python, FastAPI, LangChain, RAG, Docker, and vector databases to ship reliable enterprise LLM applications.',
+    };
+    const facts: ProfileFact[] = [
+      {
+        id: 'f-1',
+        kind: 'project',
+        text: 'Built Python FastAPI LangChain RAG pipelines and Docker services.',
+        structured: {},
+        sourceResumeId: null,
+        createdAt: '2026-12-08T00:00:00.000Z',
+      },
+    ];
+    const borderRes = await scorer.scoreJob({ job: borderlineJob, profile, resumes: [], facts });
+    expect(llmCalls).toBeGreaterThanOrEqual(1);
+    expect(observedTemps.every((t) => t === 0)).toBe(true);
+    expect(borderRes.jobScore.subScores).toBeTruthy();
+    expect(statusUpdates.some((u) => u.id === 'gated-job' && u.status === 'rejected_gate')).toBe(
+      true,
+    );
+    expect(addedScores.length).toBe(2);
+  });
+
+  it('passes calibrated scoring eval suite (fixtures/eval/scoring-cases.json)', async () => {
+    const fixturePath = path.resolve(
+      fileURLToPath(new URL('../../../fixtures/eval/scoring-cases.json', import.meta.url)),
+    );
+    const report = await runScoringEvalSuite(fixturePath);
+    expect(report.total).toBeGreaterThanOrEqual(40);
+    expect(report.failures).toEqual([]);
+    expect(report.failed).toBe(0);
   });
 });

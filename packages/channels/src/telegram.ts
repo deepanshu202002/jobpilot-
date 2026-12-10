@@ -27,6 +27,11 @@ export class TelegramChannel implements Channel {
     private readonly settingsRepo: SettingsRepository,
     private readonly vault: SecretsVault,
     private readonly onDecision: DecisionHandler,
+    private readonly handlers?: {
+      onTriggerRun?: () => Promise<string>;
+      onStatus?: () => string;
+      onMessage?: (text: string, sessionId: string) => Promise<string>;
+    },
   ) {}
 
   private loadConfig(): TelegramConfig | null {
@@ -103,6 +108,35 @@ export class TelegramChannel implements Channel {
       await ctx.reply(`Linked chat ${chatId} to jobpilot.`);
     });
 
+    bot.command('help', async (ctx) => {
+      await ctx.reply(
+        [
+          'jobpilot Telegram commands:',
+          '/status - Show pending approvals and schedule',
+          '/run - Start a manual job discovery + tailoring run',
+          'Tap Apply/Skip on job cards, or reply directly when asked for missing form fields/OTPs.',
+        ].join('\n'),
+      );
+    });
+
+    bot.command('status', async (ctx) => {
+      const summary = this.handlers?.onStatus?.() ?? 'jobpilot bot is online and waiting.';
+      await ctx.reply(summary);
+    });
+
+    bot.command('run', async (ctx) => {
+      if (!this.handlers?.onTriggerRun) {
+        await ctx.reply('Run trigger is not available right now.');
+        return;
+      }
+      try {
+        const runId = await this.handlers.onTriggerRun();
+        await ctx.reply(`Started jobpilot discovery run: ${runId}`);
+      } catch (err) {
+        await ctx.reply(`Could not start run: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    });
+
     bot.callbackQuery(/^(approve|skip):(.+)$/, async (ctx) => {
       const action = ctx.match[1] as 'approve' | 'skip';
       const approvalId = ctx.match[2]!;
@@ -130,6 +164,18 @@ export class TelegramChannel implements Channel {
         this.pendingAnswerResolve = null;
         this.pendingAnswerReject = null;
         resolve(ctx.message.text.trim());
+        return;
+      }
+      const text = ctx.message.text.trim();
+      if (!text.startsWith('/') && this.handlers?.onMessage) {
+        try {
+          const reply = await this.handlers.onMessage(text, `telegram:${ctx.chat.id}`);
+          if (reply) {
+            await ctx.reply(reply);
+          }
+        } catch (err) {
+          await ctx.reply(`Error: ${err instanceof Error ? err.message : String(err)}`);
+        }
       }
     });
 

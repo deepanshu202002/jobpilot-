@@ -98,6 +98,82 @@ describe('@jobpilot/db', () => {
       expect(dup.inserted).toBe(false);
       expect(dup.job.id).toBe(first.job.id);
 
+      const oldPostedRecentFetch = jobRepo.upsertByDedupeHash({
+        source: 'lever',
+        externalId: 'lv-1',
+        url: 'https://jobs.lever.co/acme/2',
+        company: 'Beta AI',
+        title: 'ML Engineer',
+        location: 'Bengaluru',
+        remote: false,
+        description: 'ML pipeline role',
+        postedAt: '2026-11-20T10:00:00.000Z',
+        fetchedAt: '2026-12-10T08:00:00.000Z',
+        dedupeHash: 'hash-beta-date-1',
+      });
+      expect(oldPostedRecentFetch.inserted).toBe(true);
+      expect(
+        jobRepo
+          .list({
+            fetchedFrom: '2026-12-10',
+            fetchedTo: '2026-12-10',
+          })
+          .items.map((j) => j.id),
+      ).toContain(oldPostedRecentFetch.job.id);
+      expect(
+        jobRepo
+          .list({
+            postedFrom: '2026-12-01',
+            postedTo: '2026-12-10',
+          })
+          .items.map((j) => j.id),
+      ).not.toContain(oldPostedRecentFetch.job.id);
+      expect(
+        jobRepo
+          .list({
+            postedFrom: '2026-11-20',
+            postedTo: '2026-11-20',
+          })
+          .items.map((j) => j.id),
+      ).toContain(oldPostedRecentFetch.job.id);
+      expect(
+        jobRepo
+          .list({
+            fetchedFrom: '2026-12-08',
+            fetchedTo: '2026-12-10',
+          })
+          .items.map((j) => j.id),
+      ).toContain(oldPostedRecentFetch.job.id);
+
+      jobRepo.addScore({
+        jobId: oldPostedRecentFetch.job.id,
+        resumeId: resume.id,
+        score: 0,
+        reasons: ['Location mismatch: requires Paris, France'],
+        hardMismatches: ['Location mismatch: requires Paris, France'],
+        model: 'hard-gate:location_mismatch',
+        gate: {
+          passed: false,
+          gateName: 'location_mismatch',
+          reason: 'Location mismatch: requires Paris, France',
+          evidence: 'Paris, France',
+          unknownWarnings: [],
+        },
+      });
+      jobRepo.updateStatus(oldPostedRecentFetch.job.id, 'rejected_gate');
+      expect(jobRepo.list({ gate: 'location_rejected' }).items.map((j) => j.id)).toEqual([
+        oldPostedRecentFetch.job.id,
+      ]);
+      expect(jobRepo.list({ status: 'rejected_all' }).items.map((j) => j.id)).toContain(
+        oldPostedRecentFetch.job.id,
+      );
+      expect(jobRepo.list({ status: 'non_rejected' }).items.map((j) => j.id)).not.toContain(
+        oldPostedRecentFetch.job.id,
+      );
+      expect(jobRepo.list({ location: 'India' }).items.map((j) => j.id)).toContain(
+        oldPostedRecentFetch.job.id,
+      );
+
       const doc = jobRepo.createTailoredDocument({
         jobId: first.job.id,
         resumeId: resume.id,
@@ -150,7 +226,7 @@ describe('@jobpilot/db', () => {
       expect(fs.existsSync(backupPath)).toBe(true);
 
       const exported = exportAllData(handle.db);
-      expect((exported.jobs as unknown[]).length).toBe(1);
+      expect((exported.jobs as unknown[]).length).toBe(2);
 
       wipeAllData(handle.db);
       expect(jobRepo.list().total).toBe(0);

@@ -10,9 +10,12 @@ import type {
 } from '@jobpilot/db';
 import type { AnswerBankResolver } from './answer-resolver.js';
 import {
+  CuttshortApplier,
   GenericFallbackApplier,
   GreenhouseApplier,
   LeverApplier,
+  LinkedInApplier,
+  NaukriApplier,
   WorkdayAssistedApplier,
 } from './appliers/ats.js';
 import type { AtsApplier } from './appliers/common.js';
@@ -38,6 +41,9 @@ export class ApplicationRunner {
     },
   ) {
     this.appliers = [
+      new NaukriApplier(),
+      new CuttshortApplier(),
+      new LinkedInApplier(),
       new GreenhouseApplier(),
       new LeverApplier(),
       new WorkdayAssistedApplier(),
@@ -110,7 +116,11 @@ export class ApplicationRunner {
       });
 
       const nextJobStatus =
-        result.status === 'submitted' || result.status === 'filled' ? 'applied' : 'failed';
+        result.status === 'submitted'
+          ? 'applied'
+          : result.status === 'filled'
+            ? 'approved'
+            : 'failed';
       this.deps.jobRepo.updateStatus(job.id, nextJobStatus);
 
       this.deps.eventBus.emit({

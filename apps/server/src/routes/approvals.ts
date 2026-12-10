@@ -6,6 +6,7 @@ import {
   ValidationError,
   approvalDecisionInputSchema,
   approvalStatusSchema,
+  isLocationRejectedJob,
 } from '@jobpilot/shared';
 import type { ServerContext } from '../context.js';
 import { parseBody } from '../middleware.js';
@@ -37,9 +38,26 @@ export function createApprovalsAndConnectionsRouter(ctx: ServerContext): Router 
 
   router.post('/jobs/:id/request-approval', async (req, res) => {
     const id = String(req.params.id);
+    const body = parseBody(
+      z.object({ allowLocationOverride: z.boolean().optional() }),
+      req.body ?? {},
+    );
     const job = ctx.repos.jobs.getById(id);
     if (!job) throw new NotFoundError('Job not found');
     const score = ctx.repos.jobs.getLatestScore(id);
+    const locationOverrideAllowed =
+      Boolean(body.allowLocationOverride) && isLocationRejectedJob(job.status, score);
+    if (job.status === 'rejected_gate' && !locationOverrideAllowed) {
+      throw new ValidationError('Cannot request approval for a job rejected by hard gate');
+    }
+    if (locationOverrideAllowed) {
+      await ctx.auditLogger.log({
+        actor: 'user',
+        action: 'approval.location_override',
+        target: id,
+        payload: { previousStatus: job.status, gateName: score?.gate?.gateName ?? null },
+      });
+    }
     const resume = score?.resumeId ? ctx.repos.profile.getResume(score.resumeId) : null;
     const approval = await ctx.approvalManager.requestApproval({ job, score, resume });
     res.status(201).json({ approval });
@@ -50,8 +68,9 @@ export function createApprovalsAndConnectionsRouter(ctx: ServerContext): Router 
     const gmailCfg = ctx.repos.settings.get<{ user?: string }>('gmail_config');
     const linkedinEnabled =
       ctx.repos.settings.get<{ enabled?: boolean }>('linkedin_enabled')?.enabled ?? false;
-    const inkboxEnabled =
-      ctx.repos.settings.get<{ enabled?: boolean }>('inkbox_enabled')?.enabled ?? false;
+    const naukriEnabled =
+      ctx.repos.settings.get<{ enabled?: boolean }>('naukri_enabled')?.enabled ?? false;
+    const inkboxStatus = ctx.inkboxChannel.getStatus();
     const composioEnabled =
       ctx.repos.settings.get<{ enabled?: boolean }>('composio_enabled')?.enabled ?? false;
 
@@ -62,7 +81,8 @@ export function createApprovalsAndConnectionsRouter(ctx: ServerContext): Router 
         user: gmailCfg?.user ?? process.env.GMAIL_USER ?? null,
       },
       linkedin: { enabled: linkedinEnabled },
-      inkbox: { enabled: inkboxEnabled },
+      naukri: { enabled: naukriEnabled },
+      inkbox: inkboxStatus,
       composio: { enabled: composioEnabled },
     });
   });
@@ -83,6 +103,7 @@ export function createApprovalsAndConnectionsRouter(ctx: ServerContext): Router 
     }
 
     ctx.telegramChannel.saveCredentials(body.botToken, body.chatId);
+    await ctx.telegramChannel.stop();
     await ctx.telegramChannel.start();
     await ctx.auditLogger.log({
       actor: 'user',
@@ -110,6 +131,18 @@ export function createApprovalsAndConnectionsRouter(ctx: ServerContext): Router 
     res.json({ enabled: body.enabled });
   });
 
+  router.put('/connections/naukri', async (req, res) => {
+    const body = parseBody(z.object({ enabled: z.boolean() }), req.body);
+    ctx.repos.settings.set('naukri_enabled', { enabled: body.enabled });
+    await ctx.auditLogger.log({
+      actor: 'user',
+      action: 'naukri.toggle',
+      target: 'naukri',
+      payload: { enabled: body.enabled },
+    });
+    res.json({ enabled: body.enabled });
+  });
+
   router.put('/connections/plugins', async (req, res) => {
     const body = parseBody(
       z.object({
@@ -117,7 +150,8 @@ export function createApprovalsAndConnectionsRouter(ctx: ServerContext): Router 
         enabled: z.boolean(),
         apiKey: z.string().max(300).optional(),
         agentHandle: z.string().max(120).optional(),
-        recipientEmail: z.string().email().optional(),
+        recipientEmail: z.string().email().or(z.literal('')).optional(),
+        recipientPhone: z.string().max(40).optional(),
         toolSlug: z.string().max(120).optional(),
       }),
       req.body,
@@ -130,7 +164,12 @@ export function createApprovalsAndConnectionsRouter(ctx: ServerContext): Router 
         apiKey: body.apiKey,
         agentHandle: body.agentHandle,
         recipientEmail: body.recipientEmail,
+        recipientPhone: body.recipientPhone,
       });
+      await ctx.inkboxChannel.stop();
+      if (body.enabled) {
+        await ctx.inkboxChannel.start();
+      }
     } else {
       ctx.composioPlugin.saveConfig({
         enabled: body.enabled,
@@ -147,6 +186,40 @@ export function createApprovalsAndConnectionsRouter(ctx: ServerContext): Router 
     });
 
     res.json({ plugin: body.plugin, enabled: body.enabled });
+  });
+
+  router.post('/connections/inkbox/setup', async (req, res) => {
+    const body = parseBody(
+      z.object({
+        apiKey: z.string().max(300).optional(),
+        agentHandle: z.string().min(2).max(64),
+        recipientPhone: z.string().min(6).max(32),
+        recipientEmail: z.string().email().or(z.literal('')).optional(),
+      }),
+      req.body,
+    );
+    if (body.apiKey) ctx.auditLogger.registerSecretForRedaction(body.apiKey);
+
+    const result = await ctx.inkboxChannel.setupIMessage({
+      apiKey: body.apiKey,
+      agentHandle: body.agentHandle,
+      recipientPhone: body.recipientPhone,
+      recipientEmail: body.recipientEmail || undefined,
+    });
+    await ctx.auditLogger.log({
+      actor: 'user',
+      action: 'inkbox.setup',
+      target: result.agentHandle,
+      payload: { imessageEnabled: result.imessageEnabled },
+    });
+    res.json(result);
+  });
+
+  router.post('/connections/inkbox/test', async (_req, res) => {
+    await ctx.inkboxChannel.sendNotification(
+      'jobpilot iMessage test: reply STATUS anytime, or APPLY / SKIP on job alerts.',
+    );
+    res.json({ ok: true });
   });
 
   return router;

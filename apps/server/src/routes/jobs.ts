@@ -2,8 +2,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { Router } from 'express';
 import { z } from 'zod';
-import { NotFoundError, ValidationError, jobQuerySchema } from '@jobpilot/shared';
-import { DEFAULT_SOURCES_CONFIG } from '@jobpilot/agents';
+import {
+  NotFoundError,
+  ValidationError,
+  isLocationRejectedJob,
+  jobMatchFeedbackSchema,
+  jobQuerySchema,
+  profilePreferencesSchema,
+} from '@jobpilot/shared';
+import { DEFAULT_SOURCES_CONFIG, STARTER_SOURCES_CONFIG } from '@jobpilot/agents';
 import type { SourcesConfig } from '@jobpilot/sources';
 import type { ServerContext } from '../context.js';
 import { parseBody, parseQuery } from '../middleware.js';
@@ -14,6 +21,8 @@ const sourcesConfigSchema = z.object({
   ashbyBoards: z.array(z.string()).default([]),
   adzunaCountry: z.string().optional(),
   adzunaQueries: z.array(z.string()).default([]),
+  careerUrls: z.array(z.string()).default([]),
+  enabledSources: z.array(z.string()).optional(),
 });
 
 export function createJobsAndSourcesRouter(ctx: ServerContext): Router {
@@ -105,16 +114,53 @@ export function createJobsAndSourcesRouter(ctx: ServerContext): Router {
     res.json({ job });
   });
 
-  router.post('/jobs/:id/tailor', async (req, res) => {
+  router.post('/jobs/:id/feedback', async (req, res) => {
     const id = String(req.params.id);
     const job = ctx.repos.jobs.getById(id);
     if (!job) throw new NotFoundError('Job not found');
+    const body = parseBody(jobMatchFeedbackSchema.pick({ label: true, reason: true }), req.body);
+    const updatedScore = ctx.repos.jobs.setScoreFeedback(id, {
+      label: body.label,
+      reason: body.reason,
+      updatedAt: new Date().toISOString(),
+    });
+    if (!updatedScore) {
+      throw new ValidationError('Score the job before adding match feedback.');
+    }
+    await ctx.auditLogger.log({
+      actor: 'user',
+      action: 'job.feedback',
+      target: id,
+      payload: { label: body.label, reason: body.reason },
+    });
+    res.json({ job: ctx.repos.jobs.getById(id), score: updatedScore });
+  });
+
+  router.get('/runs/query-stats', (_req, res) => {
+    const prefs = ctx.repos.profile.getProfile()?.preferences;
+    const stats = ctx.repos.jobs.getQueryPrecisionStats(prefs?.scoreThreshold ?? 75);
+    res.json({ queryPrecision: stats });
+  });
+
+  router.post('/jobs/:id/tailor', async (req, res) => {
+    const id = String(req.params.id);
+    const body = parseBody(
+      z.object({ allowLocationOverride: z.boolean().optional() }),
+      req.body ?? {},
+    );
+    const job = ctx.repos.jobs.getById(id);
+    if (!job) throw new NotFoundError('Job not found');
+    const latestScore = ctx.repos.jobs.getLatestScore(id);
+    const locationOverrideAllowed =
+      Boolean(body.allowLocationOverride) && isLocationRejectedJob(job.status, latestScore);
+    if (job.status === 'rejected_gate' && !locationOverrideAllowed) {
+      throw new ValidationError('Job was rejected by a hard gate and cannot be tailored.');
+    }
 
     const resumes = ctx.repos.profile.listResumes();
     if (resumes.length === 0) {
       throw new ValidationError('Upload at least one base resume before tailoring.');
     }
-    const latestScore = ctx.repos.jobs.getLatestScore(id);
     const chosenResume =
       (latestScore?.resumeId ? resumes.find((r) => r.id === latestScore.resumeId) : null) ??
       resumes.find((r) => r.isDefault) ??
@@ -160,20 +206,46 @@ export function createJobsAndSourcesRouter(ctx: ServerContext): Router {
       ctx.repos.settings.get<SourcesConfig>('sources_config') ?? DEFAULT_SOURCES_CONFIG;
     res.json({
       sources: ctx.sourceRegistry.list(),
-      enabledSources: profile?.preferences.enabledSources ?? [],
+      enabledSources: profile?.preferences.enabledSources ?? [
+        'remotive',
+        'greenhouse',
+        'lever',
+        'ashby',
+        'arbeitnow',
+        'himalayas',
+        'jobicy',
+        'remoteok',
+      ],
+      starterConfig: STARTER_SOURCES_CONFIG,
       config,
     });
   });
 
   router.put('/sources/config', async (req, res) => {
-    const cfg = parseBody(sourcesConfigSchema, req.body);
+    const { enabledSources, ...cfg } = parseBody(sourcesConfigSchema, req.body);
     ctx.repos.settings.set('sources_config', cfg);
+    if (enabledSources) {
+      const existing = ctx.repos.profile.getProfile();
+      const basePrefs = existing?.preferences ?? profilePreferencesSchema.parse({});
+      ctx.repos.profile.upsertProfile({
+        fullName: existing?.fullName ?? '',
+        email: existing?.email ?? '',
+        phone: existing?.phone ?? '',
+        location: existing?.location ?? '',
+        links: existing?.links ?? {},
+        preferences: {
+          ...basePrefs,
+          enabledSources,
+        },
+      });
+    }
     await ctx.auditLogger.log({
       actor: 'user',
       action: 'sources.config_update',
       target: 'sources_config',
+      payload: { enabledSources },
     });
-    res.json({ config: cfg });
+    res.json({ config: cfg, enabledSources });
   });
 
   return router;

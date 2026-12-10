@@ -41,10 +41,18 @@ export function useSSE(enabled: boolean): void {
             pushLog({
               ts: evt.ts,
               runId: evt.runId,
-              level: evt.status === 'failed' ? 'error' : 'info',
+              level:
+                evt.status === 'failed' ? 'error' : evt.status === 'cancelled' ? 'warn' : 'info',
               stage: 'run',
               message: `Run finished (${evt.status})`,
             });
+            if (evt.status === 'cancelled') {
+              pushToast({
+                title: 'Pipeline stopped',
+                description: 'Active run was cancelled cleanly.',
+                variant: 'warning',
+              });
+            }
             void queryClient.invalidateQueries({ queryKey: ['runs'] });
             void queryClient.invalidateQueries({ queryKey: ['metrics'] });
             void queryClient.invalidateQueries({ queryKey: ['audit'] });
@@ -63,9 +71,22 @@ export function useSSE(enabled: boolean): void {
             void queryClient.invalidateQueries({ queryKey: ['metrics'] });
             break;
           case 'provider.alert':
+            pushLog({
+              ts: evt.ts,
+              runId: null,
+              level:
+                evt.category === 'quota' ||
+                evt.category === 'server' ||
+                evt.category === 'network' ||
+                evt.category === 'timeout'
+                  ? 'warn'
+                  : 'error',
+              stage: `llm:${evt.providerId}`,
+              message: `${evt.message}${evt.fixHint ? ` — Fix: ${evt.fixHint}` : ''}`,
+            });
             pushToast({
-              title: `Provider alert (${evt.providerId})`,
-              description: evt.message,
+              title: `Provider alert (${evt.providerId}${evt.category ? `: ${evt.category}` : ''})`,
+              description: `${evt.message}${evt.fixHint ? ` — ${evt.fixHint}` : ''}`,
               variant: 'warning',
             });
             void queryClient.invalidateQueries({ queryKey: ['providers'] });

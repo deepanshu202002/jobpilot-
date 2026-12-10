@@ -12,6 +12,57 @@ const PRIVATE_IP_PATTERNS = [
   /^fe80:/i,
 ];
 
+export interface PacingLimits {
+  minThinkTimeMs: number;
+  maxThinkTimeMs: number;
+  minScrollPauseMs: number;
+  maxScrollPauseMs: number;
+  minClickThinkMs: number;
+  maxClickThinkMs: number;
+  minReadTimeMs: number;
+  maxSessionDurationMs: number;
+  maxPagesPerSession: number;
+  maxScrollGesturesPerPage: number;
+  cooldownMinutes: number;
+  dailyMaxPages: number;
+  dailyMaxJobViews: number;
+  dailyMaxBrowsingMinutes: number;
+  slowModeMultiplier: number;
+}
+
+export const PACING_HARD_FLOORS = {
+  minThinkTimeMs: 1_000,
+  minScrollPauseMs: 900,
+  minClickThinkMs: 1_000,
+  minReadTimeMs: 1_200,
+  minCooldownMinutes: 20,
+  minSlowModeMultiplier: 1,
+} as const;
+
+export const SITE_DAILY_HARD_CAPS: Record<
+  string,
+  { maxPages: number; maxJobViews: number; maxBrowsingMinutes: number; maxSessionMinutes: number }
+> = {
+  linkedin: { maxPages: 10, maxJobViews: 25, maxBrowsingMinutes: 30, maxSessionMinutes: 12 },
+  naukri: { maxPages: 15, maxJobViews: 40, maxBrowsingMinutes: 40, maxSessionMinutes: 15 },
+  cuttshort: { maxPages: 20, maxJobViews: 60, maxBrowsingMinutes: 50, maxSessionMinutes: 15 },
+  default: { maxPages: 30, maxJobViews: 80, maxBrowsingMinutes: 60, maxSessionMinutes: 15 },
+};
+
+const BLOCKED_SITE_PATHS: Record<string, RegExp[]> = {
+  linkedin: [
+    /^\/feed/i,
+    /^\/in\//i,
+    /^\/messaging/i,
+    /^\/mynetwork/i,
+    /^\/notifications/i,
+    /^\/company\//i,
+    /^\/learning/i,
+  ],
+  naukri: [/^\/mnjuser/i, /^\/mynaukri/i, /^\/inbox/i, /^\/profile/i],
+  cuttshort: [/^\/profile/i, /^\/messages/i, /^\/network/i, /^\/chat/i],
+};
+
 export interface PolicyGuardOptions {
   allowLocalhostForTests?: boolean;
 }
@@ -22,6 +73,71 @@ export class PolicyGuard {
 
   constructor(options: PolicyGuardOptions = {}) {
     this.allowLocalhostForTests = options.allowLocalhostForTests ?? false;
+  }
+
+  assertAllowedJobUrl(rawUrl: string, siteId: string, allowedHosts?: readonly string[]): URL {
+    const parsed = this.assertAllowedUrl(rawUrl, allowedHosts);
+    const blocked = BLOCKED_SITE_PATHS[siteId.toLowerCase()];
+    if (blocked && blocked.some((re) => re.test(parsed.pathname))) {
+      throw new PolicyViolationError(
+        `Blocked non-job ${siteId} path "${parsed.pathname}" (only job lists and job details are allowed)`,
+        { siteId, pathname: parsed.pathname },
+      );
+    }
+    if (siteId.toLowerCase() === 'linkedin' && !parsed.pathname.startsWith('/jobs')) {
+      throw new PolicyViolationError(
+        `LinkedIn browsing is restricted strictly to /jobs/* URLs (blocked ${parsed.pathname})`,
+        { siteId, pathname: parsed.pathname },
+      );
+    }
+    return parsed;
+  }
+
+  enforcePacingLimits(siteId: string, requested: Partial<PacingLimits>): PacingLimits {
+    const caps = SITE_DAILY_HARD_CAPS[siteId.toLowerCase()] ?? SITE_DAILY_HARD_CAPS.default!;
+    const mult = Math.max(
+      PACING_HARD_FLOORS.minSlowModeMultiplier,
+      Number.isFinite(requested.slowModeMultiplier) ? (requested.slowModeMultiplier ?? 1) : 1,
+    );
+    const minThink = Math.max(PACING_HARD_FLOORS.minThinkTimeMs, requested.minThinkTimeMs ?? 1_200);
+    const minScroll = Math.max(
+      PACING_HARD_FLOORS.minScrollPauseMs,
+      requested.minScrollPauseMs ?? 1_100,
+    );
+    const minClick = Math.max(
+      PACING_HARD_FLOORS.minClickThinkMs,
+      requested.minClickThinkMs ?? 1_200,
+    );
+
+    return {
+      minThinkTimeMs: minThink,
+      maxThinkTimeMs: Math.max(minThink + 500, requested.maxThinkTimeMs ?? 4_000),
+      minScrollPauseMs: minScroll,
+      maxScrollPauseMs: Math.max(minScroll + 600, requested.maxScrollPauseMs ?? 3_200),
+      minClickThinkMs: minClick,
+      maxClickThinkMs: Math.max(minClick + 500, requested.maxClickThinkMs ?? 3_800),
+      minReadTimeMs: Math.max(PACING_HARD_FLOORS.minReadTimeMs, requested.minReadTimeMs ?? 1_500),
+      maxSessionDurationMs: Math.min(
+        caps.maxSessionMinutes * 60_000,
+        Math.max(60_000, requested.maxSessionDurationMs ?? caps.maxSessionMinutes * 60_000),
+      ),
+      maxPagesPerSession: Math.min(caps.maxPages, Math.max(1, requested.maxPagesPerSession ?? 3)),
+      maxScrollGesturesPerPage: Math.min(40, Math.max(1, requested.maxScrollGesturesPerPage ?? 12)),
+      cooldownMinutes: Math.max(
+        PACING_HARD_FLOORS.minCooldownMinutes,
+        requested.cooldownMinutes ?? 30,
+      ),
+      dailyMaxPages: Math.min(caps.maxPages, Math.max(1, requested.dailyMaxPages ?? caps.maxPages)),
+      dailyMaxJobViews: Math.min(
+        caps.maxJobViews,
+        Math.max(1, requested.dailyMaxJobViews ?? caps.maxJobViews),
+      ),
+      dailyMaxBrowsingMinutes: Math.min(
+        caps.maxBrowsingMinutes,
+        Math.max(1, requested.dailyMaxBrowsingMinutes ?? caps.maxBrowsingMinutes),
+      ),
+      slowModeMultiplier: mult,
+    };
   }
 
   assertAllowedUrl(rawUrl: string, allowedHosts?: readonly string[]): URL {

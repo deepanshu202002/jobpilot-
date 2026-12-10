@@ -18,9 +18,15 @@ export async function detectSecurityWall(page: Page): Promise<SecurityWallCheck>
   ];
 
   for (const sel of captchaSelectors) {
-    const count = await page.locator(sel).count();
-    if (count > 0) {
-      return { kind: 'captcha', detail: `Detected CAPTCHA/anti-bot widget (${sel})` };
+    const loc = page.locator(sel);
+    const count = await loc.count();
+    for (let i = 0; i < count; i++) {
+      const el = loc.nth(i);
+      const visible = await el.isVisible().catch(() => false);
+      const box = await el.boundingBox().catch(() => null);
+      if (visible && box && box.width > 5 && box.height > 5) {
+        return { kind: 'captcha', detail: `Detected visible CAPTCHA/anti-bot widget (${sel})` };
+      }
     }
   }
 

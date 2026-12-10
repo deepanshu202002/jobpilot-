@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, ExternalLink, Mail, RefreshCw, SkipForward, Sparkles } from 'lucide-react';
 import { Link, useParams } from 'react-router-dom';
+import { isLocationRejectedJob } from '@jobpilot/shared';
 import { apiClient } from '../api/client.js';
 import { Badge } from '../components/ui/Badge.js';
 import { Button } from '../components/ui/Button.js';
@@ -18,6 +19,7 @@ export function JobDetailPage() {
   const queryClient = useQueryClient();
   const pushToast = useUiStore((s) => s.pushToast);
   const [recruiterEmail, setRecruiterEmail] = useState('');
+  const [feedbackReason, setFeedbackReason] = useState('');
 
   const jobQuery = useQuery({
     queryKey: ['job', id],
@@ -35,7 +37,8 @@ export function JobDetailPage() {
   });
 
   const tailorMutation = useMutation({
-    mutationFn: () => apiClient.tailorJob(id),
+    mutationFn: (allowLocationOverride: boolean) =>
+      apiClient.tailorJob(id, { allowLocationOverride }),
     onSuccess: (res) => {
       void queryClient.invalidateQueries({ queryKey: ['job', id] });
       pushToast({
@@ -66,11 +69,20 @@ export function JobDetailPage() {
   });
 
   const requestApprovalMutation = useMutation({
-    mutationFn: () => apiClient.requestJobApproval(id),
+    mutationFn: (allowLocationOverride: boolean) =>
+      apiClient.requestJobApproval(id, { allowLocationOverride }),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['job', id] });
+      void queryClient.invalidateQueries({ queryKey: ['jobs'] });
       void queryClient.invalidateQueries({ queryKey: ['approvals'] });
       pushToast({ title: 'Sent to approvals queue', variant: 'success' });
+    },
+    onError: (err) => {
+      pushToast({
+        title: 'Cannot queue approval',
+        description: err instanceof Error ? err.message : 'Error',
+        variant: 'danger',
+      });
     },
   });
 
@@ -96,6 +108,20 @@ export function JobDetailPage() {
     },
   });
 
+  const feedbackMutation = useMutation({
+    mutationFn: (label: 'good_match' | 'wrong_match') =>
+      apiClient.submitJobFeedback(id, { label, reason: feedbackReason.trim() }),
+    onSuccess: (res) => {
+      setFeedbackReason('');
+      void queryClient.invalidateQueries({ queryKey: ['job', id] });
+      pushToast({
+        title: `Saved label: ${res.score.feedback?.label ?? 'updated'}`,
+        description: 'Added to evaluation dataset.',
+        variant: 'success',
+      });
+    },
+  });
+
   if (jobQuery.isLoading) return <Skeleton className="h-64" />;
   if (jobQuery.isError) {
     return <ErrorState message={jobQuery.error.message} onRetry={() => void jobQuery.refetch()} />;
@@ -105,6 +131,7 @@ export function JobDetailPage() {
   if (!data) return null;
 
   const { job, latestScore, chosenResume, tailoredDocument } = data;
+  const locationRejected = isLocationRejectedJob(job.status, latestScore);
 
   return (
     <div className="space-y-6">
@@ -139,7 +166,7 @@ export function JobDetailPage() {
           <Button
             size="sm"
             loading={tailorMutation.isPending}
-            onClick={() => tailorMutation.mutate()}
+            onClick={() => tailorMutation.mutate(locationRejected)}
           >
             <Sparkles className="h-3.5 w-3.5" />
             Tailor Resume & Cover Letter
@@ -148,9 +175,9 @@ export function JobDetailPage() {
             variant="secondary"
             size="sm"
             loading={requestApprovalMutation.isPending}
-            onClick={() => requestApprovalMutation.mutate()}
+            onClick={() => requestApprovalMutation.mutate(locationRejected)}
           >
-            Request Approval
+            {locationRejected ? 'Override Location & Add to Approvals' : 'Request Approval'}
           </Button>
           <Button
             variant="secondary"
@@ -174,21 +201,184 @@ export function JobDetailPage() {
       </div>
 
       {latestScore && (
-        <Card title="Match Analysis" description={`Model: ${latestScore.model}`}>
-          <div className="space-y-3 text-sm">
+        <Card
+          title="Match Analysis & Rubric Breakdown"
+          description={`Model: ${latestScore.model}${job.searchQuery ? ` · Query: "${job.searchQuery}"` : ''}`}
+          actions={
+            latestScore.subScores ? (
+              <Badge
+                variant={
+                  latestScore.subScores.decision === 'apply'
+                    ? 'success'
+                    : latestScore.subScores.decision === 'review'
+                      ? 'warning'
+                      : 'danger'
+                }
+              >
+                Band: {latestScore.subScores.decision.toUpperCase()}
+              </Badge>
+            ) : undefined
+          }
+        >
+          <div className="space-y-4 text-sm">
             {chosenResume && (
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <span className="text-xs text-fg-muted">Chosen Base Resume:</span>
                 <Badge variant="info">
                   {chosenResume.label} ({chosenResume.roleTag})
                 </Badge>
+                {latestScore.subScores?.resumeReason && (
+                  <span className="text-xs text-fg-muted">
+                    — {latestScore.subScores.resumeReason}
+                  </span>
+                )}
+              </div>
+            )}
+
+            {/* Why rejected / Hard Gate triggered */}
+            {(job.status === 'rejected_gate' || latestScore.gate?.passed === false) && (
+              <div className="rounded-sm border border-danger/50 bg-danger/10 p-3">
+                <h3 className="text-xs font-semibold text-danger">
+                  Why Rejected — Hard Gate Triggered ({latestScore.gate?.gateName ?? 'gate'})
+                </h3>
+                <p className="mt-1 text-xs text-danger">
+                  {latestScore.gate?.reason ?? latestScore.hardMismatches[0]}
+                </p>
+                {latestScore.gate?.evidence && (
+                  <p className="mt-0.5 font-mono text-[11px] text-fg-muted">
+                    Evidence: {latestScore.gate.evidence}
+                  </p>
+                )}
+              </div>
+            )}
+
+            {/* Extracted Requirements */}
+            {latestScore.requirements && (
+              <div className="rounded-sm border border-border bg-surface-muted/40 p-3">
+                <h3 className="text-xs font-semibold uppercase tracking-wide text-fg-muted">
+                  Extracted JD Requirements ({latestScore.requirements.extractionSource})
+                </h3>
+                <div className="mt-2 grid grid-cols-2 gap-2 text-xs sm:grid-cols-4">
+                  <div>
+                    <span className="text-fg-muted">Experience:</span>{' '}
+                    <strong>
+                      {latestScore.requirements.minYears !== null
+                        ? `${latestScore.requirements.minYears}${latestScore.requirements.maxYears !== null ? `–${latestScore.requirements.maxYears}` : '+'} yrs`
+                        : latestScore.requirements.freshersAllowed
+                          ? 'Freshers / 0 yrs'
+                          : 'Unknown'}
+                    </strong>
+                  </div>
+                  <div>
+                    <span className="text-fg-muted">Seniority:</span>{' '}
+                    <strong>{latestScore.requirements.seniority}</strong>
+                  </div>
+                  <div>
+                    <span className="text-fg-muted">Type:</span>{' '}
+                    <strong>{latestScore.requirements.employmentType}</strong>
+                  </div>
+                  <div>
+                    <span className="text-fg-muted">Role Family:</span>{' '}
+                    <strong>{latestScore.requirements.roleFamily}</strong>
+                  </div>
+                </div>
+                {latestScore.requirements.mustHaveSkills.length > 0 && (
+                  <p className="mt-1.5 text-xs text-fg-muted">
+                    Must-have skills:{' '}
+                    <span className="text-fg">
+                      {latestScore.requirements.mustHaveSkills.join(', ')}
+                    </span>
+                  </p>
+                )}
+                {latestScore.requirements.workAuthorization && (
+                  <p className="mt-1 text-xs text-warning">
+                    Work Authorization: {latestScore.requirements.workAuthorization}
+                  </p>
+                )}
+              </div>
+            )}
+
+            {/* Sub-scores & Caps */}
+            {latestScore.subScores && (
+              <div className="rounded-sm border border-border p-3">
+                <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-4">
+                  <div>
+                    Role Fit: <strong>{latestScore.subScores.roleFit}/30</strong>
+                  </div>
+                  <div>
+                    Skills Coverage: <strong>{latestScore.subScores.skillsCoverage}/30</strong>
+                  </div>
+                  <div>
+                    Experience Fit: <strong>{latestScore.subScores.experienceFit}/25</strong>
+                  </div>
+                  <div>
+                    Domain/Other: <strong>{latestScore.subScores.domainFit}/15</strong>
+                  </div>
+                </div>
+                {latestScore.subScores.capsApplied.length > 0 && (
+                  <p className="mt-2 text-xs text-warning">
+                    Caps Applied (raw {latestScore.subScores.rawTotal} →{' '}
+                    {latestScore.subScores.finalScore}):{' '}
+                    {latestScore.subScores.capsApplied.join(' | ')}
+                  </p>
+                )}
+                {latestScore.subScores.disagreementFlag && (
+                  <p className="mt-1 text-xs text-warning">
+                    Borderline 2-pass disagreement detected — flagged for manual review.
+                  </p>
+                )}
+              </div>
+            )}
+
+            {/* Requirement-by-Requirement Match Table */}
+            {latestScore.requirementTable && latestScore.requirementTable.length > 0 && (
+              <div className="overflow-x-auto">
+                <h3 className="mb-1 text-xs font-semibold uppercase tracking-wide text-fg-muted">
+                  Requirement Match Matrix
+                </h3>
+                <table className="w-full border-collapse text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-border text-fg-muted">
+                      <th className="py-1.5 pr-3">Requirement</th>
+                      <th className="py-1.5 pr-3">Category</th>
+                      <th className="py-1.5 pr-3">Status</th>
+                      <th className="py-1.5 pr-3">Fact IDs</th>
+                      <th className="py-1.5">Evidence</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {latestScore.requirementTable.map((row, idx) => (
+                      <tr key={idx} className="border-b border-border/50">
+                        <td className="py-1.5 pr-3 font-medium">{row.requirement}</td>
+                        <td className="py-1.5 pr-3 text-fg-muted">{row.category}</td>
+                        <td className="py-1.5 pr-3">
+                          <Badge
+                            variant={
+                              row.status === 'matched'
+                                ? 'success'
+                                : row.status === 'partial'
+                                  ? 'warning'
+                                  : 'danger'
+                            }
+                          >
+                            {row.status}
+                          </Badge>
+                        </td>
+                        <td className="py-1.5 pr-3 font-mono text-[11px] text-accent">
+                          {row.matchedFactIds.length > 0 ? row.matchedFactIds.join(', ') : 'none'}
+                        </td>
+                        <td className="py-1.5 text-fg-muted">{row.evidence}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
               </div>
             )}
 
             {latestScore.reasons.length > 0 && (
               <div>
                 <h3 className="text-xs font-semibold uppercase tracking-wide text-fg-muted">
-                  Reasons
+                  Summary Reasons & Warnings
                 </h3>
                 <ul className="mt-1 list-disc space-y-1 pl-5 text-xs text-fg">
                   {latestScore.reasons.map((r, idx) => (
@@ -198,7 +388,7 @@ export function JobDetailPage() {
               </div>
             )}
 
-            {latestScore.hardMismatches.length > 0 && (
+            {latestScore.hardMismatches.length > 0 && job.status !== 'rejected_gate' && (
               <div className="rounded-sm border border-danger/40 bg-danger/10 p-3">
                 <h3 className="text-xs font-semibold text-danger">Hard Mismatches</h3>
                 <ul className="mt-1 list-disc space-y-0.5 pl-5 text-xs text-danger">
@@ -208,6 +398,49 @@ export function JobDetailPage() {
                 </ul>
               </div>
             )}
+
+            {/* User Calibration Feedback Control */}
+            <div className="border-t border-border pt-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-medium text-fg-muted">Calibrate / Label Match:</span>
+                {latestScore.feedback && (
+                  <Badge
+                    variant={latestScore.feedback.label === 'good_match' ? 'success' : 'danger'}
+                  >
+                    Labeled: {latestScore.feedback.label}
+                    {latestScore.feedback.reason ? ` (${latestScore.feedback.reason})` : ''}
+                  </Badge>
+                )}
+              </div>
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                <input
+                  aria-label="Match feedback reason"
+                  type="text"
+                  value={feedbackReason}
+                  onChange={(e) => setFeedbackReason(e.target.value)}
+                  placeholder="Optional reason (e.g. 'senior role', 'wrong stack')..."
+                  className="h-8 min-w-[220px] flex-1 rounded-sm border border-border bg-surface px-2 text-xs text-fg"
+                />
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  loading={feedbackMutation.isPending}
+                  onClick={() => feedbackMutation.mutate('good_match')}
+                >
+                  Mark Good Match
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="danger"
+                  loading={feedbackMutation.isPending}
+                  onClick={() => feedbackMutation.mutate('wrong_match')}
+                >
+                  Mark Wrong Match
+                </Button>
+              </div>
+            </div>
           </div>
         </Card>
       )}

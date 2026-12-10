@@ -58,6 +58,9 @@ importers:
       '@jobpilot/llm':
         specifier: workspace:*
         version: link:../../packages/llm
+      '@jobpilot/matching':
+        specifier: workspace:*
+        version: link:../../packages/matching
       '@jobpilot/server':
         specifier: workspace:*
         version: link:../server
@@ -374,6 +377,9 @@ importers:
       openai:
         specifier: ^4.77.0
         version: 4.104.0(ws@8.23.1)(zod@3.25.76)
+      undici:
+        specifier: ^7.30.5
+        version: 7.30.5
       zod:
         specifier: ^3.24.1
         version: 3.25.76

@@ -6,7 +6,10 @@ import {
   RunRepository,
   createSqliteDatabase,
 } from '@jobpilot/db';
-import { ApprovalManager, type Channel } from './index.js';
+import { ApprovalManager, type Channel, InkboxChannel } from './index.js';
+import { SettingsRepository } from '@jobpilot/db';
+import { SecretsVault } from '@jobpilot/core';
+import crypto from 'node:crypto';
 
 describe('@jobpilot/channels', () => {
   it('requests approval, dispatches to channel, decides, and handles interactive prompts', async () => {
@@ -74,6 +77,36 @@ describe('@jobpilot/channels', () => {
 
       const answer = await mgr.askMissingField(job, 'Years of TypeScript experience?');
       expect(answer).toBe('5 years');
+    } finally {
+      handle.close();
+    }
+  });
+
+  it('stores Inkbox iMessage config encrypted and reports status', () => {
+    const handle = createSqliteDatabase({ dbPath: ':memory:' });
+    try {
+      const settingsRepo = new SettingsRepository(handle.db);
+      const vault = new SecretsVault(crypto.randomBytes(32), 'env');
+      const inkbox = new InkboxChannel(settingsRepo, vault);
+
+      expect(inkbox.isConfigured()).toBe(false);
+      inkbox.saveConfig({
+        enabled: true,
+        apiKey: 'ApiKey_test_12345',
+        agentHandle: 'jobpilot-test',
+        recipientPhone: '+15551234567',
+        triageNumber: '+12233068339',
+        connectCommand: 'connect @jobpilot-test',
+      });
+
+      const status = inkbox.getStatus();
+      expect(status.enabled).toBe(true);
+      expect(status.configured).toBe(true);
+      expect(status.hasApiKey).toBe(true);
+      expect(status.agentHandle).toBe('jobpilot-test');
+      expect(status.recipientPhone).toBe('+15551234567');
+      expect(status.connectCommand).toBe('connect @jobpilot-test');
+      expect(inkbox.isConfigured()).toBe(true);
     } finally {
       handle.close();
     }
