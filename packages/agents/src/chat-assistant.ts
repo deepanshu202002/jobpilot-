@@ -499,7 +499,10 @@ export class ChatAssistant {
   }
 
   private buildPendingSnapshot(session: ChatSessionState): SessionJobItem[] {
-    const pending = this.deps.approvalRepo.list('pending').slice(0, 20);
+    const pending = this.deps.approvalRepo
+      .list('pending')
+      .filter((a): a is typeof a & { jobId: string } => Boolean(a.jobId))
+      .slice(0, 20);
     const items: SessionJobItem[] = pending.map((a, idx) => {
       const job = this.deps.jobRepo.getById(a.jobId);
       const score = this.deps.jobRepo.getLatestScore(a.jobId);

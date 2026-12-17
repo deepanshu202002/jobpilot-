@@ -1,6 +1,7 @@
 export * from './client.js';
 export * from './migrations.js';
 export * from './schema.js';
+export * from './repositories/agent.repo.js';
 export * from './repositories/answers.repo.js';
 export * from './repositories/applications.repo.js';
 export * from './repositories/approvals.repo.js';

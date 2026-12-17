@@ -21,6 +21,12 @@ import {
   RETRIEVAL_STRATEGIES,
   RUN_STATUSES,
   RUN_TRIGGERS,
+  AGENT_NOTIFICATION_TYPES,
+  AGENT_TASK_KINDS,
+  AGENT_TASK_STATUSES,
+  AGENT_TOKEN_SCOPES,
+  APPROVAL_KINDS,
+  FACT_PROVENANCE_SOURCES,
   SENIORITY_LEVELS,
   SUPPRESSION_REASONS,
   VALIDATION_STATUSES,
@@ -427,6 +433,9 @@ export const resumeSchema = z.object({
 });
 export type Resume = z.infer<typeof resumeSchema>;
 
+export const factProvenanceSourceSchema = z.enum(FACT_PROVENANCE_SOURCES);
+export type FactProvenanceSource = z.infer<typeof factProvenanceSourceSchema>;
+
 export const factInputSchema = z.object({
   kind: factKindSchema,
   text: z.string().min(1).max(4000),
@@ -437,6 +446,11 @@ export type FactInput = z.infer<typeof factInputSchema>;
 
 export const profileFactSchema = factInputSchema.extend({
   id: z.string(),
+  provenanceSource: factProvenanceSourceSchema.optional(),
+  provenanceChannel: z.string().optional(),
+  provenanceActor: z.string().optional(),
+  version: z.number().int().positive().optional(),
+  confirmedAt: z.string().nullable().optional(),
   createdAt: z.string(),
 });
 export type ProfileFact = z.infer<typeof profileFactSchema>;
@@ -731,9 +745,18 @@ export const approvalDecisionInputSchema = z.object({
 });
 export type ApprovalDecisionInput = z.infer<typeof approvalDecisionInputSchema>;
 
+export const approvalKindSchema = z.enum(APPROVAL_KINDS);
+export type ApprovalKind = z.infer<typeof approvalKindSchema>;
+
 export const approvalSchema = z.object({
   id: z.string(),
-  jobId: z.string(),
+  jobId: z.string().nullable(),
+  kind: approvalKindSchema.optional(),
+  targetId: z.string().nullable().optional(),
+  actionHash: z.string().nullable().optional(),
+  renderedSummary: z.string().nullable().optional(),
+  codeExpiresAt: z.string().nullable().optional(),
+  codeConsumedAt: z.string().nullable().optional(),
   channel: z.string(),
   status: approvalStatusSchema,
   messageRef: z.string().nullable(),
@@ -1071,3 +1094,69 @@ export const sseEventSchema = z.discriminatedUnion('type', [
   }),
 ]);
 export type SSEEvent = z.infer<typeof sseEventSchema>;
+
+// Agent API & Task / Notification Types
+export const agentTokenScopeSchema = z.enum(AGENT_TOKEN_SCOPES);
+export type AgentTokenScope = z.infer<typeof agentTokenScopeSchema>;
+
+export const agentTaskKindSchema = z.enum(AGENT_TASK_KINDS);
+export type AgentTaskKind = z.infer<typeof agentTaskKindSchema>;
+
+export const agentTaskStatusSchema = z.enum(AGENT_TASK_STATUSES);
+export type AgentTaskStatus = z.infer<typeof agentTaskStatusSchema>;
+
+export const agentNotificationTypeSchema = z.enum(AGENT_NOTIFICATION_TYPES);
+export type AgentNotificationType = z.infer<typeof agentNotificationTypeSchema>;
+
+export interface AgentServiceTokenRecord {
+  id: string;
+  label: string;
+  scopes: AgentTokenScope[];
+  allowedIps: string[];
+  revokedAt: string | null;
+  expiresAt: string | null;
+  lastUsedAt: string | null;
+  createdAt: string;
+}
+
+export interface AgentTaskRecord {
+  id: string;
+  kind: AgentTaskKind;
+  status: AgentTaskStatus;
+  runId: string | null;
+  jobId: string | null;
+  idempotencyKey: string | null;
+  progress: Record<string, unknown>;
+  resultSummary: Record<string, unknown> | null;
+  error: string | null;
+  createdAt: string;
+  updatedAt: string;
+  finishedAt: string | null;
+}
+
+export interface AgentNotificationRecord {
+  id: string;
+  eventType: AgentNotificationType;
+  dedupeKey: string;
+  verbatimText: string;
+  metadata: Record<string, unknown>;
+  status: 'pending' | 'delivered' | 'rate_limited' | 'expired';
+  attempts: number;
+  nextAttemptAt: string | null;
+  deliveredAt: string | null;
+  createdAt: string;
+}
+
+export const compactJobSummarySchema = z.object({
+  shortRef: z.string(),
+  id: z.string(),
+  title: z.string(),
+  company: z.string(),
+  location: z.string(),
+  remote: z.boolean(),
+  source: z.string(),
+  postedAt: z.string().nullable(),
+  score: z.number().nullable(),
+  status: jobStatusSchema,
+});
+export type CompactJobSummary = z.infer<typeof compactJobSummarySchema>;

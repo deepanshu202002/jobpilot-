@@ -12,6 +12,7 @@ import {
   ensureDataDirs,
 } from '@jobpilot/core';
 import {
+  AgentRepository,
   AnswerBankRepository,
   ApplicationRepository,
   ApprovalRepository,
@@ -85,6 +86,7 @@ export interface ServerContext {
   orchestrator: PipelineOrchestrator;
   chatAssistant?: ChatAssistant;
   repos: {
+    agent: AgentRepository;
     settings: SettingsRepository;
     providers: ProviderRepository;
     profile: ProfileRepository;
@@ -154,6 +156,7 @@ export async function createServerContext(
   const scheduler = new Scheduler();
 
   const repos = {
+    agent: new AgentRepository(dbHandle.db),
     settings: new SettingsRepository(dbHandle.db),
     providers: new ProviderRepository(dbHandle.db),
     profile: new ProfileRepository(dbHandle.db),

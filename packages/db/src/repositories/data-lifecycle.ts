@@ -1,5 +1,9 @@
 import type { JobpilotDb } from '../client.js';
 import {
+  agentIdempotency,
+  agentNotifications,
+  agentServiceTokens,
+  agentTasks,
   answerBank,
   applications,
   approvals,
@@ -13,6 +17,7 @@ import {
   outreach,
   outreachEvents,
   profile,
+  profileFactVersions,
   profileFacts,
   providerConfigs,
   providerUsage,
@@ -87,6 +92,11 @@ export function exportAllData(db: JobpilotDb): Record<string, unknown> {
 
 export function wipeAllData(db: JobpilotDb): void {
   db.transaction((tx) => {
+    tx.delete(agentNotifications).run();
+    tx.delete(agentTasks).run();
+    tx.delete(agentIdempotency).run();
+    tx.delete(agentServiceTokens).run();
+    tx.delete(profileFactVersions).run();
     tx.delete(auditLog).run();
     tx.delete(runs).run();
     tx.delete(emails).run();

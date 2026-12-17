@@ -121,30 +121,49 @@ export class ApprovalManager {
     }
 
     const updated = this.deps.approvalRepo.decide(approvalId, decision)!;
-    const nextJobStatus = decision === 'approved' ? 'approved' : 'skipped';
-    this.deps.jobRepo.updateStatus(existing.jobId, nextJobStatus);
+    if (existing.jobId) {
+      const nextJobStatus = decision === 'approved' ? 'approved' : 'skipped';
+      this.deps.jobRepo.updateStatus(existing.jobId, nextJobStatus);
 
-    this.deps.eventBus.emit({
-      type: 'approval.decided',
-      ts: new Date().toISOString(),
-      approvalId: updated.id,
-      status: decision,
-    });
-    this.deps.eventBus.emit({
-      type: 'job.updated',
-      ts: new Date().toISOString(),
-      jobId: existing.jobId,
-      status: nextJobStatus,
-    });
-    await this.deps.auditLogger.log({
-      actor: 'user',
-      action: `approval.${decision}`,
-      target: existing.jobId,
-      payload: { approvalId },
-    });
+      this.deps.eventBus.emit({
+        type: 'approval.decided',
+        ts: new Date().toISOString(),
+        approvalId: updated.id,
+        status: decision,
+      });
+      this.deps.eventBus.emit({
+        type: 'job.updated',
+        ts: new Date().toISOString(),
+        jobId: existing.jobId,
+        status: nextJobStatus,
+      });
+      await this.deps.auditLogger.log({
+        actor: 'user',
+        action: `approval.${decision}`,
+        target: existing.jobId,
+        payload: { approvalId, kind: existing.kind ?? 'application' },
+      });
 
-    if (decision === 'approved' && this.onApproved) {
-      await this.onApproved(existing.jobId);
+      if (
+        decision === 'approved' &&
+        this.onApproved &&
+        (existing.kind ?? 'application') === 'application'
+      ) {
+        await this.onApproved(existing.jobId);
+      }
+    } else {
+      this.deps.eventBus.emit({
+        type: 'approval.decided',
+        ts: new Date().toISOString(),
+        approvalId: updated.id,
+        status: decision,
+      });
+      await this.deps.auditLogger.log({
+        actor: 'user',
+        action: `approval.${decision}`,
+        target: existing.targetId ?? approvalId,
+        payload: { approvalId, kind: existing.kind ?? 'settings_change' },
+      });
     }
 
     return updated;

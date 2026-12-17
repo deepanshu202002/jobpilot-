@@ -79,10 +79,35 @@ export const profileFacts = sqliteTable(
     sourceResumeId: text('source_resume_id').references(() => resumes.id, {
       onDelete: 'set null',
     }),
+    provenanceSource: text('provenance_source').notNull().default('user_confirmed'),
+    provenanceChannel: text('provenance_channel').notNull().default('dashboard'),
+    provenanceActor: text('provenance_actor').notNull().default('user'),
+    version: integer('version').notNull().default(1),
+    confirmedAt: text('confirmed_at'),
     embedding: blob('embedding', { mode: 'buffer' }),
     createdAt: text('created_at').notNull(),
   },
   (table) => [index('profile_facts_kind_idx').on(table.kind)],
+);
+
+export const profileFactVersions = sqliteTable(
+  'profile_fact_versions',
+  {
+    id: text('id').primaryKey(),
+    factId: text('fact_id')
+      .notNull()
+      .references(() => profileFacts.id, { onDelete: 'cascade' }),
+    version: integer('version').notNull(),
+    kind: text('kind').notNull(),
+    text: text('text').notNull(),
+    structuredJson: text('structured_json').notNull().default('{}'),
+    provenanceSource: text('provenance_source').notNull(),
+    provenanceChannel: text('provenance_channel').notNull(),
+    provenanceActor: text('provenance_actor').notNull(),
+    confirmedAt: text('confirmed_at'),
+    createdAt: text('created_at').notNull(),
+  },
+  (table) => [index('profile_fact_versions_fact_id_idx').on(table.factId, table.version)],
 );
 
 export const jobs = sqliteTable(
@@ -166,16 +191,25 @@ export const approvals = sqliteTable(
   'approvals',
   {
     id: text('id').primaryKey(),
-    jobId: text('job_id')
-      .notNull()
-      .references(() => jobs.id, { onDelete: 'cascade' }),
+    jobId: text('job_id').references(() => jobs.id, { onDelete: 'cascade' }),
+    kind: text('kind').notNull().default('application'),
+    targetId: text('target_id'),
+    actionPayloadJson: text('action_payload_json').notNull().default('{}'),
+    actionHash: text('action_hash'),
+    renderedSummary: text('rendered_summary'),
+    confirmationCodeHash: text('confirmation_code_hash'),
+    codeExpiresAt: text('code_expires_at'),
+    codeConsumedAt: text('code_consumed_at'),
     channel: text('channel').notNull(),
     status: text('status').notNull().default('pending'),
     messageRef: text('message_ref'),
     requestedAt: text('requested_at').notNull(),
     decidedAt: text('decided_at'),
   },
-  (table) => [index('approvals_status_idx').on(table.status)],
+  (table) => [
+    index('approvals_status_idx').on(table.status),
+    index('approvals_kind_target_idx').on(table.kind, table.targetId),
+  ],
 );
 
 export const applications = sqliteTable(
@@ -405,3 +439,71 @@ export const sessions = sqliteTable('sessions', {
   createdAt: text('created_at').notNull(),
   expiresAt: text('expires_at').notNull(),
 });
+
+export const agentServiceTokens = sqliteTable(
+  'agent_service_tokens',
+  {
+    id: text('id').primaryKey(),
+    label: text('label').notNull(),
+    tokenHash: text('token_hash').notNull(),
+    scopesJson: text('scopes_json').notNull().default('["read"]'),
+    allowedIpsJson: text('allowed_ips_json').notNull().default('[]'),
+    revokedAt: text('revoked_at'),
+    expiresAt: text('expires_at'),
+    lastUsedAt: text('last_used_at'),
+    createdAt: text('created_at').notNull(),
+  },
+  (table) => [uniqueIndex('agent_service_tokens_hash_idx').on(table.tokenHash)],
+);
+
+export const agentIdempotency = sqliteTable('agent_idempotency', {
+  idempotencyKey: text('idempotency_key').primaryKey(),
+  actionName: text('action_name').notNull(),
+  requestHash: text('request_hash').notNull(),
+  status: text('status').notNull().default('pending'),
+  responseJson: text('response_json'),
+  createdAt: text('created_at').notNull(),
+  expiresAt: text('expires_at').notNull(),
+});
+
+export const agentTasks = sqliteTable(
+  'agent_tasks',
+  {
+    id: text('id').primaryKey(),
+    kind: text('kind').notNull(),
+    status: text('status').notNull().default('queued'),
+    runId: text('run_id'),
+    jobId: text('job_id'),
+    idempotencyKey: text('idempotency_key'),
+    progressJson: text('progress_json').notNull().default('{}'),
+    resultSummaryJson: text('result_summary_json'),
+    error: text('error'),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+    finishedAt: text('finished_at'),
+  },
+  (table) => [
+    index('agent_tasks_status_idx').on(table.status),
+    index('agent_tasks_run_id_idx').on(table.runId),
+  ],
+);
+
+export const agentNotifications = sqliteTable(
+  'agent_notifications',
+  {
+    id: text('id').primaryKey(),
+    eventType: text('event_type').notNull(),
+    dedupeKey: text('dedupe_key').notNull(),
+    verbatimText: text('verbatim_text').notNull(),
+    metadataJson: text('metadata_json').notNull().default('{}'),
+    status: text('status').notNull().default('pending'),
+    attempts: integer('attempts').notNull().default(0),
+    nextAttemptAt: text('next_attempt_at'),
+    deliveredAt: text('delivered_at'),
+    createdAt: text('created_at').notNull(),
+  },
+  (table) => [
+    uniqueIndex('agent_notifications_dedupe_unique_idx').on(table.dedupeKey),
+    index('agent_notifications_status_idx').on(table.status, table.nextAttemptAt),
+  ],
+);

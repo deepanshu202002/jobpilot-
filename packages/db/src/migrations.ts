@@ -352,6 +352,117 @@ export const SQLITE_MIGRATIONS: readonly Migration[] = [
       CREATE INDEX IF NOT EXISTS emails_outreach_id_idx ON emails(outreach_id);
     `,
   },
+  {
+    id: 'v6_agent_layer',
+    sql: `
+      ALTER TABLE profile_facts ADD COLUMN provenance_source TEXT NOT NULL DEFAULT 'user_confirmed';
+      ALTER TABLE profile_facts ADD COLUMN provenance_channel TEXT NOT NULL DEFAULT 'dashboard';
+      ALTER TABLE profile_facts ADD COLUMN provenance_actor TEXT NOT NULL DEFAULT 'user';
+      ALTER TABLE profile_facts ADD COLUMN version INTEGER NOT NULL DEFAULT 1;
+      ALTER TABLE profile_facts ADD COLUMN confirmed_at TEXT;
+
+      CREATE TABLE IF NOT EXISTS profile_fact_versions (
+        id TEXT PRIMARY KEY NOT NULL,
+        fact_id TEXT NOT NULL REFERENCES profile_facts(id) ON DELETE CASCADE,
+        version INTEGER NOT NULL,
+        kind TEXT NOT NULL,
+        text TEXT NOT NULL,
+        structured_json TEXT NOT NULL DEFAULT '{}',
+        provenance_source TEXT NOT NULL,
+        provenance_channel TEXT NOT NULL,
+        provenance_actor TEXT NOT NULL,
+        confirmed_at TEXT,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS profile_fact_versions_fact_id_idx
+        ON profile_fact_versions(fact_id, version);
+
+      CREATE TABLE IF NOT EXISTS approvals_v6 (
+        id TEXT PRIMARY KEY NOT NULL,
+        job_id TEXT REFERENCES jobs(id) ON DELETE CASCADE,
+        kind TEXT NOT NULL DEFAULT 'application',
+        target_id TEXT,
+        action_payload_json TEXT NOT NULL DEFAULT '{}',
+        action_hash TEXT,
+        rendered_summary TEXT,
+        confirmation_code_hash TEXT,
+        code_expires_at TEXT,
+        code_consumed_at TEXT,
+        channel TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending',
+        message_ref TEXT,
+        requested_at TEXT NOT NULL,
+        decided_at TEXT
+      );
+      INSERT INTO approvals_v6 (
+        id, job_id, kind, target_id, channel, status, message_ref, requested_at, decided_at
+      )
+      SELECT id, job_id, 'application', job_id, channel, status, message_ref, requested_at, decided_at
+      FROM approvals;
+      DROP TABLE approvals;
+      ALTER TABLE approvals_v6 RENAME TO approvals;
+      CREATE INDEX IF NOT EXISTS approvals_status_idx ON approvals(status);
+      CREATE INDEX IF NOT EXISTS approvals_kind_target_idx ON approvals(kind, target_id);
+
+      CREATE TABLE IF NOT EXISTS agent_service_tokens (
+        id TEXT PRIMARY KEY NOT NULL,
+        label TEXT NOT NULL,
+        token_hash TEXT NOT NULL,
+        scopes_json TEXT NOT NULL DEFAULT '["read"]',
+        allowed_ips_json TEXT NOT NULL DEFAULT '[]',
+        revoked_at TEXT,
+        expires_at TEXT,
+        last_used_at TEXT,
+        created_at TEXT NOT NULL
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS agent_service_tokens_hash_idx
+        ON agent_service_tokens(token_hash);
+
+      CREATE TABLE IF NOT EXISTS agent_idempotency (
+        idempotency_key TEXT PRIMARY KEY NOT NULL,
+        action_name TEXT NOT NULL,
+        request_hash TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending',
+        response_json TEXT,
+        created_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS agent_tasks (
+        id TEXT PRIMARY KEY NOT NULL,
+        kind TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'queued',
+        run_id TEXT,
+        job_id TEXT,
+        idempotency_key TEXT,
+        progress_json TEXT NOT NULL DEFAULT '{}',
+        result_summary_json TEXT,
+        error TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        finished_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS agent_tasks_status_idx ON agent_tasks(status);
+      CREATE INDEX IF NOT EXISTS agent_tasks_run_id_idx ON agent_tasks(run_id);
+
+      CREATE TABLE IF NOT EXISTS agent_notifications (
+        id TEXT PRIMARY KEY NOT NULL,
+        event_type TEXT NOT NULL,
+        dedupe_key TEXT NOT NULL,
+        verbatim_text TEXT NOT NULL,
+        metadata_json TEXT NOT NULL DEFAULT '{}',
+        status TEXT NOT NULL DEFAULT 'pending',
+        attempts INTEGER NOT NULL DEFAULT 0,
+        next_attempt_at TEXT,
+        delivered_at TEXT,
+        created_at TEXT NOT NULL
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS agent_notifications_dedupe_unique_idx
+        ON agent_notifications(dedupe_key);
+      CREATE INDEX IF NOT EXISTS agent_notifications_status_idx
+        ON agent_notifications(status, next_attempt_at);
+    `,
+  },
 ];
 
 export function runSqliteMigrations(

@@ -33,6 +33,7 @@ import {
   parseBody,
 } from './middleware.js';
 import { createApplyAndAnswersRouter } from './routes/apply.js';
+import { createAgentApiRouter, createAgentTokenAdminRouter } from './routes/agent.js';
 import { createApprovalsAndConnectionsRouter } from './routes/approvals.js';
 import { createJobsAndSourcesRouter } from './routes/jobs.js';
 import { createMailAndOutreachRouter } from './routes/mail.js';
@@ -145,8 +146,12 @@ export function createApp(
     res.json({ authenticated: true, expiresAt: req.sessionExpiresAt });
   });
 
-  // Protected routes below
+  // Scoped agent tool API (service-token authenticated, separate from dashboard cookie auth)
+  api.use('/agent', createAgentApiRouter(ctx));
+
+  // Protected dashboard routes below
   api.use(requireAuth);
+  api.use(createAgentTokenAdminRouter(ctx));
   api.use(createResumesAndFactsRouter(ctx));
   api.use(createJobsAndSourcesRouter(ctx));
   api.use(createApprovalsAndConnectionsRouter(ctx));

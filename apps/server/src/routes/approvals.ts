@@ -22,8 +22,8 @@ export function createApprovalsAndConnectionsRouter(ctx: ServerContext): Router 
         : undefined;
 
     const rows = ctx.repos.approvals.list(status).map((a) => {
-      const job = ctx.repos.jobs.getById(a.jobId);
-      const score = ctx.repos.jobs.getLatestScore(a.jobId);
+      const job = a.jobId ? ctx.repos.jobs.getById(a.jobId) : null;
+      const score = a.jobId ? ctx.repos.jobs.getLatestScore(a.jobId) : null;
       return { ...a, job, score };
     });
     res.json({ approvals: rows });

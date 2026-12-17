@@ -236,6 +236,22 @@ export class JobRepository {
     return row ? this.mapJob(row) : null;
   }
 
+  resolveRef(ref: string): Job | null {
+    const trimmed = ref.trim();
+    if (!trimmed) return null;
+    const exact = this.getById(trimmed);
+    if (exact) return exact;
+    const prefix = trimmed.replace(/^J-/i, '').toLowerCase();
+    if (prefix.length < 4) return null;
+    const rows = this.db
+      .select()
+      .from(jobs)
+      .where(like(jobs.id, `${prefix}%`))
+      .limit(2)
+      .all();
+    return rows.length === 1 ? this.mapJob(rows[0]!) : null;
+  }
+
   list(query: Partial<JobQuery> = {}): {
     items: Array<Job & { latestScore: JobScore | null }>;
     total: number;

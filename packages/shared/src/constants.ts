@@ -133,6 +133,42 @@ export const RUN_TRIGGERS = ['schedule', 'manual'] as const;
 
 export const RUN_STATUSES = ['running', 'completed', 'failed', 'cancelled'] as const;
 
+export const AGENT_TOKEN_SCOPES = ['read', 'write', 'gated'] as const;
+
+export const AGENT_TASK_STATUSES = [
+  'queued',
+  'running',
+  'completed',
+  'failed',
+  'session_needed',
+  'cancelled',
+] as const;
+
+export const AGENT_TASK_KINDS = ['scraping', 'matching', 'tailoring', 'application'] as const;
+
+export const AGENT_NOTIFICATION_TYPES = [
+  'task_completed',
+  'task_failed',
+  'approval_needed',
+  'reply_received',
+  'session_needed',
+] as const;
+
+export const APPROVAL_KINDS = [
+  'application',
+  'outreach',
+  'fact_confirm',
+  'resume_update',
+  'settings_change',
+  'delete_record',
+] as const;
+
+export const FACT_PROVENANCE_SOURCES = [
+  'user_confirmed',
+  'resume_parse',
+  'pending_confirmation',
+] as const;
+
 export const UNTRUSTED_DATA_START = '<<<UNTRUSTED_DATA_START>>>';
 export const UNTRUSTED_DATA_END = '<<<UNTRUSTED_DATA_END>>>';
 
