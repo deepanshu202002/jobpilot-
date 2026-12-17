@@ -2,8 +2,8 @@ import { Inkbox } from '@inkbox/sdk';
 import type { SecretsVault } from '@jobpilot/core';
 import type { SettingsRepository } from '@jobpilot/db';
 import type { DecisionHandler } from './telegram.js';
-import { formatApprovalText } from './templates.js';
-import type { ApprovalRequestPayload, Channel } from './types.js';
+import { formatApprovalText, formatOutreachApprovalText } from './templates.js';
+import type { ApprovalRequestPayload, Channel, OutreachApprovalPayload } from './types.js';
 
 export interface InkboxChannelConfig {
   enabled: boolean;
@@ -466,6 +466,33 @@ export class InkboxChannel implements Channel {
         to: [cfg.recipientEmail],
         subject: `[jobpilot] Approval: ${payload.job.title} at ${payload.job.company}`,
         bodyText: `${formatApprovalText(payload)}\n\nReview in dashboard to Approve or Skip.`,
+      });
+      return msg.id;
+    }
+
+    return null;
+  }
+
+  async sendOutreachApprovalRequest(payload: OutreachApprovalPayload): Promise<string | null> {
+    const cfg = this.loadConfig();
+    if (!cfg) return null;
+    const client = new Inkbox({ apiKey: cfg.apiKey });
+    const identity = await client.getIdentity(cfg.agentHandle);
+    const text = formatOutreachApprovalText(payload);
+
+    if (cfg.recipientPhone) {
+      const msg = await identity.sendIMessage({
+        to: cfg.recipientPhone,
+        text,
+      });
+      return msg.id;
+    }
+
+    if (cfg.recipientEmail) {
+      const msg = await identity.sendEmail({
+        to: [cfg.recipientEmail],
+        subject: `[jobpilot] Email Approval: ${payload.subject}`,
+        bodyText: text,
       });
       return msg.id;
     }

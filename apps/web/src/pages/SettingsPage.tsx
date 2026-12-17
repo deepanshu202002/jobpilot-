@@ -2,9 +2,14 @@ import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertTriangle, CheckCircle2, Download, Trash2 } from 'lucide-react';
 import {
+  CONTACT_TYPES,
+  MAX_DAILY_OUTREACH_SEND_CAP,
   PROVIDER_PRESETS,
+  type ContactType,
   type LlmNetworkConfig,
+  type OutreachTone,
   type ProviderConfigInput,
+  resolveMailPreferences,
 } from '@jobpilot/shared';
 import { apiClient } from '../api/client.js';
 import { Badge } from '../components/ui/Badge.js';
@@ -67,6 +72,12 @@ export function SettingsPage() {
   const [inkboxEmail, setInkboxEmail] = useState('');
   const [gmailUser, setGmailUser] = useState('');
   const [gmailAppPassword, setGmailAppPassword] = useState('');
+  const [mailSendConfirmOpen, setMailSendConfirmOpen] = useState(false);
+  const [oauthClientId, setOauthClientId] = useState('');
+  const [oauthClientSecret, setOauthClientSecret] = useState('');
+  const [oauthRedirectUri, setOauthRedirectUri] = useState('http://127.0.0.1:4310/oauth/gmail');
+  const [oauthCode, setOauthCode] = useState('');
+  const [oauthUrl, setOauthUrl] = useState('');
   const [loginUrl, setLoginUrl] = useState('https://www.naukri.com');
 
   const providersQuery = useQuery({
@@ -1099,7 +1110,7 @@ export function SettingsPage() {
             label="Unique Agent Handle (no @)"
             value={inkboxHandle}
             onChange={(e) => setInkboxHandle(e.target.value)}
-            placeholder={connectionsQuery.data?.inkbox.agentHandle ?? 'e.g. jobpilot-deepanshu-01'}
+            placeholder={connectionsQuery.data?.inkbox.agentHandle ?? 'e.g. my-jobpilot-agent'}
             hint="Globally unique on Inkbox; auto-creates with iMessage enabled."
           />
           <Input
@@ -1145,15 +1156,20 @@ export function SettingsPage() {
       </Card>
 
       <Card
-        title="Gmail Integration (Job Alerts, Reply Tracking & Drafts)"
-        description="Uses IMAP with a Google App Password (encrypted at rest). Drafts are never auto-sent. Create a 16-char App Password at https://myaccount.google.com/apppasswords (requires 2-Step Verification), then enable gmail-alerts in Jobs -> Configure Job Boards."
+        title="Gmail Integration (Job Alerts, Reply Tracking, Drafts & Sending)"
+        description="Supports Google App Password (IMAP + SMTP TLS) or Gmail API OAuth2. Sending is strictly opt-in and always requires explicit per-email approval."
       >
-        <div className="mb-3 flex items-center gap-2 text-xs">
+        <div className="mb-3 flex flex-wrap items-center gap-2 text-xs">
           <Badge variant={connectionsQuery.data?.gmail.configured ? 'success' : 'neutral'}>
             {connectionsQuery.data?.gmail.configured
-              ? `Connected (${connectionsQuery.data.gmail.user})`
+              ? `Connected (${connectionsQuery.data.gmail.user} · ${connectionsQuery.data.gmail.mode ?? 'app_password'})`
               : 'Not connected'}
           </Badge>
+          {(connectionsQuery.data?.gmail.scopes?.length ?? 0) > 0 && (
+            <span className="text-fg-muted">
+              Scopes: {connectionsQuery.data!.gmail.scopes!.join(', ')}
+            </span>
+          )}
         </div>
         <form
           className="grid grid-cols-1 gap-3 sm:grid-cols-2"
@@ -1179,13 +1195,338 @@ export function SettingsPage() {
             onChange={(e) => setGmailAppPassword(e.target.value)}
             placeholder="xxxx xxxx xxxx xxxx"
           />
-          <div className="sm:col-span-2">
+          <div className="flex flex-wrap gap-2 sm:col-span-2">
             <Button type="submit" size="sm" loading={gmailMutation.isPending}>
-              Test & Save Gmail Connection
+              Test & Save App Password
             </Button>
+            {connectionsQuery.data?.gmail.configured && (
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                loading={gmailMutation.isPending}
+                onClick={() => gmailMutation.mutate({})}
+              >
+                Test Existing Connection
+              </Button>
+            )}
           </div>
         </form>
+
+        <details className="mt-4 border-t border-border pt-3 text-xs">
+          <summary className="cursor-pointer font-medium text-fg-muted hover:text-fg">
+            Optional: Connect via Gmail API OAuth2
+          </summary>
+          <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-3">
+            <Input
+              label="OAuth Client ID"
+              value={oauthClientId}
+              onChange={(e) => setOauthClientId(e.target.value)}
+              placeholder="12345.apps.googleusercontent.com"
+            />
+            <Input
+              label="OAuth Client Secret"
+              type="password"
+              value={oauthClientSecret}
+              onChange={(e) => setOauthClientSecret(e.target.value)}
+            />
+            <Input
+              label="Redirect URI"
+              value={oauthRedirectUri}
+              onChange={(e) => setOauthRedirectUri(e.target.value)}
+            />
+            <div className="flex flex-wrap items-end gap-2 sm:col-span-3">
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                disabled={!oauthClientId.trim() || !oauthClientSecret.trim()}
+                onClick={async () => {
+                  const res = await apiClient.getGmailOAuthUrl({
+                    clientId: oauthClientId.trim(),
+                    clientSecret: oauthClientSecret.trim(),
+                    redirectUri: oauthRedirectUri.trim(),
+                  });
+                  setOauthUrl(res.url);
+                }}
+              >
+                Generate Consent URL
+              </Button>
+              {oauthUrl && (
+                <a
+                  href={oauthUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-accent underline"
+                >
+                  Open Google Consent Page
+                </a>
+              )}
+            </div>
+            <div className="flex items-end gap-2 sm:col-span-3">
+              <div className="flex-1">
+                <Input
+                  label="Authorization Code"
+                  value={oauthCode}
+                  onChange={(e) => setOauthCode(e.target.value)}
+                  placeholder="Paste code from redirect URL..."
+                />
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                disabled={!oauthCode.trim()}
+                onClick={async () => {
+                  const res = await apiClient.completeGmailOAuth({
+                    code: oauthCode.trim(),
+                    clientId: oauthClientId.trim(),
+                    clientSecret: oauthClientSecret.trim(),
+                    redirectUri: oauthRedirectUri.trim(),
+                  });
+                  setOauthCode('');
+                  void queryClient.invalidateQueries({ queryKey: ['connections'] });
+                  pushToast({ title: `Gmail OAuth2 connected (${res.user})`, variant: 'success' });
+                }}
+              >
+                Complete OAuth2
+              </Button>
+            </div>
+          </div>
+        </details>
       </Card>
+
+      {prefs &&
+        (() => {
+          const mailPrefs = resolveMailPreferences(prefs);
+          return (
+            <Card
+              title="Mail Writing & Outreach Guardrails"
+              description="Controls draft vs send mode, daily send cap, per-domain cooldown, active hours, tone, signature, and eligible contact types."
+            >
+              <div className="space-y-4 text-xs">
+                <div className="flex items-center justify-between gap-4">
+                  <div>
+                    <p className="text-sm font-medium">Direct Gmail Sending Mode (Opt-In)</p>
+                    <p className="text-xs text-fg-muted">
+                      When OFF (default), jobpilot only saves Gmail drafts. When ON, explicitly
+                      approved emails can be sent from your Gmail account.
+                    </p>
+                  </div>
+                  <Switch
+                    checked={mailPrefs.mailSendMode === 'send'}
+                    onCheckedChange={(checked) => {
+                      if (checked) {
+                        setMailSendConfirmOpen(true);
+                      } else {
+                        savePrefsMutation.mutate({ ...prefs, mailSendMode: 'draft' });
+                      }
+                    }}
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 border-t border-border pt-4 sm:grid-cols-3">
+                  <Input
+                    label={`Daily Send Cap (max ${MAX_DAILY_OUTREACH_SEND_CAP})`}
+                    type="number"
+                    min={0}
+                    max={MAX_DAILY_OUTREACH_SEND_CAP}
+                    value={String(mailPrefs.dailyOutreachCap)}
+                    onChange={(e) =>
+                      savePrefsMutation.mutate({
+                        ...prefs,
+                        dailyOutreachCap: Math.max(
+                          0,
+                          Math.min(MAX_DAILY_OUTREACH_SEND_CAP, Number(e.target.value) || 0),
+                        ),
+                      })
+                    }
+                  />
+                  <Input
+                    label="Per-Domain Interval (days)"
+                    type="number"
+                    min={0}
+                    max={90}
+                    value={String(mailPrefs.mailDomainCooldownDays)}
+                    onChange={(e) =>
+                      savePrefsMutation.mutate({
+                        ...prefs,
+                        mailDomainCooldownDays: Math.max(
+                          0,
+                          Math.min(90, Number(e.target.value) || 0),
+                        ),
+                      })
+                    }
+                  />
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-fg">
+                      Default Email Tone
+                    </label>
+                    <select
+                      aria-label="Default email tone"
+                      value={mailPrefs.mailTone}
+                      onChange={(e) =>
+                        savePrefsMutation.mutate({
+                          ...prefs,
+                          mailTone: e.target.value as OutreachTone,
+                        })
+                      }
+                      className="h-9 w-full rounded-sm border border-border bg-surface px-2 text-xs text-fg"
+                    >
+                      <option value="concise">Concise</option>
+                      <option value="formal">Formal</option>
+                      <option value="friendly">Friendly</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-4 border-t border-border pt-4">
+                  <div>
+                    <p className="text-sm font-medium">Mail Active Sending Window (optional)</p>
+                    <p className="text-xs text-fg-muted">
+                      Restrict outgoing email sends to local hours (0–24). Leave blank to allow
+                      anytime.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <input
+                      aria-label="Mail active hours start"
+                      type="number"
+                      min={0}
+                      max={23}
+                      placeholder="9"
+                      value={mailPrefs.mailActiveHoursStart ?? ''}
+                      onChange={(e) => {
+                        const val = e.target.value.trim();
+                        savePrefsMutation.mutate({
+                          ...prefs,
+                          mailActiveHoursStart:
+                            val === '' ? null : Math.max(0, Math.min(23, Number(val))),
+                        });
+                      }}
+                      className="h-8 w-16 rounded-sm border border-border bg-surface px-2 text-sm text-fg"
+                    />
+                    <span>to</span>
+                    <input
+                      aria-label="Mail active hours end"
+                      type="number"
+                      min={1}
+                      max={24}
+                      placeholder="18"
+                      value={mailPrefs.mailActiveHoursEnd ?? ''}
+                      onChange={(e) => {
+                        const val = e.target.value.trim();
+                        savePrefsMutation.mutate({
+                          ...prefs,
+                          mailActiveHoursEnd:
+                            val === '' ? null : Math.max(1, Math.min(24, Number(val))),
+                        });
+                      }}
+                      className="h-8 w-16 rounded-sm border border-border bg-surface px-2 text-sm text-fg"
+                    />
+                  </div>
+                </div>
+
+                <div className="space-y-2 border-t border-border pt-4">
+                  <p className="text-sm font-medium">Default Eligible Contact Types</p>
+                  <div className="flex flex-wrap gap-3">
+                    {CONTACT_TYPES.map((ct) => {
+                      const checked = mailPrefs.mailEligibleContactTypes.includes(ct);
+                      return (
+                        <label key={ct} className="flex items-center gap-1.5">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={(e) => {
+                              const next = e.target.checked
+                                ? Array.from(new Set([...mailPrefs.mailEligibleContactTypes, ct]))
+                                : mailPrefs.mailEligibleContactTypes.filter((x) => x !== ct);
+                              if (next.length > 0) {
+                                savePrefsMutation.mutate({
+                                  ...prefs,
+                                  mailEligibleContactTypes: next as ContactType[],
+                                });
+                              }
+                            }}
+                          />
+                          <span>{ct}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 border-t border-border pt-4 sm:grid-cols-2">
+                  <Input
+                    label="Custom Email Signature (optional)"
+                    value={mailPrefs.mailSignature}
+                    onChange={(e) =>
+                      savePrefsMutation.mutate({ ...prefs, mailSignature: e.target.value })
+                    }
+                    placeholder="Leave blank to auto-build from Profile"
+                  />
+                  <div className="flex flex-wrap items-center gap-4 pt-4">
+                    <label className="flex items-center gap-1.5">
+                      <input
+                        type="checkbox"
+                        checked={mailPrefs.mailIncludePhone}
+                        onChange={(e) =>
+                          savePrefsMutation.mutate({ ...prefs, mailIncludePhone: e.target.checked })
+                        }
+                      />
+                      <span>Include phone in signature</span>
+                    </label>
+                    <label className="flex items-center gap-1.5">
+                      <input
+                        type="checkbox"
+                        checked={mailPrefs.mailIncludeLinkedIn}
+                        onChange={(e) =>
+                          savePrefsMutation.mutate({
+                            ...prefs,
+                            mailIncludeLinkedIn: e.target.checked,
+                          })
+                        }
+                      />
+                      <span>Include LinkedIn in signature</span>
+                    </label>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-4 border-t border-border pt-4">
+                  <div className="flex items-center gap-3">
+                    <Switch
+                      checked={mailPrefs.mailFollowUpEnabled}
+                      onCheckedChange={(mailFollowUpEnabled) =>
+                        savePrefsMutation.mutate({ ...prefs, mailFollowUpEnabled })
+                      }
+                    />
+                    <div>
+                      <p className="text-sm font-medium">Single Polite Follow-Up Draft</p>
+                      <p className="text-xs text-fg-muted">
+                        Drafts at most 1 follow-up if no reply arrives (never auto-sent).
+                      </p>
+                    </div>
+                  </div>
+                  <Input
+                    label="Wait Days"
+                    type="number"
+                    min={1}
+                    max={30}
+                    value={String(mailPrefs.mailFollowUpWaitDays)}
+                    onChange={(e) =>
+                      savePrefsMutation.mutate({
+                        ...prefs,
+                        mailFollowUpWaitDays: Math.max(
+                          1,
+                          Math.min(30, Number(e.target.value) || 7),
+                        ),
+                      })
+                    }
+                  />
+                </div>
+              </div>
+            </Card>
+          );
+        })()}
 
       <Card
         title="Persistent Browser Profile (Manual One-Time Logins)"
@@ -1349,6 +1690,19 @@ export function SettingsPage() {
         description="Automated access to Naukri may violate Naukri's Terms of Service and carries account-restriction risk. jobpilot restricts this module to job search/detail pages with daily caps and polite pacing. Enable only if you accept this responsibility."
         confirmLabel="Enable at My Own Risk"
         onConfirm={() => naukriMutation.mutate(true)}
+      />
+
+      <ConfirmDialog
+        open={mailSendConfirmOpen}
+        onOpenChange={setMailSendConfirmOpen}
+        title="Enable Direct Gmail Sending?"
+        description="When enabled, emails that you explicitly approve (and whose content has not changed since approval) can be sent from your Gmail account within daily caps and domain cooldowns."
+        confirmLabel="Enable Send Mode"
+        onConfirm={() => {
+          if (prefs) {
+            savePrefsMutation.mutate({ ...prefs, mailSendMode: 'send' });
+          }
+        }}
       />
 
       <ConfirmDialog

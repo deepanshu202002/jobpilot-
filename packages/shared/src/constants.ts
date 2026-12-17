@@ -34,6 +34,19 @@ export const EMPLOYMENT_TYPES = [
 
 export const MATCH_DECISION_BANDS = ['apply', 'review', 'reject'] as const;
 
+export const MATCH_TIERS = ['direct', 'adjacent', 'discovery', 'low'] as const;
+export type MatchTier = (typeof MATCH_TIERS)[number];
+
+export const RETRIEVAL_STRATEGIES = [
+  'exact_skill',
+  'semantic_embedding',
+  'related_skill',
+  'responsibility_similarity',
+  'title_expansion',
+  'transferable_skill',
+  'project_to_job',
+] as const;
+
 export const FACT_KINDS = [
   'experience',
   'project',
@@ -57,11 +70,62 @@ export const EMAIL_CLASSIFICATIONS = [
   'interview',
   'assessment',
   'rejection',
+  'bounce',
+  'unsubscribe',
   'alert',
   'other',
 ] as const;
 
-export const OUTREACH_STATUSES = ['drafted', 'approved', 'sent', 'discarded'] as const;
+export const CONTACT_TYPES = [
+  'application_inbox',
+  'named_recruiter',
+  'generic_info',
+  'personal',
+] as const;
+
+export const CONTACT_MX_STATUSES = ['unverified', 'syntax_ok', 'mx_valid', 'invalid'] as const;
+
+export const CONTACT_CONFIDENCE_LEVELS = ['high', 'medium', 'low'] as const;
+
+export const CONTACT_STATUSES = ['active', 'unconfirmed', 'suppressed', 'invalid'] as const;
+
+export const OUTREACH_KINDS = ['application', 'follow_up', 'reply'] as const;
+
+export const OUTREACH_TONES = ['formal', 'friendly', 'concise'] as const;
+
+export const OUTREACH_STATUSES = [
+  'drafted',
+  'pending_approval',
+  'approved',
+  'sending',
+  'sent',
+  'bounced',
+  'replied',
+  'suppressed',
+  'failed',
+  'discarded',
+] as const;
+
+export const OUTREACH_EVENT_TYPES = [
+  'drafted',
+  'approved',
+  'sent',
+  'bounced',
+  'replied',
+  'suppressed',
+  'failed',
+  'discarded',
+] as const;
+
+export const SUPPRESSION_REASONS = [
+  'bounce',
+  'unsubscribe',
+  'user_blocked',
+  'company_blocked',
+  'invalid',
+] as const;
+
+export const MAX_DAILY_OUTREACH_SEND_CAP = 25;
 
 export const AUDIT_ACTORS = ['system', 'agent', 'user'] as const;
 

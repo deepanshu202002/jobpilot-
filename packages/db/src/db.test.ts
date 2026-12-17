@@ -4,7 +4,9 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   ApprovalRepository,
+  ContactsRepository,
   JobRepository,
+  MailRepository,
   ProfileRepository,
   ProviderRepository,
   RunRepository,
@@ -79,7 +81,7 @@ describe('@jobpilot/db', () => {
         title: 'Senior AI Engineer',
         location: 'Remote',
         remote: true,
-        description: 'Build production LLM systems',
+        description: 'Build production LLM systems with Python, FastAPI, RAG, and Playwright.',
         dedupeHash: 'hash-acme-1',
       });
       expect(first.inserted).toBe(true);
@@ -92,11 +94,73 @@ describe('@jobpilot/db', () => {
         title: 'Senior AI Engineer',
         location: 'Remote',
         remote: true,
-        description: 'Build production LLM systems',
+        description: 'Build production LLM systems with Python, FastAPI, RAG, and Playwright.',
         dedupeHash: 'hash-acme-1',
       });
       expect(dup.inserted).toBe(false);
       expect(dup.job.id).toBe(first.job.id);
+
+      // Cross-portal listing for same role should collapse and preserve alternate portal link
+      const crossPortal = jobRepo.upsertByDedupeHash({
+        source: 'linkedin',
+        externalId: 'li-99',
+        url: 'https://www.linkedin.com/jobs/view/99',
+        company: 'Acme AI',
+        title: 'Senior AI Engineer - Remote',
+        location: 'Remote, India',
+        remote: true,
+        description:
+          'Build production LLM systems with Python, FastAPI, RAG, and Playwright automation.',
+        dedupeHash: 'hash-li-99',
+      });
+      expect(crossPortal.inserted).toBe(false);
+      expect(crossPortal.job.id).toBe(first.job.id);
+      expect(crossPortal.job.alternateLinks).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            source: 'linkedin',
+            url: 'https://www.linkedin.com/jobs/view/99',
+          }),
+        ]),
+      );
+
+      // Different position at same company MUST NOT merge
+      const distinctRole = jobRepo.upsertByDedupeHash({
+        source: 'linkedin',
+        externalId: 'li-100',
+        url: 'https://www.linkedin.com/jobs/view/100',
+        company: 'Acme AI',
+        title: 'Financial Controller',
+        location: 'Mumbai',
+        remote: false,
+        description: 'Manage IFRS financial reporting, audit controls, and treasury operations.',
+        dedupeHash: 'hash-li-100',
+      });
+      expect(distinctRole.inserted).toBe(true);
+      expect(distinctRole.job.id).not.toBe(first.job.id);
+
+      // Prioritized matching queue returns freshly ingested IDs before older backlog rows
+      const prioritized = jobRepo.listPrioritizedForMatching([distinctRole.job.id], 5);
+      expect(prioritized[0]?.id).toBe(distinctRole.job.id);
+
+      // Experience filter works cleanly across scored & unscored jobs
+      const fresherJob = jobRepo.upsertByDedupeHash({
+        source: 'stub',
+        externalId: 'exp-0-1',
+        url: 'https://example.com/jobs/exp-0-1',
+        company: 'EntryCorp',
+        title: 'Junior QA Engineer',
+        location: 'Bengaluru',
+        remote: true,
+        description: 'Open to freshers, 0-1 years of testing experience required.',
+        dedupeHash: 'hash-entry-1',
+      });
+      expect(fresherJob.inserted).toBe(true);
+      const onlyFresher = jobRepo.list({ expRange: 'fresher' });
+      expect(onlyFresher.items.some((j) => j.id === fresherJob.job.id)).toBe(true);
+      expect(onlyFresher.items.some((j) => j.id === first.job.id)).toBe(false);
+      const onlyEightPlus = jobRepo.list({ expRange: '8_plus' });
+      expect(onlyEightPlus.items.some((j) => j.id === fresherJob.job.id)).toBe(false);
 
       const oldPostedRecentFetch = jobRepo.upsertByDedupeHash({
         source: 'lever',
@@ -222,11 +286,73 @@ describe('@jobpilot/db', () => {
       });
       expect(runRepo.listAuditLogs({ runId: run.id })).toHaveLength(1);
 
+      const contactsRepo = new ContactsRepository(handle.db);
+      const company = contactsRepo.upsertCompany({
+        name: 'Acme AI Inc.',
+        domain: 'acme.ai',
+        careersUrl: 'https://acme.ai/careers',
+        contextFacts: [
+          {
+            id: 'cf-1',
+            text: 'Acme AI builds enterprise LLM tooling.',
+            sourceUrl: 'https://acme.ai/about',
+            fetchedAt: new Date().toISOString(),
+          },
+        ],
+      });
+      expect(company.normName).toBe('acme ai');
+
+      const contact = contactsRepo.upsertContact({
+        companyId: company.id,
+        companyName: 'Acme AI',
+        jobId: first.job.id,
+        email: 'jobs@acme.ai',
+        type: 'application_inbox',
+        sourceUrl: 'https://acme.ai/careers',
+        sourceSnippet: 'Send your CV to jobs@acme.ai',
+        verifiedMx: 'mx_valid',
+        roleBased: true,
+        domainMatch: true,
+        confidence: 'high',
+        confidenceScore: 0.95,
+        reason: 'Application inbox found on official careers page with valid MX.',
+        status: 'active',
+      });
+      expect(contactsRepo.listContactsForJob(first.job.id, 'Acme AI')).toHaveLength(1);
+
+      const mailRepo = new MailRepository(handle.db);
+      const tpl = mailRepo.createTemplate({
+        roleTag: 'AI Engineer',
+        subjectTemplate: 'Application for {{role}} at {{company}}',
+        bodyTemplate: 'Hi {{company}}, {{project_highlight}}',
+        tone: 'concise',
+        kind: 'application',
+        variables: ['role', 'company', 'project_highlight'],
+      });
+      expect(tpl.tone).toBe('concise');
+
+      const draft = mailRepo.createOutreach({
+        jobId: first.job.id,
+        companyId: company.id,
+        contactId: contact.id,
+        toEmail: 'jobs@acme.ai',
+        templateId: tpl.id,
+        subject: 'Application for Senior AI Engineer at Acme AI',
+        body: 'Hello Acme AI team.',
+        status: 'drafted',
+      });
+      mailRepo.addOutreachEvent(draft.id, 'drafted', { actor: 'agent' });
+      expect(mailRepo.listOutreachEvents(draft.id)).toHaveLength(1);
+
+      contactsRepo.addSuppression({ emailOrDomain: 'jobs@acme.ai', reason: 'bounce' });
+      expect(contactsRepo.isEmailSuppressed('jobs@acme.ai').suppressed).toBe(true);
+      expect(contactsRepo.getContactById(contact.id)?.status).toBe('suppressed');
+
       const backupPath = await handle.backup(path.join(tmpDir, 'backups'), 'test');
       expect(fs.existsSync(backupPath)).toBe(true);
 
       const exported = exportAllData(handle.db);
-      expect((exported.jobs as unknown[]).length).toBe(2);
+      expect((exported.jobs as unknown[]).length).toBe(4);
 
       wipeAllData(handle.db);
       expect(jobRepo.list().total).toBe(0);

@@ -88,6 +88,9 @@ importers:
       '@jobpilot/channels':
         specifier: workspace:*
         version: link:../../packages/channels
+      '@jobpilot/contacts':
+        specifier: workspace:*
+        version: link:../../packages/contacts
       '@jobpilot/core':
         specifier: workspace:*
         version: link:../../packages/core
@@ -310,6 +313,24 @@ importers:
         specifier: ^3.24.1
         version: 3.25.76
 
+  packages/contacts:
+    dependencies:
+      '@jobpilot/core':
+        specifier: workspace:*
+        version: link:../core
+      '@jobpilot/db':
+        specifier: workspace:*
+        version: link:../db
+      '@jobpilot/shared':
+        specifier: workspace:*
+        version: link:../shared
+      '@jobpilot/sources':
+        specifier: workspace:*
+        version: link:../sources
+      zod:
+        specifier: ^3.24.1
+        version: 3.25.76
+
   packages/core:
     dependencies:
       '@jobpilot/shared':
@@ -389,6 +410,9 @@ importers:
       '@jobpilot/channels':
         specifier: workspace:*
         version: link:../channels
+      '@jobpilot/contacts':
+        specifier: workspace:*
+        version: link:../contacts
       '@jobpilot/core':
         specifier: workspace:*
         version: link:../core
@@ -407,6 +431,9 @@ importers:
       '@jobpilot/sources':
         specifier: workspace:*
         version: link:../sources
+      '@jobpilot/tailor':
+        specifier: workspace:*
+        version: link:../tailor
       googleapis:
         specifier: ^144.0.0
         version: 144.0.0

@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   PROVIDER_PRESETS,
   ValidationError,
+  inferJobExperienceMeta,
+  matchesExperienceFilter,
   matchesLocationFilter,
   profilePreferencesSchema,
   toErrorEnvelope,
@@ -41,5 +43,40 @@ describe('@jobpilot/shared', () => {
     expect(matchesLocationFilter('Chennai', false, 'India')).toBe(true);
     expect(matchesLocationFilter('San Francisco, CA', false, 'India')).toBe(false);
     expect(matchesLocationFilter('Chennai', false, 'Bengaluru, Chennai')).toBe(true);
+  });
+
+  it('infers job experience ranges and filters jobs by experience brackets', () => {
+    const fresherMeta = inferJobExperienceMeta({
+      title: 'Graduate Software Engineer',
+      description: 'Freshers welcome. 0-1 years of experience building React apps.',
+    });
+    expect(fresherMeta.minYears).toBe(0);
+    expect(fresherMeta.maxYears).toBe(1);
+    expect(matchesExperienceFilter(fresherMeta, { expRange: 'fresher' })).toBe(true);
+    expect(matchesExperienceFilter(fresherMeta, { expRange: '0_1' })).toBe(true);
+    expect(matchesExperienceFilter(fresherMeta, { expRange: '3_5' })).toBe(false);
+
+    const midMeta = inferJobExperienceMeta({
+      title: 'Backend Engineer',
+      description: 'Requires 3-5 years of experience in Node.js and PostgreSQL.',
+    });
+    expect(matchesExperienceFilter(midMeta, { expRange: '3_5' })).toBe(true);
+    expect(matchesExperienceFilter(midMeta, { expRange: '0_1' })).toBe(false);
+    expect(matchesExperienceFilter(midMeta, { maxExpYears: 2 })).toBe(false);
+    expect(matchesExperienceFilter(midMeta, { maxExpYears: 4 })).toBe(true);
+
+    const seniorOpenMeta = inferJobExperienceMeta({
+      title: 'Senior Platform Engineer',
+      description: '5+ years of distributed systems experience required.',
+    });
+    expect(matchesExperienceFilter(seniorOpenMeta, { expRange: '5_8' })).toBe(true);
+    expect(matchesExperienceFilter(seniorOpenMeta, { expRange: '1_3' })).toBe(false);
+
+    const unspecifiedMeta = inferJobExperienceMeta({
+      title: 'Software Developer',
+      description: 'Build web products with a collaborative engineering team.',
+    });
+    expect(matchesExperienceFilter(unspecifiedMeta, { expRange: 'unspecified' })).toBe(true);
+    expect(matchesExperienceFilter(unspecifiedMeta, { expRange: '1_3' })).toBe(false);
   });
 });

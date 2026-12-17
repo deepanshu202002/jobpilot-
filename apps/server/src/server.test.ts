@@ -284,5 +284,55 @@ describe('@jobpilot/server', () => {
     const emailsRes = await agent.get('/api/emails');
     expect(emailsRes.status).toBe(200);
     expect(emailsRes.body.dailySummary).toContain('jobpilot Daily Summary');
+
+    // Contacts, suppression, outreach edit/approval/send guard, and document preview
+    const manualContact = await agent.post('/api/contacts').send({
+      companyName: 'Acme AI',
+      jobId: seededJob.job.id,
+      email: 'talent@acme.ai',
+      name: 'Alice',
+    });
+    expect(manualContact.status).toBe(201);
+    expect(manualContact.body.contact.sourceUrl).toBe('manual://user-entered');
+
+    const jobContacts = await agent.get(`/api/jobs/${seededJob.job.id}/contacts`);
+    expect(jobContacts.status).toBe(200);
+    expect(
+      jobContacts.body.contacts.some((c: { email: string }) => c.email === 'talent@acme.ai'),
+    ).toBe(true);
+
+    const outId = outRes.body.outreach.id as string;
+    const patchOut = await agent.patch(`/api/outreach/${outId}`).send({
+      subject: 'Updated Application for AI Engineer',
+      body: 'Hi Team, sharing my distributed RAG retrieval work at Acme Corp (2024).',
+    });
+    expect(patchOut.status).toBe(200);
+    expect(patchOut.body.outreach.subject).toBe('Updated Application for AI Engineer');
+
+    const reqOutApp = await agent.post(`/api/outreach/${outId}/request-approval`).send({});
+    expect(reqOutApp.status).toBe(200);
+    expect(reqOutApp.body.outreach.status).toBe('pending_approval');
+
+    const decideOut = await agent
+      .post(`/api/outreach/${outId}/decide`)
+      .send({ decision: 'approved' });
+    expect(decideOut.status).toBe(200);
+    expect(decideOut.body.outreach.status).toBe('approved');
+
+    // Sending is blocked by default draft-only mode
+    const blockedSend = await agent.post(`/api/outreach/${outId}/send`).send({});
+    expect(blockedSend.status).toBe(403);
+
+    // Suppression CRUD
+    const supAdd = await agent.post('/api/suppression').send({
+      emailOrDomain: 'spam@example.org',
+      reason: 'user_blocked',
+    });
+    expect(supAdd.status).toBe(201);
+    const supList = await agent.get('/api/suppression');
+    expect(supList.status).toBe(200);
+    expect(supList.body.entries).toHaveLength(1);
+    const supDel = await agent.delete(`/api/suppression/${supAdd.body.entry.id}`);
+    expect(supDel.status).toBe(200);
   });
 });

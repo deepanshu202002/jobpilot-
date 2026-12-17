@@ -3,10 +3,14 @@ import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tansta
 import { ExternalLink, SlidersHorizontal } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import {
+  type ExperienceFilterRange,
   JOB_STATUSES,
   MATCH_DECISION_BANDS,
+  MATCH_TIERS,
   SENIORITY_LEVELS,
   type JobStatus,
+  type MatchTier,
+  inferJobExperienceMeta,
   isLocationRejectedJob,
 } from '@jobpilot/shared';
 import { apiClient } from '../api/client.js';
@@ -43,7 +47,9 @@ export function JobsPage() {
     'all',
   );
   const [seniorityFilter, setSeniorityFilter] = useState('all');
+  const [expRangeFilter, setExpRangeFilter] = useState<ExperienceFilterRange>('all');
   const [bandFilter, setBandFilter] = useState<'' | 'apply' | 'review' | 'reject'>('');
+  const [matchTierFilter, setMatchTierFilter] = useState<'' | MatchTier>('');
   const [selectedPortals, setSelectedPortals] = useState<string[]>([]);
   const [foundTimeline, setFoundTimeline] = useState<TimelineFilterValue>(EMPTY_TIMELINE_FILTER);
   const [listedTimeline, setListedTimeline] = useState<TimelineFilterValue>(EMPTY_TIMELINE_FILTER);
@@ -95,7 +101,9 @@ export function JobsPage() {
         status,
         gateFilter,
         seniorityFilter,
+        expRangeFilter,
         bandFilter,
+        matchTierFilter,
         selectedPortals,
         foundTimeline,
         listedTimeline,
@@ -114,7 +122,9 @@ export function JobsPage() {
         status: status || undefined,
         gate: gateFilter !== 'all' ? gateFilter : undefined,
         seniority: seniorityFilter !== 'all' ? seniorityFilter : undefined,
+        expRange: expRangeFilter !== 'all' ? expRangeFilter : undefined,
         band: bandFilter || undefined,
+        matchTier: matchTierFilter || undefined,
         source: selectedPortals.length > 0 ? selectedPortals.join(',') : undefined,
         fetchedFrom: foundBounds.from,
         fetchedTo: foundBounds.to,
@@ -222,7 +232,9 @@ export function JobsPage() {
     status ||
     gateFilter !== 'all' ||
     seniorityFilter !== 'all' ||
+    expRangeFilter !== 'all' ||
     bandFilter ||
+    matchTierFilter ||
     selectedPortals.length > 0 ||
     isTimelineFilterActive(foundTimeline) ||
     isTimelineFilterActive(listedTimeline) ||
@@ -539,7 +551,9 @@ export function JobsPage() {
                 setStatus('');
                 setGateFilter('all');
                 setSeniorityFilter('all');
+                setExpRangeFilter('all');
                 setBandFilter('');
+                setMatchTierFilter('');
                 setSelectedPortals([]);
                 setFoundTimeline(EMPTY_TIMELINE_FILTER);
                 setListedTimeline(EMPTY_TIMELINE_FILTER);
@@ -691,7 +705,25 @@ export function JobsPage() {
             }}
           />
         </div>
-        <div className="mt-3 grid grid-cols-1 gap-3 border-t border-border pt-3 sm:grid-cols-3">
+        <div className="mt-3 grid grid-cols-1 gap-3 border-t border-border pt-3 sm:grid-cols-2 lg:grid-cols-5">
+          <select
+            aria-label="Filter by required experience"
+            value={expRangeFilter}
+            onChange={(e) => {
+              setExpRangeFilter(e.target.value as ExperienceFilterRange);
+              setPage(1);
+            }}
+            className="h-9 rounded-sm border border-border bg-surface px-3 text-sm text-fg"
+          >
+            <option value="all">Exp: All</option>
+            <option value="fresher">Fresher / Intern (0–1 yr)</option>
+            <option value="0_1">0–1 years</option>
+            <option value="1_3">1–3 years</option>
+            <option value="3_5">3–5 years</option>
+            <option value="5_8">5–8 years</option>
+            <option value="8_plus">8+ years</option>
+            <option value="unspecified">Exp: Not specified</option>
+          </select>
           <select
             aria-label="Filter by gate result"
             value={gateFilter}
@@ -738,6 +770,22 @@ export function JobsPage() {
               </option>
             ))}
           </select>
+          <select
+            aria-label="Filter by match tier"
+            value={matchTierFilter}
+            onChange={(e) => {
+              setMatchTierFilter(e.target.value as '' | MatchTier);
+              setPage(1);
+            }}
+            className="h-9 rounded-sm border border-border bg-surface px-3 text-sm text-fg"
+          >
+            <option value="">Match Tier: All</option>
+            {MATCH_TIERS.map((t) => (
+              <option key={t} value={t}>
+                Tier: {t}
+              </option>
+            ))}
+          </select>
         </div>
       </Card>
 
@@ -748,92 +796,118 @@ export function JobsPage() {
         />
       ) : (
         <div className="space-y-2">
-          {items.map((job) => (
-            <div
-              key={job.id}
-              className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-border bg-surface p-4"
-            >
-              <div className="flex min-w-0 items-center gap-3">
-                <ScoreRing score={job.latestScore?.score} />
-                <div className="min-w-0">
-                  <Link
-                    to={`/jobs/${job.id}`}
-                    className="block truncate text-sm font-semibold text-fg hover:text-accent"
-                  >
-                    {job.title}
-                  </Link>
-                  <p className="text-xs text-fg-muted">
-                    {job.company} · {job.location || 'Unspecified'} {job.remote ? '· Remote' : ''}
-                    {' · '}Listed:{' '}
-                    {job.postedAt ? new Date(job.postedAt).toLocaleDateString() : 'Unknown'}
-                    {' · '}Found: {new Date(job.fetchedAt).toLocaleDateString()}
-                  </p>
-                  {job.latestScore?.hardMismatches && job.latestScore.hardMismatches.length > 0 && (
-                    <p className="mt-0.5 truncate text-[11px] text-warning">
-                      Filtered out: {job.latestScore.hardMismatches[0]}
+          {items.map((job) => {
+            const expMeta = inferJobExperienceMeta(job, job.latestScore?.requirements);
+            return (
+              <div
+                key={job.id}
+                className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-border bg-surface p-4"
+              >
+                <div className="flex min-w-0 items-center gap-3">
+                  <ScoreRing score={job.latestScore?.score} />
+                  <div className="min-w-0">
+                    <Link
+                      to={`/jobs/${job.id}`}
+                      className="block truncate text-sm font-semibold text-fg hover:text-accent"
+                    >
+                      {job.title}
+                    </Link>
+                    <p className="text-xs text-fg-muted">
+                      {job.company} · {job.location || 'Unspecified'} {job.remote ? '· Remote' : ''}
+                      {expMeta.label ? ` · Exp: ${expMeta.label}` : ''}
+                      {' · '}Listed:{' '}
+                      {job.postedAt ? new Date(job.postedAt).toLocaleDateString() : 'Unknown'}
+                      {' · '}Found: {new Date(job.fetchedAt).toLocaleDateString()}
                     </p>
-                  )}
+                    {job.latestScore?.matchExplanation?.summary && (
+                      <p className="mt-0.5 line-clamp-1 text-xs text-fg-muted">
+                        {job.latestScore.matchExplanation.summary}
+                      </p>
+                    )}
+                    {job.latestScore?.hardMismatches &&
+                      job.latestScore.hardMismatches.length > 0 && (
+                        <p className="mt-0.5 truncate text-[11px] text-warning">
+                          Filtered out: {job.latestScore.hardMismatches[0]}
+                        </p>
+                      )}
+                  </div>
                 </div>
-              </div>
 
-              <div className="flex items-center gap-2">
-                <Badge variant="neutral">{job.source}</Badge>
-                {job.latestScore?.subScores?.decision && (
+                <div className="flex items-center gap-2">
+                  <Badge variant="neutral">{job.source}</Badge>
+                  {job.latestScore?.subScores?.decision && (
+                    <Badge
+                      variant={
+                        job.latestScore.subScores.decision === 'apply'
+                          ? 'success'
+                          : job.latestScore.subScores.decision === 'review'
+                            ? 'warning'
+                            : 'neutral'
+                      }
+                    >
+                      {job.latestScore.subScores.decision}
+                    </Badge>
+                  )}
+                  {job.latestScore?.subScores?.matchTier && (
+                    <Badge
+                      variant={
+                        job.latestScore.subScores.matchTier === 'direct'
+                          ? 'info'
+                          : job.latestScore.subScores.matchTier === 'adjacent'
+                            ? 'warning'
+                            : 'neutral'
+                      }
+                    >
+                      {job.latestScore.subScores.matchTier}
+                    </Badge>
+                  )}
+                  {(job.alternateLinks?.length ?? 0) > 0 && (
+                    <Badge variant="neutral">+{job.alternateLinks!.length} portal</Badge>
+                  )}
                   <Badge
                     variant={
-                      job.latestScore.subScores.decision === 'apply'
+                      job.status === 'scored' || job.status === 'applied'
                         ? 'success'
-                        : job.latestScore.subScores.decision === 'review'
-                          ? 'warning'
-                          : 'neutral'
+                        : job.status === 'rejected_gate'
+                          ? 'danger'
+                          : job.status === 'below_threshold' || job.status === 'skipped'
+                            ? 'neutral'
+                            : 'info'
                     }
                   >
-                    {job.latestScore.subScores.decision}
+                    {job.status}
                   </Badge>
-                )}
-                <Badge
-                  variant={
-                    job.status === 'scored' || job.status === 'applied'
-                      ? 'success'
-                      : job.status === 'rejected_gate'
-                        ? 'danger'
-                        : job.status === 'below_threshold' || job.status === 'skipped'
-                          ? 'neutral'
-                          : 'info'
-                  }
-                >
-                  {job.status}
-                </Badge>
-                {job.status !== 'pending_approval' &&
-                  job.status !== 'approved' &&
-                  job.status !== 'applied' &&
-                  (isLocationRejectedJob(job.status, job.latestScore) ||
-                    job.status === 'scored' ||
-                    job.status === 'below_threshold') && (
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      loading={
-                        requestApprovalMutation.isPending &&
-                        requestApprovalMutation.variables === job.id
-                      }
-                      onClick={() => requestApprovalMutation.mutate(job.id)}
-                    >
-                      + Add to Approval
-                    </Button>
-                  )}
-                <a
-                  href={job.url}
-                  target="_blank"
-                  rel="noreferrer"
-                  aria-label="Open external posting"
-                  className="rounded p-1.5 text-fg-muted hover:bg-surface-muted hover:text-fg"
-                >
-                  <ExternalLink className="h-4 w-4" />
-                </a>
+                  {job.status !== 'pending_approval' &&
+                    job.status !== 'approved' &&
+                    job.status !== 'applied' &&
+                    (isLocationRejectedJob(job.status, job.latestScore) ||
+                      job.status === 'scored' ||
+                      job.status === 'below_threshold') && (
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        loading={
+                          requestApprovalMutation.isPending &&
+                          requestApprovalMutation.variables === job.id
+                        }
+                        onClick={() => requestApprovalMutation.mutate(job.id)}
+                      >
+                        + Add to Approval
+                      </Button>
+                    )}
+                  <a
+                    href={job.url}
+                    target="_blank"
+                    rel="noreferrer"
+                    aria-label="Open external posting"
+                    className="rounded p-1.5 text-fg-muted hover:bg-surface-muted hover:text-fg"
+                  >
+                    <ExternalLink className="h-4 w-4" />
+                  </a>
+                </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
 

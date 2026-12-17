@@ -1,14 +1,14 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, ExternalLink, Mail, RefreshCw, SkipForward, Sparkles } from 'lucide-react';
+import { ArrowLeft, ExternalLink, RefreshCw, SkipForward, Sparkles } from 'lucide-react';
 import { Link, useParams } from 'react-router-dom';
 import { isLocationRejectedJob } from '@jobpilot/shared';
 import { apiClient } from '../api/client.js';
+import { WriteEmailPanel } from '../components/WriteEmailPanel.js';
 import { Badge } from '../components/ui/Badge.js';
 import { Button } from '../components/ui/Button.js';
 import { Card } from '../components/ui/Card.js';
 import { DiffViewer } from '../components/ui/DiffViewer.js';
-import { Input } from '../components/ui/Input.js';
 import { PdfPreview } from '../components/ui/PdfPreview.js';
 import { ScoreRing } from '../components/ui/ScoreRing.js';
 import { ErrorState, Skeleton } from '../components/ui/States.js';
@@ -18,7 +18,6 @@ export function JobDetailPage() {
   const { id = '' } = useParams();
   const queryClient = useQueryClient();
   const pushToast = useUiStore((s) => s.pushToast);
-  const [recruiterEmail, setRecruiterEmail] = useState('');
   const [feedbackReason, setFeedbackReason] = useState('');
 
   const jobQuery = useQuery({
@@ -86,28 +85,6 @@ export function JobDetailPage() {
     },
   });
 
-  const outreachMutation = useMutation({
-    mutationFn: () => apiClient.draftOutreach(id, { toEmail: recruiterEmail.trim() }),
-    onSuccess: (res) => {
-      setRecruiterEmail('');
-      void queryClient.invalidateQueries({ queryKey: ['outreach'] });
-      pushToast({
-        title: 'Recruiter outreach drafted',
-        description: res.outreach.gmailDraftId
-          ? `Saved in Gmail Drafts (${res.outreach.gmailDraftId})`
-          : 'Saved locally in Outreach & Mail.',
-        variant: 'success',
-      });
-    },
-    onError: (err) => {
-      pushToast({
-        title: 'Outreach draft failed',
-        description: err instanceof Error ? err.message : 'Error',
-        variant: 'danger',
-      });
-    },
-  });
-
   const feedbackMutation = useMutation({
     mutationFn: (label: 'good_match' | 'wrong_match') =>
       apiClient.submitJobFeedback(id, { label, reason: feedbackReason.trim() }),
@@ -150,6 +127,23 @@ export function JobDetailPage() {
             <p className="text-xs text-fg-muted">
               {job.company} · {job.location} {job.remote ? '· Remote' : ''} · Source: {job.source}
             </p>
+            {(job.alternateLinks?.length ?? 0) > 0 && (
+              <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-fg-muted">
+                <span>Also listed on:</span>
+                {job.alternateLinks!.map((alt) => (
+                  <a
+                    key={alt.url}
+                    href={alt.url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 rounded border border-border px-1.5 py-0.5 text-[11px] text-accent hover:bg-surface-muted"
+                  >
+                    {alt.source}
+                    <ExternalLink className="h-3 w-3" />
+                  </a>
+                ))}
+              </div>
+            )}
           </div>
         </div>
 
@@ -388,6 +382,79 @@ export function JobDetailPage() {
               </div>
             )}
 
+            {latestScore.matchExplanation && (
+              <div className="space-y-2 rounded-sm border border-border bg-surface-muted/30 p-3 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="font-semibold uppercase tracking-wide text-fg-muted">
+                    Why This Job Matches
+                  </h3>
+                  <Badge
+                    variant={
+                      latestScore.matchExplanation.matchTier === 'direct'
+                        ? 'success'
+                        : latestScore.matchExplanation.matchTier === 'adjacent'
+                          ? 'info'
+                          : 'warning'
+                    }
+                  >
+                    {latestScore.matchExplanation.matchTier} match
+                  </Badge>
+                </div>
+                <p className="text-fg">{latestScore.matchExplanation.summary}</p>
+                {latestScore.matchExplanation.directMatchedSkills.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="font-medium text-fg-muted">Direct skills:</span>
+                    {latestScore.matchExplanation.directMatchedSkills.map((s) => (
+                      <Badge key={s} variant="success">
+                        {s}
+                      </Badge>
+                    ))}
+                  </div>
+                )}
+                {latestScore.matchExplanation.transferableSkills.length > 0 && (
+                  <div>
+                    <span className="font-medium text-fg-muted">Transferable skills:</span>
+                    <ul className="mt-1 list-disc space-y-0.5 pl-5 text-fg">
+                      {latestScore.matchExplanation.transferableSkills.map((t, i) => (
+                        <li key={i}>
+                          <strong>{t.candidateSkill}</strong> → {t.targetRequirement}
+                          {t.rationale ? ` (${t.rationale})` : ''}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+                {latestScore.matchExplanation.projectRelevance.length > 0 && (
+                  <div>
+                    <span className="font-medium text-fg-muted">Project evidence:</span>
+                    <ul className="mt-1 list-disc space-y-0.5 pl-5 text-fg">
+                      {latestScore.matchExplanation.projectRelevance.map((p, i) => (
+                        <li key={i}>{p}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+                {latestScore.matchExplanation.missingRequirements.length > 0 && (
+                  <div>
+                    <span className="font-medium text-fg-muted">Gaps / missing:</span>{' '}
+                    <span className="text-fg">
+                      {latestScore.matchExplanation.missingRequirements.join(', ')}
+                    </span>
+                  </div>
+                )}
+                {latestScore.matchExplanation.retrievalStrategies.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                    <span className="text-fg-muted">Retrieved via:</span>
+                    {latestScore.matchExplanation.retrievalStrategies.map((st) => (
+                      <Badge key={st} variant="neutral">
+                        {st}
+                      </Badge>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
             {latestScore.hardMismatches.length > 0 && job.status !== 'rejected_gate' && (
               <div className="rounded-sm border border-danger/40 bg-danger/10 p-3">
                 <h3 className="text-xs font-semibold text-danger">Hard Mismatches</h3>
@@ -485,45 +552,36 @@ export function JobDetailPage() {
             </div>
 
             <div className="grid grid-cols-1 gap-4 border-t border-border pt-4 lg:grid-cols-2">
-              <PdfPreview title="Tailored Resume PDF" filePath={tailoredDocument.resumePdfPath} />
-              <PdfPreview title="Cover Letter PDF" filePath={tailoredDocument.coverLetterPdfPath} />
+              <PdfPreview
+                title="Tailored Resume PDF"
+                filePath={tailoredDocument.resumePdfPath}
+                documentId={tailoredDocument.id}
+                docKind="resume"
+                status={tailoredDocument.status}
+                validationStatus={tailoredDocument.validationStatus}
+                errorMessage={tailoredDocument.errorMessage}
+                violations={tailoredDocument.violations}
+                isStale={tailoredDocument.isStale}
+                onRegenerate={() => tailorMutation.mutate(locationRejected)}
+              />
+              <PdfPreview
+                title="Cover Letter PDF"
+                filePath={tailoredDocument.coverLetterPdfPath}
+                documentId={tailoredDocument.id}
+                docKind="cover_letter"
+                status={tailoredDocument.status}
+                validationStatus={tailoredDocument.validationStatus}
+                errorMessage={tailoredDocument.errorMessage}
+                violations={tailoredDocument.violations}
+                isStale={tailoredDocument.isStale}
+                onRegenerate={() => tailorMutation.mutate(locationRejected)}
+              />
             </div>
           </div>
         </Card>
       )}
 
-      <Card
-        title="Draft Recruiter Email"
-        description="Adapts your role template using verified facts only; saved as a draft (never auto-sent)."
-      >
-        <form
-          className="flex flex-wrap items-end gap-3"
-          onSubmit={(e) => {
-            e.preventDefault();
-            outreachMutation.mutate();
-          }}
-        >
-          <div className="min-w-[260px] flex-1">
-            <Input
-              label="Recruiter / Hiring Email"
-              type="email"
-              value={recruiterEmail}
-              onChange={(e) => setRecruiterEmail(e.target.value)}
-              placeholder="recruiter@company.com"
-            />
-          </div>
-          <Button
-            type="submit"
-            variant="secondary"
-            size="md"
-            disabled={!recruiterEmail.trim()}
-            loading={outreachMutation.isPending}
-          >
-            <Mail className="h-3.5 w-3.5" />
-            Draft Outreach Email
-          </Button>
-        </form>
-      </Card>
+      <WriteEmailPanel job={job} tailoredDocument={tailoredDocument} />
 
       <Card title="Job Description">
         <pre className="whitespace-pre-wrap font-sans text-xs leading-relaxed text-fg">

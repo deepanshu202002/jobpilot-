@@ -227,6 +227,108 @@ export class PolicyGuard {
       'Live submission blocked: explicit approval or qualifying auto-apply score required',
     );
   }
+
+  assertCanSendOutreach(params: {
+    mailSendMode: 'draft' | 'send';
+    status: string;
+    approvalHash: string | null | undefined;
+    expectedApprovalHash: string;
+    suppressed: boolean;
+    companyBlocked: boolean;
+    contactType: string;
+    eligibleContactTypes: readonly string[];
+    confirmedSensitiveContact: boolean;
+    attachmentsOk: boolean;
+    attachmentError?: string;
+    duplicateSent: boolean;
+    lastSentToDomainAt: string | null;
+    domainCooldownDays: number;
+    sentTodayCount: number;
+    dailyCap: number;
+    activeHoursStart: number | null;
+    activeHoursEnd: number | null;
+    currentHour?: number;
+    body: string;
+  }): void {
+    if (params.mailSendMode !== 'send') {
+      throw new PolicyViolationError(
+        'Email sending is disabled (Draft-only mode is active in Settings).',
+      );
+    }
+    if (params.status !== 'approved') {
+      throw new PolicyViolationError(
+        `Email must be explicitly approved by the user before sending (current status: ${params.status}).`,
+      );
+    }
+    if (!params.approvalHash || params.approvalHash !== params.expectedApprovalHash) {
+      throw new PolicyViolationError(
+        'Approval is void because the message or attachments changed after approval. Re-approve before sending.',
+      );
+    }
+    if (params.suppressed) {
+      throw new PolicyViolationError('Recipient or domain is on the suppression list.');
+    }
+    if (params.companyBlocked) {
+      throw new PolicyViolationError('Company is in your blocked companies list.');
+    }
+    const typeAllowed =
+      params.eligibleContactTypes.includes(params.contactType) ||
+      ((params.contactType === 'generic_info' || params.contactType === 'personal') &&
+        params.confirmedSensitiveContact);
+    if (!typeAllowed) {
+      throw new PolicyViolationError(
+        `Contact type "${params.contactType}" requires explicit user confirmation before sending.`,
+      );
+    }
+    if (!params.attachmentsOk) {
+      throw new PolicyViolationError(
+        params.attachmentError || 'Required attachment verification failed.',
+      );
+    }
+    if (params.duplicateSent) {
+      throw new PolicyViolationError(
+        'Duplicate outreach to this contact for the same job is blocked.',
+      );
+    }
+    if (params.lastSentToDomainAt && params.domainCooldownDays > 0) {
+      const elapsedMs = Date.now() - Date.parse(params.lastSentToDomainAt);
+      const minMs = params.domainCooldownDays * 86_400_000;
+      if (Number.isFinite(elapsedMs) && elapsedMs < minMs) {
+        const daysLeft = Math.ceil((minMs - elapsedMs) / 86_400_000);
+        throw new PolicyViolationError(
+          `Per-domain cooldown active (${params.domainCooldownDays}d interval; wait ${daysLeft} more day(s)).`,
+        );
+      }
+    }
+    const hardCap = Math.max(0, Math.min(25, params.dailyCap));
+    this.assertDailyCap('outreach', params.sentTodayCount, hardCap);
+
+    if (params.activeHoursStart !== null && params.activeHoursEnd !== null) {
+      const hour = params.currentHour ?? new Date().getHours();
+      const inWindow =
+        params.activeHoursStart <= params.activeHoursEnd
+          ? hour >= params.activeHoursStart && hour < params.activeHoursEnd
+          : hour >= params.activeHoursStart || hour < params.activeHoursEnd;
+      if (!inWindow) {
+        throw new PolicyViolationError(
+          `Outside configured active sending hours (${params.activeHoursStart}:00-${params.activeHoursEnd}:00).`,
+        );
+      }
+    }
+
+    if (
+      /<img\b|display\s*:\s*none|visibility\s*:\s*hidden|[\u200B-\u200D\uFEFF]/i.test(
+        params.body,
+      ) ||
+      /https?:\/\/(?:bit\.ly|tinyurl\.com|t\.co|goo\.gl|ow\.ly)\//i.test(params.body)
+    ) {
+      throw new PolicyViolationError(
+        'Email body contains disallowed tracking pixels, hidden text, or link shorteners.',
+      );
+    }
+
+    this.assertToolRateLimit('mail.send', 5);
+  }
 }
 
 export function sanitizeUntrustedText(raw: string): string {

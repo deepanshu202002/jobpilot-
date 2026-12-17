@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Plus, Trash2 } from 'lucide-react';
+import { Plus, RefreshCw, Sparkles, Trash2 } from 'lucide-react';
 import { FACT_KINDS, type FactKind, type ProfilePreferences } from '@jobpilot/shared';
 import { apiClient } from '../api/client.js';
 import { Badge } from '../components/ui/Badge.js';
@@ -68,6 +68,10 @@ export function ProfilePage() {
   const profileQuery = useQuery({ queryKey: ['profile'], queryFn: apiClient.getProfile });
   const prefsQuery = useQuery({ queryKey: ['preferences'], queryFn: apiClient.getPreferences });
   const factsQuery = useQuery({ queryKey: ['facts'], queryFn: () => apiClient.getFacts() });
+  const intelligenceQuery = useQuery({
+    queryKey: ['profileIntelligence'],
+    queryFn: apiClient.getProfileIntelligence,
+  });
 
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
@@ -95,6 +99,7 @@ export function ProfilePage() {
   const [employmentTypes, setEmploymentTypes] = useState<string[]>(['full_time']);
   const [countInternshipsAsExp, setCountInternshipsAsExp] = useState(false);
   const [countProjectsAsExp, setCountProjectsAsExp] = useState(false);
+  const [highRecallMode, setHighRecallMode] = useState(true);
   const [dailyCap, setDailyCap] = useState('10');
 
   const [newFactKind, setNewFactKind] = useState<FactKind>('experience');
@@ -142,6 +147,7 @@ export function ProfilePage() {
       setEmploymentTypes(prefs.employmentTypes ?? ['full_time']);
       setCountInternshipsAsExp(Boolean(prefs.countInternshipsAsExperience));
       setCountProjectsAsExp(Boolean(prefs.countProjectsAsExperience));
+      setHighRecallMode(prefs.highRecallMode !== false);
       setDailyCap(String(prefs.dailyApplicationCap));
     }
   }, [prefsQuery.data]);
@@ -191,6 +197,7 @@ export function ProfilePage() {
         scoreThreshold: 75,
         reviewThreshold: 55,
         borderlineBand: 8,
+        highRecallMode: true,
         dailyApplicationCap: 10,
         dailyOutreachCap: 5,
         scheduleCron: 'interval:45m',
@@ -235,6 +242,7 @@ export function ProfilePage() {
         employmentTypes,
         countInternshipsAsExperience: countInternshipsAsExp,
         countProjectsAsExperience: countProjectsAsExp,
+        highRecallMode,
         dailyApplicationCap: Number(dailyCap) || 10,
       });
     },
@@ -270,6 +278,21 @@ export function ProfilePage() {
   const deleteFactMutation = useMutation({
     mutationFn: apiClient.deleteFact,
     onSuccess: () => void queryClient.invalidateQueries({ queryKey: ['facts'] }),
+  });
+
+  const refreshIntelligenceMutation = useMutation({
+    mutationFn: apiClient.refreshProfileIntelligence,
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['profileIntelligence'] });
+      pushToast({ title: 'AI candidate profile refreshed', variant: 'success' });
+    },
+    onError: (err) => {
+      pushToast({
+        title: 'Failed to refresh AI analysis',
+        description: err instanceof Error ? err.message : 'Check your LLM connection.',
+        variant: 'danger',
+      });
+    },
   });
 
   if (profileQuery.isLoading || factsQuery.isLoading) return <Skeleton className="h-64" />;
@@ -729,9 +752,164 @@ export function ProfilePage() {
               />
               <span>Count projects toward total years of experience</span>
             </label>
+            <label className="flex cursor-pointer items-center gap-2">
+              <input
+                type="checkbox"
+                checked={highRecallMode}
+                onChange={(e) => setHighRecallMode(e.target.checked)}
+                className="h-3.5 w-3.5 rounded border-border accent-accent"
+              />
+              <span>
+                High-Recall Discovery Mode (admit adjacent roles, transferable skills & project
+                capabilities)
+              </span>
+            </label>
           </div>
         </div>
       </Card>
+
+      {intelligenceQuery.data?.insight && (
+        <Card
+          title="AI Candidate Profile Intelligence & Role Expansion"
+          description="Demonstrated capabilities weighted over listed skills, dynamic semantic skill links, and expanded job titles discovered from your CV."
+          actions={
+            <Button
+              size="sm"
+              variant="secondary"
+              loading={refreshIntelligenceMutation.isPending}
+              onClick={() => refreshIntelligenceMutation.mutate()}
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              Refresh AI Analysis
+            </Button>
+          }
+        >
+          {(() => {
+            const insight = intelligenceQuery.data.insight;
+            return (
+              <div className="space-y-4 text-xs">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Sparkles className="h-4 w-4 text-accent" />
+                  <span className="font-medium text-fg">
+                    Suitable Seniorities:{' '}
+                    {insight.suitableSeniorities.length > 0
+                      ? insight.suitableSeniorities.join(', ')
+                      : 'Flexible'}
+                  </span>
+                  {insight.capabilitySummary && (
+                    <span className="text-fg-muted">— {insight.capabilitySummary}</span>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+                  <div>
+                    <p className="mb-1.5 font-semibold uppercase tracking-wide text-fg-muted">
+                      Demonstrated Skills (Projects & Work)
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {insight.demonstratedSkills.length > 0 ? (
+                        insight.demonstratedSkills.slice(0, 18).map((s) => (
+                          <Badge key={s} variant="success">
+                            {s}
+                          </Badge>
+                        ))
+                      ) : (
+                        <span className="text-fg-muted">Upload a CV or add project facts.</span>
+                      )}
+                    </div>
+                  </div>
+                  <div>
+                    <p className="mb-1.5 font-semibold uppercase tracking-wide text-fg-muted">
+                      Listed / Additional Skills
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {insight.listedOnlySkills.length > 0 ? (
+                        insight.listedOnlySkills.slice(0, 18).map((s) => (
+                          <Badge key={s} variant="neutral">
+                            {s}
+                          </Badge>
+                        ))
+                      ) : (
+                        <span className="text-fg-muted">
+                          None extra beyond demonstrated skills.
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+                  <div>
+                    <p className="mb-1.5 font-semibold uppercase tracking-wide text-fg-muted">
+                      Direct Roles
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {insight.expandedRoles.direct.map((r) => (
+                        <Badge key={r} variant="info">
+                          {r}
+                        </Badge>
+                      ))}
+                    </div>
+                  </div>
+                  <div>
+                    <p className="mb-1.5 font-semibold uppercase tracking-wide text-fg-muted">
+                      Adjacent Roles
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {insight.expandedRoles.adjacent.map((r) => (
+                        <Badge key={r} variant="warning">
+                          {r}
+                        </Badge>
+                      ))}
+                    </div>
+                  </div>
+                  <div>
+                    <p className="mb-1.5 font-semibold uppercase tracking-wide text-fg-muted">
+                      Emerging & Hybrid Roles
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {insight.expandedRoles.emergingHybrid.map((r) => (
+                        <Badge key={r} variant="neutral">
+                          {r}
+                        </Badge>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                {insight.skillRelationships.length > 0 && (
+                  <div>
+                    <p className="mb-1.5 font-semibold uppercase tracking-wide text-fg-muted">
+                      Semantic & Transferable Skill Graph
+                    </p>
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      {insight.skillRelationships.slice(0, 8).map((rel) => (
+                        <div
+                          key={rel.skill}
+                          className="rounded-sm border border-border bg-surface-muted/30 p-2"
+                        >
+                          <span className="font-semibold text-fg">{rel.skill}</span>
+                          {rel.equivalents.length > 0 && (
+                            <span className="text-fg-muted">
+                              {' '}
+                              → {rel.equivalents.slice(0, 4).join(', ')}
+                            </span>
+                          )}
+                          {rel.transferableCapabilities.length > 0 && (
+                            <p className="text-[11px] text-fg-muted">
+                              Transferable: {rel.transferableCapabilities.slice(0, 3).join(', ')}
+                            </p>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+        </Card>
+      )}
 
       <Card
         title="Verified Facts Store (RAG Grounding Source)"

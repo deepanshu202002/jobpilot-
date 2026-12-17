@@ -1,9 +1,11 @@
 import {
+  type CandidateProfileInsight,
   ConflictError,
   ExternalServiceError,
   type Job,
   RateLimitError,
   type RunTrigger,
+  candidateProfileInsightSchema,
 } from '@jobpilot/shared';
 import type { AuditLogger, EventBus, RunLock } from '@jobpilot/core';
 import type {
@@ -12,7 +14,13 @@ import type {
   RunRepository,
   SettingsRepository,
 } from '@jobpilot/db';
-import type { JobScorer } from '@jobpilot/matching';
+import type { LlmService } from '@jobpilot/llm';
+import { type JobScorer, retrieveCandidateJobs } from '@jobpilot/matching';
+import {
+  type EmbeddingService,
+  buildIntelligentCandidateProfile,
+  computeCandidateFingerprint,
+} from '@jobpilot/rag';
 import {
   type SourceRegistry,
   type SourceRunStats,
@@ -46,10 +54,27 @@ export interface PipelineStageHooks {
 export interface PipelineRunStats extends Record<string, unknown> {
   discovered: number;
   inserted: number;
+  ingested?: number;
+  uniqueAfterDedupe?: number;
+  dedupeCollapsed?: number;
   scored: number;
   aboveThreshold: number;
   belowThreshold: number;
   rejectedGate?: number;
+  rankedByAi?: number;
+  retainedAfterFilter?: number;
+  directMatches?: number;
+  adjacentMatches?: number;
+  discoveryMatches?: number;
+  failedOperations?: number;
+  retrievalByStrategy?: Record<string, number>;
+  stageTimingsMs?: {
+    scoutMs: number;
+    dedupePersistMs: number;
+    retrievalMs: number;
+    rankingMs: number;
+    totalMs: number;
+  };
   sourceErrors: number;
   sources?: Record<string, SourceRunStats>;
   queryPrecision?: Array<{
@@ -80,6 +105,8 @@ export class PipelineOrchestrator {
       settingsRepo: SettingsRepository;
       sourceRegistry: SourceRegistry;
       scorer: JobScorer;
+      llm?: LlmService;
+      embeddings?: EmbeddingService;
       hooks?: PipelineStageHooks;
     },
   ) {}
@@ -125,12 +152,22 @@ export class PipelineOrchestrator {
       });
     };
 
+    const tRunStart = Date.now();
     const stats: PipelineRunStats = {
       discovered: 0,
       inserted: 0,
+      ingested: 0,
+      uniqueAfterDedupe: 0,
+      dedupeCollapsed: 0,
       scored: 0,
       aboveThreshold: 0,
       belowThreshold: 0,
+      rankedByAi: 0,
+      retainedAfterFilter: 0,
+      directMatches: 0,
+      adjacentMatches: 0,
+      discoveryMatches: 0,
+      failedOperations: 0,
       sourceErrors: 0,
     };
 
@@ -191,6 +228,28 @@ export class PipelineOrchestrator {
         runOptions?.seniorityOverride !== undefined
           ? runOptions.seniorityOverride
           : (prefs?.seniority ?? []);
+      const resumesForInsight = this.deps.profileRepo.listResumes();
+      const factsForInsight = this.deps.profileRepo
+        .listFacts()
+        .map(({ embedding: _e, ...rest }) => rest);
+      const fp = computeCandidateFingerprint(resumesForInsight, factsForInsight, prefs);
+      const cachedInsightRaw = this.deps.settingsRepo.get<CandidateProfileInsight>(
+        'candidate_profile_insight',
+      );
+      let candidateInsight: CandidateProfileInsight;
+      if (cachedInsightRaw && cachedInsightRaw.fingerprint === fp) {
+        candidateInsight = candidateProfileInsightSchema.parse(cachedInsightRaw);
+      } else {
+        candidateInsight = await buildIntelligentCandidateProfile({
+          resumes: resumesForInsight,
+          facts: factsForInsight,
+          profile,
+          llm: this.deps.llm,
+          localOnlyMode: prefs?.localOnlyMode,
+        });
+        this.deps.settingsRepo.set('candidate_profile_insight', candidateInsight);
+      }
+
       const plannedQueries = buildDiscoveryQueries({
         targetRoles:
           runOptions?.keywordsOverride && runOptions.keywordsOverride.length > 0
@@ -199,6 +258,7 @@ export class PipelineOrchestrator {
         roleSynonyms: prefs?.roleSynonyms,
         excludedTitleKeywords: prefs?.excludedTitleKeywords,
         yearsOfExperience: effectiveYears,
+        candidateInsight,
       });
       const searchKeywords = plannedQueries.cleanQueries;
       log(
@@ -245,6 +305,7 @@ export class PipelineOrchestrator {
       const activeHoursEnd =
         prefs?.scraperActiveHoursEnd ?? parseHourEnv(process.env.SCRAPER_ACTIVE_HOURS_END);
 
+      const tScoutStart = Date.now();
       const fetchPromise = this.deps.sourceRegistry.fetchEnabled(activeSources, {
         lookbackHours,
         keywords: searchKeywords,
@@ -285,10 +346,14 @@ export class PipelineOrchestrator {
       });
 
       throwIfCancelled();
+      const scoutMs = Date.now() - tScoutStart;
 
+      const totalFetchedPerSource = Object.values(fetched.counts).reduce((a, b) => a + b, 0);
+      stats.ingested = totalFetchedPerSource;
       stats.discovered = fetched.jobs.length;
       stats.sourceErrors = fetched.errors.length;
       stats.sources = fetched.telemetry;
+      stats.failedOperations = (stats.failedOperations ?? 0) + fetched.errors.length;
 
       for (const err of fetched.errors) {
         log('warn', 'scout', `Source ${err.sourceId} failed: ${err.message}`);
@@ -320,6 +385,9 @@ export class PipelineOrchestrator {
           ? Date.now() - effectiveMaxAgeDays * 86_400_000
           : null;
       let staleSkipped = 0;
+      const tDedupeStart = Date.now();
+      const insertedIds: string[] = [];
+      let dedupeCollapsed = Math.max(0, (stats.ingested ?? 0) - fetched.jobs.length);
 
       for (const item of fetched.jobs) {
         throwIfCancelled();
@@ -336,14 +404,20 @@ export class PipelineOrchestrator {
         });
         if (res.inserted) {
           stats.inserted += 1;
+          insertedIds.push(res.job.id);
           this.deps.eventBus.emit({
             type: 'job.updated',
             ts: new Date().toISOString(),
             jobId: res.job.id,
             status: res.job.status,
           });
+        } else {
+          dedupeCollapsed += 1;
         }
       }
+      const dedupePersistMs = Date.now() - tDedupeStart;
+      stats.uniqueAfterDedupe = stats.inserted;
+      stats.dedupeCollapsed = dedupeCollapsed;
       if (staleSkipped > 0) {
         log(
           'info',
@@ -351,14 +425,39 @@ export class PipelineOrchestrator {
           `Skipped ${staleSkipped} stale posting(s) older than ${effectiveMaxAgeDays} days.`,
         );
       }
-      log('info', 'scout', `Discovered ${stats.discovered} postings (${stats.inserted} new).`);
+      log(
+        'info',
+        'scout',
+        `Discovered ${stats.discovered} postings (${stats.inserted} new unique, ${dedupeCollapsed} duplicate links collapsed).`,
+      );
 
       throwIfCancelled();
 
-      // Stage 2: Matcher
-      const newJobs = this.deps.jobRepo.listRecentByStatus('new', 120);
-      const resumes = this.deps.profileRepo.listResumes();
-      const facts = this.deps.profileRepo.listFacts().map(({ embedding: _e, ...rest }) => rest);
+      // Stage 2A: High-Recall Multi-Strategy Candidate Job Retrieval
+      const newJobs =
+        typeof (this.deps.jobRepo as Partial<JobRepository>).listPrioritizedForMatching ===
+        'function'
+          ? this.deps.jobRepo.listPrioritizedForMatching(insertedIds, 120)
+          : this.deps.jobRepo.listRecentByStatus('new', 120);
+      const resumes = resumesForInsight;
+      const facts = factsForInsight;
+
+      const tRetrievalStart = Date.now();
+      const retrieval = await retrieveCandidateJobs({
+        jobs: newJobs,
+        profile,
+        resumes,
+        facts,
+        insight: candidateInsight,
+        embeddings: this.deps.embeddings,
+      });
+      const retrievalMs = Date.now() - tRetrievalStart;
+      stats.retrievalByStrategy = retrieval.hitCountsByStrategy;
+      log(
+        'info',
+        'matcher',
+        `Stage 1 retrieval scanned ${retrieval.totalEvaluated} candidate(s) -> retrieved ${retrieval.retrievedCount} (exact=${retrieval.hitCountsByStrategy.exact_skill}, semantic=${retrieval.hitCountsByStrategy.semantic_embedding}, related=${retrieval.hitCountsByStrategy.related_skill}, transferable=${retrieval.hitCountsByStrategy.transferable_skill}, title=${retrieval.hitCountsByStrategy.title_expansion}, project=${retrieval.hitCountsByStrategy.project_to_job}, resp=${retrieval.hitCountsByStrategy.responsibility_similarity}).`,
+      );
 
       let loggedRejections = 0;
       let consecutiveTransientErrors = 0;
@@ -384,10 +483,12 @@ export class PipelineOrchestrator {
         return false;
       };
 
-      log('info', 'matcher', `Scoring ${newJobs.length} new job(s)...`);
+      const tRankingStart = Date.now();
+      log('info', 'matcher', `Stage 2 AI ranking ${newJobs.length} queued job(s)...`);
       try {
         for (const job of newJobs) {
           throwIfCancelled();
+          const retrievalSignal = retrieval.signalsByJobId.get(job.id);
           let scoreResult: Awaited<ReturnType<JobScorer['scoreJob']>> | null = null;
           try {
             scoreResult = await this.deps.scorer.scoreJob({
@@ -395,10 +496,13 @@ export class PipelineOrchestrator {
               profile,
               resumes,
               facts,
+              candidateInsight,
+              retrievalSignal,
             });
             consecutiveTransientErrors = 0;
           } catch (firstErr) {
             if (firstErr instanceof RunCancelledError || !isTransientLlmFailure(firstErr)) {
+              stats.failedOperations = (stats.failedOperations ?? 0) + 1;
               throw firstErr;
             }
             const firstMsg = firstErr instanceof Error ? firstErr.message : String(firstErr);
@@ -415,13 +519,17 @@ export class PipelineOrchestrator {
                 profile,
                 resumes,
                 facts,
+                candidateInsight,
+                retrievalSignal,
               });
               consecutiveTransientErrors = 0;
             } catch (retryErr) {
               if (retryErr instanceof RunCancelledError || !isTransientLlmFailure(retryErr)) {
+                stats.failedOperations = (stats.failedOperations ?? 0) + 1;
                 throw retryErr;
               }
               consecutiveTransientErrors += 1;
+              stats.failedOperations = (stats.failedOperations ?? 0) + 1;
               const retryMsg = retryErr instanceof Error ? retryErr.message : String(retryErr);
               log(
                 'warn',
@@ -446,8 +554,16 @@ export class PipelineOrchestrator {
           const { jobScore, nextStatus } = scoreResult;
           throwIfCancelled();
           stats.scored += 1;
+          if (!jobScore.model.startsWith('hard-gate:') && !jobScore.model.startsWith('heuristic')) {
+            stats.rankedByAi = (stats.rankedByAi ?? 0) + 1;
+          }
+          const tier =
+            jobScore.matchExplanation?.matchTier ?? jobScore.subScores?.matchTier ?? 'low';
           if (nextStatus === 'scored') {
             stats.aboveThreshold += 1;
+            stats.retainedAfterFilter = (stats.retainedAfterFilter ?? 0) + 1;
+            if (tier === 'adjacent') stats.adjacentMatches = (stats.adjacentMatches ?? 0) + 1;
+            else stats.directMatches = (stats.directMatches ?? 0) + 1;
           } else if (nextStatus === 'rejected_gate') {
             stats.rejectedGate = (stats.rejectedGate ?? 0) + 1;
             stats.belowThreshold += 1;
@@ -460,6 +576,13 @@ export class PipelineOrchestrator {
             }
           } else {
             stats.belowThreshold += 1;
+            if (tier === 'adjacent' || tier === 'discovery' || tier === 'direct') {
+              stats.retainedAfterFilter = (stats.retainedAfterFilter ?? 0) + 1;
+              if (tier === 'adjacent') stats.adjacentMatches = (stats.adjacentMatches ?? 0) + 1;
+              else if (tier === 'discovery')
+                stats.discoveryMatches = (stats.discoveryMatches ?? 0) + 1;
+              else stats.directMatches = (stats.directMatches ?? 0) + 1;
+            }
             if (loggedRejections < 8) {
               const reason =
                 jobScore.subScores?.capsApplied?.[0] ??
@@ -500,10 +623,18 @@ export class PipelineOrchestrator {
         }
         throw matcherErr;
       }
+      const rankingMs = Date.now() - tRankingStart;
+      stats.stageTimingsMs = {
+        scoutMs,
+        dedupePersistMs,
+        retrievalMs,
+        rankingMs,
+        totalMs: Date.now() - tRunStart,
+      };
       log(
         'info',
         'matcher',
-        `Scored ${stats.scored} jobs (${stats.aboveThreshold} apply, ${stats.rejectedGate ?? 0} rejected by gate, ${stats.belowThreshold - (stats.rejectedGate ?? 0)} review/below).`,
+        `Ranked ${stats.scored} jobs (${stats.aboveThreshold} apply, ${stats.directMatches ?? 0} direct, ${stats.adjacentMatches ?? 0} adjacent, ${stats.discoveryMatches ?? 0} discovery, ${stats.rejectedGate ?? 0} gated) in ${Math.round(rankingMs / 1000)}s.`,
       );
       if (
         typeof (this.deps.jobRepo as Partial<JobRepository>).getQueryPrecisionStats === 'function'

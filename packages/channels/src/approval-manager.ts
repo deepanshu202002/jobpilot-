@@ -10,7 +10,7 @@ import {
 import type { AuditLogger, EventBus } from '@jobpilot/core';
 import type { ApprovalRepository, JobRepository } from '@jobpilot/db';
 import { formatMissingDataPrompt, formatOtpPrompt } from './templates.js';
-import type { Channel } from './types.js';
+import type { Channel, OutreachApprovalPayload } from './types.js';
 
 export type ApprovalApprovedCallback = (jobId: string) => Promise<void>;
 
@@ -60,6 +60,7 @@ export class ApprovalManager {
 
     this.deps.jobRepo.updateStatus(params.job.id, 'pending_approval');
 
+    const latestDoc = this.deps.jobRepo.getLatestTailoredDocument(params.job.id);
     if (activeChannel && activeChannel.isConfigured()) {
       try {
         const msgRef = await activeChannel.sendApprovalRequest({
@@ -67,6 +68,10 @@ export class ApprovalManager {
           job: params.job,
           score: params.score,
           resume: params.resume,
+          tailoredDocumentId: latestDoc?.id ?? null,
+          resumePdfPath: latestDoc?.resumePdfPath ?? null,
+          coverLetterPdfPath: latestDoc?.coverLetterPdfPath ?? null,
+          previewBaseUrl: process.env.JOBPILOT_PUBLIC_URL ?? null,
         });
         if (msgRef) {
           this.deps.approvalRepo.updateMessageRef(approval.id, msgRef);
@@ -148,6 +153,52 @@ export class ApprovalManager {
   expireStaleApprovals(expiryHours: number): number {
     const cutoff = new Date(Date.now() - expiryHours * 3600 * 1000).toISOString();
     return this.deps.approvalRepo.expireOlderThan(cutoff);
+  }
+
+  async requestOutreachApproval(
+    payload: OutreachApprovalPayload,
+    channelId?: string,
+  ): Promise<{ channel: string; messageRef: string | null }> {
+    const activeChannel =
+      this.channels.find((c) => (channelId ? c.id === channelId : c.isConfigured())) ?? null;
+
+    let messageRef: string | null = null;
+    if (activeChannel && activeChannel.isConfigured()) {
+      try {
+        if (activeChannel.sendOutreachApprovalRequest) {
+          messageRef = await activeChannel.sendOutreachApprovalRequest(payload);
+        } else {
+          await activeChannel.sendNotification(
+            `Email Approval: "${payload.subject}" to ${payload.toEmail} (${payload.job.title} @ ${payload.job.company}). Open Dashboard -> Outreach to Approve/Edit/Skip.`,
+          );
+        }
+      } catch (err) {
+        this.deps.eventBus.emit({
+          type: 'run.log',
+          ts: new Date().toISOString(),
+          runId: null,
+          level: 'warn',
+          stage: 'channel',
+          message: `Channel ${activeChannel.name} outreach card failed (${err instanceof Error ? err.message : String(err)}); queued in dashboard.`,
+        });
+      }
+    }
+
+    await this.deps.auditLogger.log({
+      actor: 'agent',
+      action: 'outreach.approval_card_sent',
+      target: payload.outreachId,
+      payload: {
+        channel: activeChannel?.id ?? 'dashboard',
+        toEmail: payload.toEmail,
+        approvalHash: payload.approvalHash,
+      },
+    });
+
+    return {
+      channel: activeChannel?.id ?? 'dashboard',
+      messageRef,
+    };
   }
 
   async notify(message: string): Promise<void> {

@@ -1,6 +1,8 @@
 import crypto from 'node:crypto';
-import { and, asc, desc, eq, gte, inArray, like, notInArray, or, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, inArray, like, notInArray, or, sql } from 'drizzle-orm';
 import {
+  type AlternateJobLink,
+  type DocumentGenerationStatus,
   type GateResult,
   type Job,
   type JobMatchFeedback,
@@ -8,12 +10,15 @@ import {
   type JobRequirements,
   type JobScore,
   type JobStatus,
+  type MatchExplanation,
   type RequirementMatchRow,
   type RubricSubScores,
   type TailoredContent,
   type TailoredDocument,
   type ValidationStatus,
+  inferJobExperienceMeta,
   isLocationRejectedJob,
+  matchesExperienceFilter,
   matchesLocationFilter,
 } from '@jobpilot/shared';
 import type { JobpilotDb } from '../client.js';
@@ -24,6 +29,7 @@ export interface ScoreDetailsPayload {
   gate?: GateResult | null;
   requirementTable?: RequirementMatchRow[];
   subScores?: RubricSubScores | null;
+  matchExplanation?: MatchExplanation | null;
   feedback?: JobMatchFeedback | null;
 }
 
@@ -43,6 +49,7 @@ export interface CreateJobInput {
   dedupeHash: string;
   status?: JobStatus;
   searchQuery?: string | null;
+  alternateLinks?: AlternateJobLink[];
 }
 
 export class JobRepository {
@@ -56,24 +63,142 @@ export class JobRepository {
       .trim();
   }
 
-  upsertByDedupeHash(input: CreateJobInput): { job: Job; inserted: boolean } {
-    const existing = this.db.select().from(jobs).where(eq(jobs.dedupeHash, input.dedupeHash)).get();
-    if (existing) {
-      return { job: this.mapJob(existing), inserted: false };
+  private tokenSet(text: string): Set<string> {
+    return new Set(
+      text
+        .toLowerCase()
+        .split(/[^a-z0-9]+/)
+        .filter((t) => t.length >= 3),
+    );
+  }
+
+  private descriptionSimilarity(a: string, b: string): number {
+    const ta = this.tokenSet(a.slice(0, 2500));
+    const tb = this.tokenSet(b.slice(0, 2500));
+    if (ta.size < 8 || tb.size < 8) return 0;
+    let hits = 0;
+    for (const t of ta) {
+      if (tb.has(t)) hits += 1;
+    }
+    const union = ta.size + tb.size - hits;
+    return union > 0 ? hits / union : 0;
+  }
+
+  private titleWordsOverlap(normA: string, normB: string): number {
+    const wa = new Set(normA.split(' ').filter((w) => w.length >= 2));
+    const wb = new Set(normB.split(' ').filter((w) => w.length >= 2));
+    if (wa.size === 0 || wb.size === 0) return 0;
+    let hits = 0;
+    for (const w of wa) {
+      if (wb.has(w)) hits += 1;
+    }
+    return hits / Math.max(wa.size, wb.size);
+  }
+
+  private mergeAlternateSource(existing: typeof jobs.$inferSelect, input: CreateJobInput): Job {
+    let links: AlternateJobLink[] = [];
+    try {
+      links = JSON.parse(existing.alternateLinksJson || '[]') as AlternateJobLink[];
+    } catch {
+      links = [];
+    }
+    const alreadyTracked = existing.url === input.url || links.some((l) => l.url === input.url);
+    if (!alreadyTracked) {
+      links.push({
+        source: input.source,
+        url: input.url,
+        fetchedAt: input.fetchedAt ?? new Date().toISOString(),
+      });
+      this.db
+        .update(jobs)
+        .set({ alternateLinksJson: JSON.stringify(links) })
+        .where(eq(jobs.id, existing.id))
+        .run();
+      const updated = this.getById(existing.id);
+      if (updated) return updated;
+    }
+    return this.mapJob(existing);
+  }
+
+  upsertByDedupeHash(input: CreateJobInput): {
+    job: Job;
+    inserted: boolean;
+    dedupeReason?: string;
+  } {
+    const existingHash = this.db
+      .select()
+      .from(jobs)
+      .where(eq(jobs.dedupeHash, input.dedupeHash))
+      .get();
+    if (existingHash) {
+      return {
+        job: this.mergeAlternateSource(existingHash, input),
+        inserted: false,
+        dedupeReason: 'dedupe_hash',
+      };
     }
 
-    // Cross-portal duplicate detection by normalized (company, title)
+    const existingUrl = this.db.select().from(jobs).where(eq(jobs.url, input.url)).get();
+    if (existingUrl) {
+      return {
+        job: this.mergeAlternateSource(existingUrl, input),
+        inserted: false,
+        dedupeReason: 'canonical_url',
+      };
+    }
+
+    // Company-indexed intelligent duplicate detection across ALL matching company records:
+    // merges identical roles (or nearly identical titles + high JD overlap) without merging different positions.
     const targetCompany = this.normalizeRolePart(input.company);
     const targetTitle = this.normalizeRolePart(input.title);
+    const targetLoc = this.normalizeRolePart(input.location || '');
     if (targetCompany && targetTitle) {
-      const candidates = this.db.select().from(jobs).orderBy(desc(jobs.fetchedAt)).limit(400).all();
-      const dup = candidates.find(
-        (c) =>
-          this.normalizeRolePart(c.company) === targetCompany &&
-          this.normalizeRolePart(c.title) === targetTitle,
+      const firstWord = targetCompany.split(' ')[0] ?? targetCompany;
+      const companyRows =
+        firstWord.length >= 2
+          ? this.db
+              .select()
+              .from(jobs)
+              .where(like(sql`lower(${jobs.company})`, `%${firstWord}%`))
+              .all()
+          : this.db.select().from(jobs).orderBy(desc(jobs.fetchedAt)).limit(600).all();
+
+      const sameCompany = companyRows.filter(
+        (c) => this.normalizeRolePart(c.company) === targetCompany,
       );
-      if (dup) {
-        return { job: this.mapJob(dup), inserted: false };
+
+      for (const cand of sameCompany) {
+        const candTitle = this.normalizeRolePart(cand.title);
+        const exactTitleMatch = candTitle === targetTitle;
+        if (exactTitleMatch) {
+          const candLoc = this.normalizeRolePart(cand.location || '');
+          const compatibleLocation =
+            !targetLoc ||
+            !candLoc ||
+            targetLoc === candLoc ||
+            targetLoc.includes(candLoc) ||
+            candLoc.includes(targetLoc) ||
+            (input.remote && cand.remote);
+          if (
+            compatibleLocation ||
+            this.descriptionSimilarity(cand.description, input.description) >= 0.6
+          ) {
+            return {
+              job: this.mergeAlternateSource(cand, input),
+              inserted: false,
+              dedupeReason: 'company_title_location',
+            };
+          }
+        } else if (this.titleWordsOverlap(candTitle, targetTitle) >= 0.65) {
+          const sim = this.descriptionSimilarity(cand.description, input.description);
+          if (sim >= 0.72) {
+            return {
+              job: this.mergeAlternateSource(cand, input),
+              inserted: false,
+              dedupeReason: 'description_similarity',
+            };
+          }
+        }
       }
     }
 
@@ -97,6 +222,7 @@ export class JobRepository {
         dedupeHash: input.dedupeHash,
         status: input.status ?? 'new',
         searchQuery: input.searchQuery ?? null,
+        alternateLinksJson: JSON.stringify(input.alternateLinks ?? []),
       })
       .run();
 
@@ -240,9 +366,30 @@ export class JobRepository {
         const jobSen = item.latestScore?.requirements?.seniority ?? 'unknown';
         if (jobSen !== query.seniority) return false;
       }
+      if (
+        (query.expRange && query.expRange !== 'all') ||
+        query.minExpYears !== undefined ||
+        query.maxExpYears !== undefined
+      ) {
+        const expMeta = inferJobExperienceMeta(item, item.latestScore?.requirements);
+        if (
+          !matchesExperienceFilter(expMeta, {
+            expRange: query.expRange,
+            minExpYears: query.minExpYears,
+            maxExpYears: query.maxExpYears,
+          })
+        ) {
+          return false;
+        }
+      }
       if (query.band) {
         const band = item.latestScore?.subScores?.decision;
         if (band !== query.band) return false;
+      }
+      if (query.matchTier) {
+        const tier =
+          item.latestScore?.matchExplanation?.matchTier ?? item.latestScore?.subScores?.matchTier;
+        if (tier !== query.matchTier) return false;
       }
       if (query.location && query.location.trim().length > 0) {
         if (!matchesLocationFilter(item.location, item.remote, query.location)) {
@@ -291,6 +438,7 @@ export class JobRepository {
     gate?: GateResult | null;
     requirementTable?: RequirementMatchRow[];
     subScores?: RubricSubScores | null;
+    matchExplanation?: MatchExplanation | null;
     feedback?: JobMatchFeedback | null;
   }): JobScore {
     const id = crypto.randomUUID();
@@ -300,6 +448,7 @@ export class JobRepository {
       ...(input.gate !== undefined ? { gate: input.gate } : {}),
       ...(input.requirementTable !== undefined ? { requirementTable: input.requirementTable } : {}),
       ...(input.subScores !== undefined ? { subScores: input.subScores } : {}),
+      ...(input.matchExplanation !== undefined ? { matchExplanation: input.matchExplanation } : {}),
       ...(input.feedback !== undefined ? { feedback: input.feedback } : {}),
     };
     this.db
@@ -330,6 +479,7 @@ export class JobRepository {
       gate: input.gate ?? null,
       requirementTable: input.requirementTable ?? [],
       subScores: input.subScores ?? null,
+      matchExplanation: input.matchExplanation ?? null,
       feedback: input.feedback ?? null,
     };
   }
@@ -357,6 +507,7 @@ export class JobRepository {
       gate: details.gate ?? null,
       requirementTable: details.requirementTable ?? [],
       subScores: details.subScores ?? null,
+      matchExplanation: details.matchExplanation ?? null,
       feedback: details.feedback ?? null,
     };
   }
@@ -461,6 +612,32 @@ export class JobRepository {
       .sort((a, b) => b.total - a.total);
   }
 
+  private mapTailoredDocument(
+    row: typeof tailoredDocuments.$inferSelect,
+  ): TailoredDocument & { isStale: boolean } {
+    return {
+      id: row.id,
+      jobId: row.jobId,
+      resumeId: row.resumeId,
+      resumePdfPath: row.resumePdfPath ?? null,
+      coverLetterPdfPath: row.coverLetterPdfPath ?? null,
+      content: JSON.parse(row.contentJson) as TailoredContent,
+      factIds: JSON.parse(row.factIdsJson || '[]') as string[],
+      validationStatus: row.validationStatus as ValidationStatus,
+      status: (row.status || 'ready') as DocumentGenerationStatus,
+      errorMessage: row.errorMessage ?? null,
+      violations: JSON.parse(row.violationsJson || '[]') as string[],
+      resumePdfBytes: row.resumePdfBytes ?? null,
+      resumePdfPages: row.resumePdfPages ?? null,
+      coverLetterPdfBytes: row.coverLetterPdfBytes ?? null,
+      coverLetterPdfPages: row.coverLetterPdfPages ?? null,
+      generationMs: row.generationMs ?? null,
+      updatedAt: row.updatedAt || row.createdAt,
+      isStale: row.isStale,
+      createdAt: row.createdAt,
+    };
+  }
+
   createTailoredDocument(input: {
     jobId: string;
     resumeId: string;
@@ -469,9 +646,18 @@ export class JobRepository {
     content: TailoredContent;
     factIds: string[];
     validationStatus: ValidationStatus;
+    status?: DocumentGenerationStatus;
+    errorMessage?: string | null;
+    violations?: string[];
+    resumePdfBytes?: number | null;
+    resumePdfPages?: number | null;
+    coverLetterPdfBytes?: number | null;
+    coverLetterPdfPages?: number | null;
+    generationMs?: number | null;
   }): TailoredDocument & { isStale: boolean } {
     const id = crypto.randomUUID();
     const createdAt = new Date().toISOString();
+    const docStatus = input.status ?? 'ready';
     this.db
       .insert(tailoredDocuments)
       .values({
@@ -483,6 +669,15 @@ export class JobRepository {
         contentJson: JSON.stringify(input.content),
         factIdsJson: JSON.stringify(input.factIds),
         validationStatus: input.validationStatus,
+        status: docStatus,
+        errorMessage: input.errorMessage ?? null,
+        violationsJson: JSON.stringify(input.violations ?? []),
+        resumePdfBytes: input.resumePdfBytes ?? null,
+        resumePdfPages: input.resumePdfPages ?? null,
+        coverLetterPdfBytes: input.coverLetterPdfBytes ?? null,
+        coverLetterPdfPages: input.coverLetterPdfPages ?? null,
+        generationMs: input.generationMs ?? null,
+        updatedAt: createdAt,
         isStale: false,
         createdAt,
       })
@@ -497,9 +692,65 @@ export class JobRepository {
       content: input.content,
       factIds: input.factIds,
       validationStatus: input.validationStatus,
+      status: docStatus,
+      errorMessage: input.errorMessage ?? null,
+      violations: input.violations ?? [],
+      resumePdfBytes: input.resumePdfBytes ?? null,
+      resumePdfPages: input.resumePdfPages ?? null,
+      coverLetterPdfBytes: input.coverLetterPdfBytes ?? null,
+      coverLetterPdfPages: input.coverLetterPdfPages ?? null,
+      generationMs: input.generationMs ?? null,
+      updatedAt: createdAt,
       isStale: false,
       createdAt,
     };
+  }
+
+  updateTailoredDocument(
+    id: string,
+    patch: {
+      resumePdfPath?: string | null;
+      coverLetterPdfPath?: string | null;
+      content?: TailoredContent;
+      factIds?: string[];
+      validationStatus?: ValidationStatus;
+      status?: DocumentGenerationStatus;
+      errorMessage?: string | null;
+      violations?: string[];
+      resumePdfBytes?: number | null;
+      resumePdfPages?: number | null;
+      coverLetterPdfBytes?: number | null;
+      coverLetterPdfPages?: number | null;
+      generationMs?: number | null;
+      isStale?: boolean;
+    },
+  ): (TailoredDocument & { isStale: boolean }) | null {
+    const updatedAt = new Date().toISOString();
+    const sets: Partial<typeof tailoredDocuments.$inferInsert> = { updatedAt };
+    if (patch.resumePdfPath !== undefined) sets.resumePdfPath = patch.resumePdfPath;
+    if (patch.coverLetterPdfPath !== undefined) sets.coverLetterPdfPath = patch.coverLetterPdfPath;
+    if (patch.content !== undefined) sets.contentJson = JSON.stringify(patch.content);
+    if (patch.factIds !== undefined) sets.factIdsJson = JSON.stringify(patch.factIds);
+    if (patch.validationStatus !== undefined) sets.validationStatus = patch.validationStatus;
+    if (patch.status !== undefined) sets.status = patch.status;
+    if (patch.errorMessage !== undefined) sets.errorMessage = patch.errorMessage;
+    if (patch.violations !== undefined) sets.violationsJson = JSON.stringify(patch.violations);
+    if (patch.resumePdfBytes !== undefined) sets.resumePdfBytes = patch.resumePdfBytes;
+    if (patch.resumePdfPages !== undefined) sets.resumePdfPages = patch.resumePdfPages;
+    if (patch.coverLetterPdfBytes !== undefined)
+      sets.coverLetterPdfBytes = patch.coverLetterPdfBytes;
+    if (patch.coverLetterPdfPages !== undefined)
+      sets.coverLetterPdfPages = patch.coverLetterPdfPages;
+    if (patch.generationMs !== undefined) sets.generationMs = patch.generationMs;
+    if (patch.isStale !== undefined) sets.isStale = patch.isStale;
+
+    this.db.update(tailoredDocuments).set(sets).where(eq(tailoredDocuments.id, id)).run();
+    return this.getTailoredDocumentById(id);
+  }
+
+  getTailoredDocumentById(id: string): (TailoredDocument & { isStale: boolean }) | null {
+    const row = this.db.select().from(tailoredDocuments).where(eq(tailoredDocuments.id, id)).get();
+    return row ? this.mapTailoredDocument(row) : null;
   }
 
   getLatestTailoredDocument(jobId: string): (TailoredDocument & { isStale: boolean }) | null {
@@ -510,19 +761,7 @@ export class JobRepository {
       .orderBy(desc(tailoredDocuments.createdAt))
       .limit(1)
       .get();
-    if (!row) return null;
-    return {
-      id: row.id,
-      jobId: row.jobId,
-      resumeId: row.resumeId,
-      resumePdfPath: row.resumePdfPath ?? null,
-      coverLetterPdfPath: row.coverLetterPdfPath ?? null,
-      content: JSON.parse(row.contentJson) as TailoredContent,
-      factIds: JSON.parse(row.factIdsJson || '[]') as string[],
-      validationStatus: row.validationStatus as ValidationStatus,
-      isStale: row.isStale,
-      createdAt: row.createdAt,
-    };
+    return row ? this.mapTailoredDocument(row) : null;
   }
 
   countByStatus(): Record<string, number> {
@@ -543,10 +782,43 @@ export class JobRepository {
       .select()
       .from(jobs)
       .where(eq(jobs.status, status))
-      .orderBy(asc(jobs.fetchedAt))
+      .orderBy(desc(jobs.fetchedAt))
       .limit(limit)
       .all()
       .map((r) => this.mapJob(r));
+  }
+
+  /**
+   * Returns newly inserted jobs from the current run first, followed by newest remaining 'new' jobs
+   * so recent discoveries are never starved behind older backlog rows.
+   */
+  listPrioritizedForMatching(prioritizeIds: readonly string[], limit = 120): Job[] {
+    const selected: Job[] = [];
+    const seen = new Set<string>();
+    if (prioritizeIds.length > 0) {
+      const freshRows = this.db
+        .select()
+        .from(jobs)
+        .where(and(inArray(jobs.id, [...prioritizeIds]), eq(jobs.status, 'new')))
+        .all();
+      for (const r of freshRows) {
+        if (!seen.has(r.id)) {
+          seen.add(r.id);
+          selected.push(this.mapJob(r));
+        }
+      }
+    }
+    if (selected.length < limit) {
+      const recent = this.listRecentByStatus('new', limit);
+      for (const j of recent) {
+        if (!seen.has(j.id)) {
+          seen.add(j.id);
+          selected.push(j);
+          if (selected.length >= limit) break;
+        }
+      }
+    }
+    return selected;
   }
 
   countFetchedSince(sinceIso: string): number {
@@ -559,6 +831,12 @@ export class JobRepository {
   }
 
   private mapJob(row: typeof jobs.$inferSelect): Job {
+    let alternateLinks: AlternateJobLink[] = [];
+    try {
+      alternateLinks = JSON.parse(row.alternateLinksJson || '[]') as AlternateJobLink[];
+    } catch {
+      alternateLinks = [];
+    }
     return {
       id: row.id,
       source: row.source,
@@ -575,6 +853,7 @@ export class JobRepository {
       dedupeHash: row.dedupeHash,
       status: row.status as JobStatus,
       searchQuery: row.searchQuery ?? null,
+      alternateLinks,
     };
   }
 }

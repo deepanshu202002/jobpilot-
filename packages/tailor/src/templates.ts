@@ -134,3 +134,31 @@ export function renderCoverLetterHtml(
 </body>
 </html>`;
 }
+
+export function renderCoverLetterPlainText(
+  paragraphs: ReadonlyArray<{ text: string }>,
+  profile: Profile | null,
+  job: Pick<Job, 'company' | 'title'>,
+): string {
+  const name = profile?.fullName || 'Candidate';
+  return [
+    `Re: ${job.title} at ${job.company}`,
+    '',
+    'Dear Hiring Team,',
+    '',
+    ...paragraphs.flatMap((p) => [p.text.trim(), '']),
+    'Sincerely,',
+    name,
+  ].join('\n');
+}
+
+export function renderTailoredDocumentHtml(
+  kind: 'resume' | 'cover_letter',
+  content: TailoredContent,
+  profile: Profile | null,
+  job: Pick<Job, 'company' | 'title'>,
+): string {
+  return kind === 'cover_letter'
+    ? renderCoverLetterHtml(content, profile, job)
+    : renderResumeHtml(content, profile);
+}

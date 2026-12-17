@@ -2,7 +2,7 @@
 
 **Audit Date:** 2026-12-10 (`IST = UTC+05:30`)  
 **Scope:** Job discovery, adapter orchestration, pagination, logging/counts, timings, date handling, query generation/matching, deduplication/storage, reliability/scheduling.  
-**Constraint:** Strict read-only audit. Zero source files, configs, tests, or the production DB (`C:\Users\deepa\.jobpilot\jobpilot.db`) were modified. All live/cycle runs used an isolated SQLite backup copy in temporary scratch space or read-only inspection.
+**Constraint:** Strict read-only audit. Zero source files, configs, tests, or the production DB (`<JOBPILOT_HOME>/jobpilot.db`) were modified. All live/cycle runs used an isolated SQLite backup copy in temporary scratch space or read-only inspection.
 
 ---
 
@@ -27,7 +27,7 @@
 
 Default HTTP/API adapters are registered in `packages/sources/src/registry.ts:107-122` (`createDefaultSourceRegistry`), while browser and Gmail adapters are appended in `apps/server/src/context.ts:293-310, 358-359`. Note that any direct caller of `createDefaultSourceRegistry` outside `createServerContext` omits all browser and mail sources.
 
-Production configuration inspected in `C:\Users\deepa\.jobpilot\jobpilot.db`:
+Production configuration inspected in `<JOBPILOT_HOME>/jobpilot.db`:
 
 - `profile.preferences.enabledSources`: `["linkedin"]`
 - `settings.linkedin_enabled`: `{"enabled":true}`

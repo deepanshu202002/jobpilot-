@@ -8,9 +8,11 @@ import {
   type Resume,
   profilePreferencesSchema,
 } from '@jobpilot/shared';
+import { buildIntelligentCandidateProfile } from '@jobpilot/rag';
 import { computeCandidateExperience } from './candidate.js';
 import { extractJobRequirements } from './extract.js';
 import { evaluateHardGates } from './gates.js';
+import { retrieveCandidateJobs } from './retrieval.js';
 import { selectBestResume } from './resume-selector.js';
 import { computeRubricSubScores } from './scorer.js';
 
@@ -345,5 +347,201 @@ export async function runScoringEvalSuite(
     suggestedThreshold,
     confusionBySeniority,
     failures,
+  };
+}
+
+export interface RecallEvalCase {
+  id: string;
+  title: string;
+  company: string;
+  location: string;
+  remote: boolean;
+  description: string;
+  expectedRelevant: boolean;
+  opportunityType: 'direct' | 'adjacent' | 'irrelevant';
+}
+
+export interface RecallEvalReport {
+  total: number;
+  relevantCount: number;
+  irrelevantCount: number;
+  truePositives: number;
+  falseNegatives: number;
+  falsePositives: number;
+  recall: number;
+  precision: number;
+  directRecall: number;
+  adjacentRecall: number;
+  hitCountsByStrategy: Record<string, number>;
+  missedRelevantIds: string[];
+}
+
+export const DEFAULT_HIGH_RECALL_EVAL_CASES: RecallEvalCase[] = [
+  {
+    id: 'recall-direct-ai',
+    title: 'AI Application Developer',
+    company: 'VectorLabs',
+    location: 'Bengaluru, India',
+    remote: true,
+    description:
+      'Build RAG pipelines, AI agents, and FastAPI microservices using Python and MongoDB. Nice to have: AWS Lambda.',
+    expectedRelevant: true,
+    opportunityType: 'direct',
+  },
+  {
+    id: 'recall-terminology-nextjs',
+    title: 'Frontend Product Engineer',
+    company: 'CraftUI',
+    location: 'Remote',
+    remote: true,
+    description:
+      'We build responsive web apps using Next.js, TypeScript, and modern SSR component patterns. Bonus: GraphQL experience.',
+    expectedRelevant: true,
+    opportunityType: 'direct',
+  },
+  {
+    id: 'recall-transferable-k8s',
+    title: 'Cloud Platform Engineer',
+    company: 'InfraScale',
+    location: 'Bengaluru, India',
+    remote: false,
+    description:
+      'Own container orchestration, deployment pipelines, Kubernetes manifests, GitHub Actions CI/CD, and cloud observability.',
+    expectedRelevant: true,
+    opportunityType: 'adjacent',
+  },
+  {
+    id: 'recall-project-capability',
+    title: 'LLM Systems Engineer',
+    company: 'NovaMind',
+    location: 'Remote',
+    remote: true,
+    description:
+      '2+ years building production LLM workflows, vector search retrieval, evaluation suites, and FastAPI endpoints.',
+    expectedRelevant: true,
+    opportunityType: 'adjacent',
+  },
+  {
+    id: 'recall-hybrid-solutions',
+    title: 'Solutions Engineer',
+    company: 'EnterpriseAI',
+    location: 'Remote',
+    remote: true,
+    description:
+      'Partner with customers to design API integrations, prototype Python/React AI workflows, and translate business requirements.',
+    expectedRelevant: true,
+    opportunityType: 'adjacent',
+  },
+  {
+    id: 'recall-hybrid-apm',
+    title: 'Associate Product Manager - AI Platform',
+    company: 'ProductPulse',
+    location: 'Bengaluru, India',
+    remote: true,
+    description:
+      'Define roadmap for developer tooling and analytics dashboards, collaborate with engineering on API specs and SQL metrics.',
+    expectedRelevant: true,
+    opportunityType: 'adjacent',
+  },
+  {
+    id: 'recall-neg-nursing',
+    title: 'Registered Pediatric ICU Nurse',
+    company: 'City Hospital',
+    location: 'Bengaluru, India',
+    remote: false,
+    description:
+      'Provide bedside intensive clinical care, medication administration, patient triage, and ICU monitoring in pediatrics.',
+    expectedRelevant: false,
+    opportunityType: 'irrelevant',
+  },
+  {
+    id: 'recall-neg-civil',
+    title: 'Structural Bridge Civil Engineer',
+    company: 'BuildCorp',
+    location: 'Mumbai, India',
+    remote: false,
+    description:
+      'Design reinforced concrete bridge foundations using AutoCAD and STAAD Pro and supervise highway construction sites.',
+    expectedRelevant: false,
+    opportunityType: 'irrelevant',
+  },
+];
+
+export async function runRecallEvalSuite(
+  cases: RecallEvalCase[] = DEFAULT_HIGH_RECALL_EVAL_CASES,
+): Promise<RecallEvalReport> {
+  const insight = await buildIntelligentCandidateProfile({
+    resumes: DEFAULT_EVAL_RESUMES,
+    facts: DEFAULT_EVAL_FACTS,
+    profile: DEFAULT_EVAL_PROFILE,
+  });
+
+  const jobs: Job[] = cases.map((c) => ({
+    id: c.id,
+    source: 'eval',
+    externalId: c.id,
+    url: `https://example.com/jobs/${c.id}`,
+    company: c.company,
+    title: c.title,
+    location: c.location,
+    remote: c.remote,
+    description: c.description,
+    salaryText: null,
+    postedAt: '2026-12-08T00:00:00.000Z',
+    fetchedAt: '2026-12-08T00:00:00.000Z',
+    dedupeHash: `recall-eval-${c.id}`,
+    status: 'new',
+    searchQuery: null,
+  }));
+
+  const retrieval = await retrieveCandidateJobs({
+    jobs,
+    profile: DEFAULT_EVAL_PROFILE,
+    resumes: DEFAULT_EVAL_RESUMES,
+    facts: DEFAULT_EVAL_FACTS,
+    insight,
+  });
+
+  let tp = 0;
+  let fp = 0;
+  let fn = 0;
+  let directTotal = 0;
+  let directHits = 0;
+  let adjacentTotal = 0;
+  let adjacentHits = 0;
+  const missedRelevantIds: string[] = [];
+
+  for (const c of cases) {
+    const sig = retrieval.signalsByJobId.get(c.id);
+    const predictedRelevant = Boolean(sig?.included);
+    if (c.opportunityType === 'direct') {
+      directTotal += 1;
+      if (predictedRelevant) directHits += 1;
+    } else if (c.opportunityType === 'adjacent') {
+      adjacentTotal += 1;
+      if (predictedRelevant) adjacentHits += 1;
+    }
+
+    if (predictedRelevant && c.expectedRelevant) tp += 1;
+    else if (predictedRelevant && !c.expectedRelevant) fp += 1;
+    else if (!predictedRelevant && c.expectedRelevant) {
+      fn += 1;
+      missedRelevantIds.push(c.id);
+    }
+  }
+
+  return {
+    total: cases.length,
+    relevantCount: cases.filter((c) => c.expectedRelevant).length,
+    irrelevantCount: cases.filter((c) => !c.expectedRelevant).length,
+    truePositives: tp,
+    falseNegatives: fn,
+    falsePositives: fp,
+    recall: tp + fn > 0 ? Number((tp / (tp + fn)).toFixed(3)) : 1,
+    precision: tp + fp > 0 ? Number((tp / (tp + fp)).toFixed(3)) : 1,
+    directRecall: directTotal > 0 ? Number((directHits / directTotal).toFixed(3)) : 1,
+    adjacentRecall: adjacentTotal > 0 ? Number((adjacentHits / adjacentTotal).toFixed(3)) : 1,
+    hitCountsByStrategy: retrieval.hitCountsByStrategy,
+    missedRelevantIds,
   };
 }

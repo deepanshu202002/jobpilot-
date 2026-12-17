@@ -53,6 +53,31 @@ export async function startServer(options?: { host?: string; port?: number }) {
     }
   });
 
+  // Periodic Gmail reply/bounce sync (every 30m)
+  ctx.scheduler.schedule('mail-reply-sync', 'interval:30m', async () => {
+    try {
+      if (ctx.gmailClient.isConfigured()) {
+        await ctx.replyTracker.syncFromGmail(25);
+      }
+    } catch (err) {
+      ctx.logger.warn({ err }, 'Scheduled Gmail sync failed');
+    }
+  });
+
+  // Single polite follow-up draft check (every 6h; drafts only, never auto-sends)
+  ctx.scheduler.schedule('mail-follow-up-drafts', 'interval:6h', async () => {
+    try {
+      const drafts = await ctx.outreachService.generateFollowUpDrafts();
+      if (drafts.length > 0) {
+        await ctx.approvalManager.notify(
+          `Drafted ${drafts.length} polite follow-up email(s) awaiting your approval in Outreach & Mail.`,
+        );
+      }
+    } catch (err) {
+      ctx.logger.warn({ err }, 'Follow-up draft check failed');
+    }
+  });
+
   const server = await new Promise<Server>((resolve) => {
     const s = app.listen(config.port, config.host, () => resolve(s));
     s.requestTimeout = 360_000;

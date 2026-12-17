@@ -22,6 +22,7 @@
     "@jobpilot/agents": "workspace:*",
     "@jobpilot/apply": "workspace:*",
     "@jobpilot/channels": "workspace:*",
+    "@jobpilot/contacts": "workspace:*",
     "@jobpilot/core": "workspace:*",
     "@jobpilot/db": "workspace:*",
     "@jobpilot/llm": "workspace:*",

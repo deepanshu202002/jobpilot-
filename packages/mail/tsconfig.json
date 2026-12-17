@@ -12,6 +12,8 @@
     { "path": "../llm" },
     { "path": "../rag" },
     { "path": "../sources" },
-    { "path": "../channels" }
+    { "path": "../channels" },
+    { "path": "../contacts" },
+    { "path": "../tailor" }
   ]
 }

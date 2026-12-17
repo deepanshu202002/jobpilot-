@@ -12,6 +12,11 @@ import {
 } from '@jobpilot/shared';
 import { DEFAULT_SOURCES_CONFIG, STARTER_SOURCES_CONFIG } from '@jobpilot/agents';
 import type { SourcesConfig } from '@jobpilot/sources';
+import {
+  formatAtsFilename,
+  renderTailoredDocumentHtml,
+  resolveSafePdfPath,
+} from '@jobpilot/tailor';
 import type { ServerContext } from '../context.js';
 import { parseBody, parseQuery } from '../middleware.js';
 
@@ -180,9 +185,79 @@ export function createJobsAndSourcesRouter(ctx: ServerContext): Router {
     });
   });
 
+  router.get('/documents/:id/preview', (req, res) => {
+    const id = String(req.params.id);
+    const docKind =
+      req.query.doc === 'cover_letter' || req.query.doc === 'cover-letter'
+        ? 'cover_letter'
+        : 'resume';
+    const format = req.query.format === 'html' ? 'html' : 'pdf';
+    const doc = ctx.repos.jobs.getTailoredDocumentById(id);
+    if (!doc) throw new NotFoundError('Tailored document not found');
+    const job = ctx.repos.jobs.getById(doc.jobId);
+    if (!job) throw new NotFoundError('Job not found');
+    const profile = ctx.repos.profile.getProfile();
+
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.setHeader(
+      'Content-Security-Policy',
+      "default-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'self' blob:; frame-src 'self' blob:; frame-ancestors 'self'",
+    );
+
+    if (format === 'html') {
+      const html = renderTailoredDocumentHtml(docKind, doc.content, profile, job);
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.send(html);
+      return;
+    }
+
+    const storedPath = docKind === 'cover_letter' ? doc.coverLetterPdfPath : doc.resumePdfPath;
+    const safePath = resolveSafePdfPath(storedPath, ctx.config.paths.pdfsDir);
+    if (!safePath) {
+      throw new NotFoundError(`${docKind} PDF is not available yet`);
+    }
+    const filename = formatAtsFilename(profile?.fullName, job.title, docKind);
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `inline; filename="${filename}"`);
+    res.sendFile(safePath);
+  });
+
+  router.get('/documents/:id/download', (req, res) => {
+    const id = String(req.params.id);
+    const docKind =
+      req.query.doc === 'cover_letter' || req.query.doc === 'cover-letter'
+        ? 'cover_letter'
+        : 'resume';
+    const doc = ctx.repos.jobs.getTailoredDocumentById(id);
+    if (!doc) throw new NotFoundError('Tailored document not found');
+    const job = ctx.repos.jobs.getById(doc.jobId);
+    if (!job) throw new NotFoundError('Job not found');
+    const profile = ctx.repos.profile.getProfile();
+
+    const storedPath = docKind === 'cover_letter' ? doc.coverLetterPdfPath : doc.resumePdfPath;
+    const safePath = resolveSafePdfPath(storedPath, ctx.config.paths.pdfsDir);
+    if (!safePath) {
+      throw new NotFoundError(`${docKind} PDF is not available yet`);
+    }
+    const filename = formatAtsFilename(profile?.fullName, job.title, docKind);
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.sendFile(safePath);
+  });
+
   router.get('/outputs/:kind/:filename', (req, res) => {
     const kind = String(req.params.kind);
-    const filename = path.basename(String(req.params.filename));
+    const rawFilename = String(req.params.filename);
+    if (
+      rawFilename.includes('..') ||
+      rawFilename.includes('/') ||
+      rawFilename.includes('\\') ||
+      rawFilename.includes('\0')
+    ) {
+      throw new ValidationError('Invalid filename');
+    }
+    const filename = path.basename(rawFilename);
     const baseDir =
       kind === 'pdfs'
         ? ctx.config.paths.pdfsDir
@@ -197,6 +272,7 @@ export function createJobsAndSourcesRouter(ctx: ServerContext): Router {
     if (!targetPath.startsWith(resolvedBase + path.sep) || !fs.existsSync(targetPath)) {
       throw new NotFoundError('Output file not found');
     }
+    res.setHeader('Cache-Control', 'private, no-store');
     res.sendFile(targetPath);
   });
 

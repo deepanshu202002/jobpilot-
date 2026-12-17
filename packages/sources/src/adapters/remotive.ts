@@ -32,35 +32,42 @@ export class RemotiveSource implements JobSource {
   ) {}
 
   async fetchRecent(options: SourceFetchOptions): Promise<NormalizedJob[]> {
-    const query = options.keywords[0]
-      ? `?search=${encodeURIComponent(options.keywords[0])}&limit=30`
-      : '?limit=30';
-    const url = `https://remotive.com/api/remote-jobs${query}`;
-    const data = await fetchJsonWithRetry<RemotiveResponse>(
-      url,
-      this.policyGuard,
-      this.allowedHosts,
-      { fetchImpl: this.fetchImpl },
-    );
-
+    const queries = options.keywords.length > 0 ? options.keywords.slice(0, 3) : [''];
     const results: NormalizedJob[] = [];
-    for (const item of data.jobs ?? []) {
-      if (!isWithinHours(item.publication_date, options.lookbackHours)) continue;
-      const location = item.candidate_required_location || 'Remote';
-      const jobUrl = canonicalizeUrl(item.url);
-      results.push({
-        source: this.id,
-        externalId: String(item.id),
-        url: jobUrl,
-        company: item.company_name,
-        title: item.title,
-        location,
-        remote: true,
-        description: stripHtml(item.description),
-        salaryText: item.salary || null,
-        postedAt: item.publication_date ?? null,
-        dedupeHash: computeDedupeHash(item.company_name, item.title, location, jobUrl),
-      });
+    const seen = new Set<string>();
+
+    for (const kw of queries) {
+      const query = kw ? `?search=${encodeURIComponent(kw)}&limit=30` : '?limit=30';
+      const url = `https://remotive.com/api/remote-jobs${query}`;
+      const data = await fetchJsonWithRetry<RemotiveResponse>(
+        url,
+        this.policyGuard,
+        this.allowedHosts,
+        { fetchImpl: this.fetchImpl },
+      );
+
+      for (const item of data.jobs ?? []) {
+        if (!isWithinHours(item.publication_date, options.lookbackHours)) continue;
+        const location = item.candidate_required_location || 'Remote';
+        const jobUrl = canonicalizeUrl(item.url);
+        const hash = computeDedupeHash(item.company_name, item.title, location, jobUrl);
+        if (seen.has(hash)) continue;
+        seen.add(hash);
+        results.push({
+          source: this.id,
+          externalId: String(item.id),
+          url: jobUrl,
+          company: item.company_name,
+          title: item.title,
+          location,
+          remote: true,
+          description: stripHtml(item.description),
+          salaryText: item.salary || null,
+          postedAt: item.publication_date ?? null,
+          dedupeHash: hash,
+          searchQuery: kw || null,
+        });
+      }
     }
     return results;
   }

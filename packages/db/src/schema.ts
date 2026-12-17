@@ -103,6 +103,7 @@ export const jobs = sqliteTable(
     dedupeHash: text('dedupe_hash').notNull(),
     status: text('status').notNull().default('new'),
     searchQuery: text('search_query'),
+    alternateLinksJson: text('alternate_links_json').notNull().default('[]'),
   },
   (table) => [
     uniqueIndex('jobs_dedupe_hash_idx').on(table.dedupeHash),
@@ -148,6 +149,15 @@ export const tailoredDocuments = sqliteTable('tailored_documents', {
   contentJson: text('content_json').notNull(),
   factIdsJson: text('fact_ids_json').notNull().default('[]'),
   validationStatus: text('validation_status').notNull().default('passed'),
+  status: text('status').notNull().default('ready'),
+  errorMessage: text('error_message'),
+  violationsJson: text('violations_json').notNull().default('[]'),
+  resumePdfBytes: integer('resume_pdf_bytes'),
+  resumePdfPages: integer('resume_pdf_pages'),
+  coverLetterPdfBytes: integer('cover_letter_pdf_bytes'),
+  coverLetterPdfPages: integer('cover_letter_pdf_pages'),
+  generationMs: integer('generation_ms'),
+  updatedAt: text('updated_at').notNull().default(''),
   isStale: integer('is_stale', { mode: 'boolean' }).notNull().default(false),
   createdAt: text('created_at').notNull(),
 });
@@ -201,27 +211,142 @@ export const answerBank = sqliteTable(
   (table) => [index('answer_bank_question_norm_idx').on(table.questionNorm)],
 );
 
+export const companies = sqliteTable(
+  'companies',
+  {
+    id: text('id').primaryKey(),
+    name: text('name').notNull(),
+    normName: text('norm_name').notNull(),
+    domain: text('domain'),
+    careersUrl: text('careers_url'),
+    contextJson: text('context_json').notNull().default('[]'),
+    fetchedAt: text('fetched_at').notNull(),
+    expiresAt: text('expires_at').notNull(),
+  },
+  (table) => [
+    uniqueIndex('companies_norm_name_unique_idx').on(table.normName),
+    index('companies_domain_idx').on(table.domain),
+  ],
+);
+
+export const contacts = sqliteTable(
+  'contacts',
+  {
+    id: text('id').primaryKey(),
+    companyId: text('company_id').references(() => companies.id, { onDelete: 'set null' }),
+    companyName: text('company_name').notNull(),
+    jobId: text('job_id').references(() => jobs.id, { onDelete: 'set null' }),
+    email: text('email').notNull(),
+    name: text('name'),
+    roleTitle: text('role_title'),
+    type: text('type').notNull(),
+    sourceUrl: text('source_url').notNull(),
+    sourceSnippet: text('source_snippet').notNull().default(''),
+    verifiedMx: text('verified_mx').notNull().default('unverified'),
+    roleBased: integer('role_based', { mode: 'boolean' }).notNull().default(true),
+    domainMatch: integer('domain_match', { mode: 'boolean' }).notNull().default(false),
+    confidence: text('confidence').notNull().default('medium'),
+    confidenceScore: real('confidence_score').notNull().default(0.5),
+    reason: text('reason').notNull().default(''),
+    status: text('status').notNull().default('active'),
+    foundAt: text('found_at').notNull(),
+    lastChecked: text('last_checked').notNull(),
+    expiresAt: text('expires_at'),
+  },
+  (table) => [
+    index('contacts_company_idx').on(table.companyId, table.companyName),
+    index('contacts_email_idx').on(table.email),
+    index('contacts_status_idx').on(table.status),
+    index('contacts_job_id_idx').on(table.jobId),
+  ],
+);
+
 export const emailTemplates = sqliteTable('email_templates', {
   id: text('id').primaryKey(),
   roleTag: text('role_tag').notNull(),
   subjectTemplate: text('subject_template').notNull(),
   bodyTemplate: text('body_template').notNull(),
+  tone: text('tone').notNull().default('concise'),
+  kind: text('kind').notNull().default('application'),
+  variablesJson: text('variables_json').notNull().default('[]'),
   updatedAt: text('updated_at').notNull(),
 });
 
-export const outreach = sqliteTable('outreach', {
-  id: text('id').primaryKey(),
-  jobId: text('job_id')
-    .notNull()
-    .references(() => jobs.id, { onDelete: 'cascade' }),
-  toEmail: text('to_email').notNull(),
-  templateId: text('template_id').references(() => emailTemplates.id, {
-    onDelete: 'set null',
-  }),
-  gmailDraftId: text('gmail_draft_id'),
-  status: text('status').notNull().default('drafted'),
-  createdAt: text('created_at').notNull(),
-});
+export const outreach = sqliteTable(
+  'outreach',
+  {
+    id: text('id').primaryKey(),
+    jobId: text('job_id')
+      .notNull()
+      .references(() => jobs.id, { onDelete: 'cascade' }),
+    companyId: text('company_id').references(() => companies.id, { onDelete: 'set null' }),
+    contactId: text('contact_id').references(() => contacts.id, { onDelete: 'set null' }),
+    toEmail: text('to_email').notNull(),
+    templateId: text('template_id').references(() => emailTemplates.id, {
+      onDelete: 'set null',
+    }),
+    kind: text('kind').notNull().default('application'),
+    subject: text('subject').notNull().default(''),
+    subjectOptionsJson: text('subject_options_json').notNull().default('[]'),
+    body: text('body').notNull().default(''),
+    tone: text('tone').notNull().default('concise'),
+    coverLetterText: text('cover_letter_text').notNull().default(''),
+    coverLetterPath: text('cover_letter_path'),
+    attachmentsJson: text('attachments_json').notNull().default('[]'),
+    factIdsJson: text('fact_ids_json').notNull().default('[]'),
+    companyFactIdsJson: text('company_fact_ids_json').notNull().default('[]'),
+    groundingJson: text('grounding_json').notNull().default('[]'),
+    validationStatus: text('validation_status').notNull().default('passed'),
+    violationsJson: text('violations_json').notNull().default('[]'),
+    approvalHash: text('approval_hash'),
+    approvalId: text('approval_id'),
+    confirmedSensitiveContact: integer('confirmed_sensitive_contact', { mode: 'boolean' })
+      .notNull()
+      .default(false),
+    gmailDraftId: text('gmail_draft_id'),
+    gmailMessageId: text('gmail_message_id'),
+    gmailThreadId: text('gmail_thread_id'),
+    status: text('status').notNull().default('drafted'),
+    sentAt: text('sent_at'),
+    updatedAt: text('updated_at').notNull().default(''),
+    error: text('error'),
+    createdAt: text('created_at').notNull(),
+  },
+  (table) => [
+    index('outreach_company_idx').on(table.companyId),
+    index('outreach_email_idx').on(table.toEmail),
+    index('outreach_status_idx').on(table.status),
+    index('outreach_job_id_idx').on(table.jobId),
+    index('outreach_thread_id_idx').on(table.gmailThreadId),
+  ],
+);
+
+export const outreachEvents = sqliteTable(
+  'outreach_events',
+  {
+    id: text('id').primaryKey(),
+    outreachId: text('outreach_id')
+      .notNull()
+      .references(() => outreach.id, { onDelete: 'cascade' }),
+    type: text('type').notNull(),
+    payloadJson: text('payload_json').notNull().default('{}'),
+    ts: text('ts').notNull(),
+  },
+  (table) => [index('outreach_events_outreach_id_idx').on(table.outreachId, table.ts)],
+);
+
+export const suppressionList = sqliteTable(
+  'suppression_list',
+  {
+    id: text('id').primaryKey(),
+    emailOrDomain: text('email_or_domain').notNull(),
+    kind: text('kind').notNull().default('email'),
+    reason: text('reason').notNull(),
+    sourceMessageId: text('source_message_id'),
+    createdAt: text('created_at').notNull(),
+  },
+  (table) => [uniqueIndex('suppression_list_target_unique_idx').on(table.emailOrDomain)],
+);
 
 export const emails = sqliteTable(
   'emails',
@@ -231,15 +356,20 @@ export const emails = sqliteTable(
     threadId: text('thread_id'),
     fromAddr: text('from_addr').notNull(),
     subject: text('subject').notNull(),
+    bodyText: text('body_text'),
     classification: text('classification').notNull(),
     applicationId: text('application_id').references(() => applications.id, {
       onDelete: 'set null',
     }),
+    outreachId: text('outreach_id').references(() => outreach.id, { onDelete: 'set null' }),
+    direction: text('direction').notNull().default('inbound'),
     receivedAt: text('received_at').notNull(),
   },
   (table) => [
     uniqueIndex('emails_message_id_unique_idx').on(table.messageId),
     index('emails_application_id_idx').on(table.applicationId),
+    index('emails_thread_id_idx').on(table.threadId),
+    index('emails_outreach_id_idx').on(table.outreachId),
   ],
 );
 

@@ -4,7 +4,7 @@ import { ListCollector, type SourceRunStats } from '../browser/list-collector.js
 import { canonicalizeUrl, computeDedupeHash, parseRelativePostedAt } from '../normalize.js';
 import { LINKEDIN_CONFIG } from '../sources/linkedin/config.js';
 import type { JobSource, NormalizedJob, SourceFetchOptions } from '../types.js';
-import { type BrowserJobScraper, randomHumanDelayMs } from './browser-types.js';
+import { type BrowserJobScraper, pickRotatedKeyword, randomHumanDelayMs } from './browser-types.js';
 
 /**
  * Optional LinkedIn Jobs-only module (OFF by default).
@@ -49,7 +49,12 @@ export class LinkedInJobsSource implements JobSource {
     const specificCity = (options.locations ?? []).find(
       (l) => !/^(remote|anywhere|worldwide|global|any)$/i.test(l.trim()),
     );
-    const keyword = options.keywords[0] ?? 'Software Engineer';
+    const keyword = pickRotatedKeyword(
+      options.keywords,
+      'Software Engineer',
+      this.id,
+      options.settingsRepo,
+    );
 
     if (this.scraper.withBrowserPage) {
       const collector = new ListCollector(this.policyGuard);

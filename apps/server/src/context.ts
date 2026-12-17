@@ -15,6 +15,7 @@ import {
   AnswerBankRepository,
   ApplicationRepository,
   ApprovalRepository,
+  ContactsRepository,
   type DatabaseHandle,
   JobRepository,
   MailRepository,
@@ -25,6 +26,8 @@ import {
   SettingsRepository,
   createSqliteDatabase,
 } from '@jobpilot/db';
+import { ContactDiscoveryService } from '@jobpilot/contacts';
+import { resolveMailPreferences } from '@jobpilot/shared';
 import { LlmService, seedDefaultProviders } from '@jobpilot/llm';
 import { GmailAlertsSource, GmailClient, OutreachService, ReplyTracker } from '@jobpilot/mail';
 import { JobScorer } from '@jobpilot/matching';
@@ -76,6 +79,7 @@ export interface ServerContext {
   answerResolver: AnswerBankResolver;
   applicationRunner: ApplicationRunner;
   gmailClient: GmailClient;
+  contactDiscovery: ContactDiscoveryService;
   replyTracker: ReplyTracker;
   outreachService: OutreachService;
   orchestrator: PipelineOrchestrator;
@@ -88,6 +92,7 @@ export interface ServerContext {
     approvals: ApprovalRepository;
     applications: ApplicationRepository;
     answers: AnswerBankRepository;
+    contacts: ContactsRepository;
     mail: MailRepository;
     runs: RunRepository;
     sessions: SessionRepository;
@@ -156,6 +161,7 @@ export async function createServerContext(
     approvals: new ApprovalRepository(dbHandle.db),
     applications: new ApplicationRepository(dbHandle.db),
     answers: new AnswerBankRepository(dbHandle.db),
+    contacts: new ContactsRepository(dbHandle.db),
     mail: new MailRepository(dbHandle.db),
     runs: new RunRepository(dbHandle.db),
     sessions: new SessionRepository(dbHandle.db),
@@ -231,6 +237,20 @@ export async function createServerContext(
       onMessage: async (text, sessionId) => {
         if (!chatRef.fn) throw new Error('Chat assistant not ready yet');
         return chatRef.fn(text, sessionId);
+      },
+      onOutreachDecision: async (outreachId, decision) => {
+        const updated = await outreachService.decideOutreach(outreachId, decision);
+        if (
+          decision === 'approved' &&
+          resolveMailPreferences(repos.profile.getProfile()?.preferences).mailSendMode === 'send'
+        ) {
+          await outreachService.sendOutreach(updated.id).catch((err) => {
+            logger.warn(
+              { err, outreachId },
+              'Outreach send after Telegram approval blocked/failed',
+            );
+          });
+        }
       },
     },
   );
@@ -358,25 +378,40 @@ export async function createServerContext(
   const gmailClient = new GmailClient(repos.settings, vault);
   sourceRegistry.register(new GmailAlertsSource(gmailClient));
 
+  const contactDiscovery = new ContactDiscoveryService({
+    contactsRepo: repos.contacts,
+    profileRepo: repos.profile,
+    settingsRepo: repos.settings,
+    policyGuard,
+    auditLogger,
+  });
+
   const replyTracker = new ReplyTracker({
     gmail: gmailClient,
     mailRepo: repos.mail,
     appRepo: repos.applications,
     jobRepo: repos.jobs,
     approvalRepo: repos.approvals,
+    contactsRepo: repos.contacts,
     llm,
     approvalManager,
+    eventBus,
+    auditLogger,
   });
 
   const outreachService = new OutreachService({
     mailRepo: repos.mail,
     jobRepo: repos.jobs,
     profileRepo: repos.profile,
+    contactsRepo: repos.contacts,
     factRetriever,
     policyGuard,
     auditLogger,
     gmail: gmailClient,
     llm,
+    eventBus,
+    tailorService,
+    pdfsDir: config.paths.pdfsDir,
   });
 
   const orchestrator = new PipelineOrchestrator({
@@ -389,6 +424,8 @@ export async function createServerContext(
     settingsRepo: repos.settings,
     sourceRegistry,
     scorer,
+    llm,
+    embeddings,
     hooks: {
       onJobScored: async (job, _score, resumeId) => {
         const resumes = repos.profile.listResumes();
@@ -496,6 +533,7 @@ export async function createServerContext(
     answerResolver,
     applicationRunner,
     gmailClient,
+    contactDiscovery,
     replyTracker,
     outreachService,
     orchestrator,
@@ -519,6 +557,7 @@ export async function createServerContext(
     profileRepo: repos.profile,
     answerRepo: repos.answers,
     settingsRepo: repos.settings,
+    policyGuard,
     auditLogger,
     decideApproval: (approvalId, decision) => approvalManager.decideApproval(approvalId, decision),
     requestApprovalForJob: async (jobId) => {
@@ -534,18 +573,121 @@ export async function createServerContext(
     },
     stopRun: () => orchestrator.requestStop(),
     getStatusSummary: getStatusText,
-    draftCompanyEmail: async ({ jobId, toEmail }) => {
+    findCompanyContact: async ({ jobId, forceRefresh }) => {
       const job = repos.jobs.getById(jobId);
       if (!job) throw new Error('Job not found');
-      const fallbackDomain = job.company.toLowerCase().replace(/[^a-z0-9]/g, '') || 'company';
-      const draft = await outreachService.draftRecruiterOutreach({
+      return contactDiscovery.discoverForJob(job, { forceRefresh });
+    },
+    writeApplicationEmail: async (params) => {
+      const job = repos.jobs.getById(params.jobId);
+      if (!job) throw new Error('Job not found');
+      let contactId = params.contactId;
+      let toEmail = params.toEmail;
+      if (!contactId && !toEmail) {
+        const discovered = await contactDiscovery.discoverForJob(job);
+        const top = discovered.eligibleContacts[0];
+        if (!top) {
+          throw new Error(discovered.message);
+        }
+        contactId = top.id;
+        toEmail = top.email;
+      }
+      return outreachService.composeOutreachEmail({
         job,
-        toEmail: toEmail || `careers@${fallbackDomain}.com`,
+        contactId,
+        toEmail,
+        tone: params.tone,
+        customInstructions: params.customInstructions,
+        attachResume: params.attachResume ?? true,
+        attachCoverLetter: params.attachCoverLetter ?? false,
+        confirmedSensitiveContact: params.confirmedSensitiveContact,
+      });
+    },
+    writeCoverLetter: async ({ jobId, tone }) => {
+      const job = repos.jobs.getById(jobId);
+      if (!job) throw new Error('Job not found');
+      const profile = repos.profile.getProfile();
+      const score = repos.jobs.getLatestScore(jobId);
+      const resumes = repos.profile.listResumes();
+      const resume =
+        (score?.resumeId ? resumes.find((r) => r.id === score.resumeId) : null) ??
+        resumes.find((r) => r.isDefault) ??
+        resumes[0] ??
+        null;
+      const facts = repos.profile.listFacts().map(({ embedding: _e, ...rest }) => rest);
+      const companyFacts = repos.contacts.getCompanyByName(job.company)?.contextFacts ?? [];
+      return tailorService.generateCoverLetter({
+        job,
+        resume,
+        profile,
+        allFacts: facts,
+        requirements: score?.requirements,
+        companyContext: companyFacts,
+        tone,
+      });
+    },
+    requestEmailApproval: async ({ outreachId }) => {
+      const updated = await outreachService.requestApproval(outreachId, 'chat');
+      const job = repos.jobs.getById(updated.jobId);
+      if (!job) throw new Error('Job not found');
+      const contact = updated.contactId ? repos.contacts.getContactById(updated.contactId) : null;
+      await approvalManager.requestOutreachApproval({
+        outreachId: updated.id,
+        job,
+        toEmail: updated.toEmail,
+        contactType: contact?.type,
+        verifiedMx: contact?.verifiedMx,
+        subject: updated.subject,
+        bodyExcerpt: updated.body,
+        attachments: updated.attachments.map((a) => a.filename),
+        validationStatus: updated.validationStatus,
+        violations: updated.violations,
+        approvalHash: updated.approvalHash ?? '',
+        previewBaseUrl: process.env.JOBPILOT_PUBLIC_URL ?? null,
+      });
+      const attStr =
+        updated.attachments.length > 0
+          ? ` with ${updated.attachments.map((a) => a.filename).join(', ')}`
+          : '';
+      return {
+        outreach: updated,
+        readBackSummary: `Send this email to ${updated.toEmail}${attStr} (Subject: "${updated.subject}")?`,
+      };
+    },
+    decideOutreach: async (outreachId, decision) => {
+      const updated = await outreachService.decideOutreach(outreachId, decision);
+      if (
+        decision === 'approved' &&
+        resolveMailPreferences(repos.profile.getProfile()?.preferences).mailSendMode === 'send'
+      ) {
+        return outreachService.sendOutreach(updated.id);
+      }
+      return updated;
+    },
+    draftCompanyEmail: async ({ jobId, toEmail, customInstructions }) => {
+      const job = repos.jobs.getById(jobId);
+      if (!job) throw new Error('Job not found');
+      let resolvedEmail = toEmail;
+      let contactId: string | undefined;
+      if (!resolvedEmail) {
+        const discovered = await contactDiscovery.discoverForJob(job);
+        const top = discovered.eligibleContacts[0];
+        if (!top) {
+          throw new Error(discovered.message);
+        }
+        contactId = top.id;
+        resolvedEmail = top.email;
+      }
+      const draft = await outreachService.composeOutreachEmail({
+        job,
+        contactId,
+        toEmail: resolvedEmail,
+        customInstructions,
       });
       return {
         subject: draft.subject,
         body: draft.body,
-        savedToGmail: gmailClient.isConfigured(),
+        savedToGmail: Boolean(draft.gmailDraftId),
       };
     },
     embedText: async (q, localOnlyMode) => {

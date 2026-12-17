@@ -64,7 +64,20 @@ export function useSSE(enabled: boolean): void {
             break;
           case 'job.updated':
             void queryClient.invalidateQueries({ queryKey: ['jobs'] });
+            void queryClient.invalidateQueries({ queryKey: ['job', evt.jobId] });
             void queryClient.invalidateQueries({ queryKey: ['metrics'] });
+            break;
+          case 'document.updated':
+            void queryClient.invalidateQueries({ queryKey: ['job', evt.jobId] });
+            break;
+          case 'outreach.updated':
+            void queryClient.invalidateQueries({ queryKey: ['outreach'] });
+            void queryClient.invalidateQueries({ queryKey: ['outreach', evt.outreachId] });
+            void queryClient.invalidateQueries({ queryKey: ['job', evt.jobId] });
+            break;
+          case 'mail.synced':
+            void queryClient.invalidateQueries({ queryKey: ['emails'] });
+            void queryClient.invalidateQueries({ queryKey: ['outreach'] });
             break;
           case 'application.updated':
             void queryClient.invalidateQueries({ queryKey: ['applications'] });
@@ -104,6 +117,9 @@ export function useSSE(enabled: boolean): void {
       'approval.requested',
       'approval.decided',
       'job.updated',
+      'document.updated',
+      'outreach.updated',
+      'mail.synced',
       'application.updated',
       'provider.alert',
     ] as const;

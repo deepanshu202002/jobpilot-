@@ -4,11 +4,14 @@ import {
   applications,
   approvals,
   auditLog,
+  companies,
+  contacts,
   emailTemplates,
   emails,
   jobScores,
   jobs,
   outreach,
+  outreachEvents,
   profile,
   profileFacts,
   providerConfigs,
@@ -17,6 +20,7 @@ import {
   runs,
   sessions,
   settings,
+  suppressionList,
   tailoredDocuments,
 } from '../schema.js';
 
@@ -69,8 +73,12 @@ export function exportAllData(db: JobpilotDb): Record<string, unknown> {
       })
       .from(answerBank)
       .all(),
+    companies: db.select().from(companies).all(),
+    contacts: db.select().from(contacts).all(),
     emailTemplates: db.select().from(emailTemplates).all(),
     outreach: db.select().from(outreach).all(),
+    outreachEvents: db.select().from(outreachEvents).all(),
+    suppressionList: db.select().from(suppressionList).all(),
     emails: db.select().from(emails).all(),
     runs: db.select().from(runs).all(),
     auditLog: db.select().from(auditLog).all(),
@@ -82,7 +90,11 @@ export function wipeAllData(db: JobpilotDb): void {
     tx.delete(auditLog).run();
     tx.delete(runs).run();
     tx.delete(emails).run();
+    tx.delete(outreachEvents).run();
     tx.delete(outreach).run();
+    tx.delete(suppressionList).run();
+    tx.delete(contacts).run();
+    tx.delete(companies).run();
     tx.delete(emailTemplates).run();
     tx.delete(answerBank).run();
     tx.delete(applications).run();

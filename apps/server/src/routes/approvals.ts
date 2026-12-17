@@ -65,7 +65,7 @@ export function createApprovalsAndConnectionsRouter(ctx: ServerContext): Router 
 
   router.get('/connections', (_req, res) => {
     const tg = ctx.telegramChannel.getStatus();
-    const gmailCfg = ctx.repos.settings.get<{ user?: string }>('gmail_config');
+    const gmailStatus = ctx.gmailClient.getConnectionStatus();
     const linkedinEnabled =
       ctx.repos.settings.get<{ enabled?: boolean }>('linkedin_enabled')?.enabled ?? false;
     const naukriEnabled =
@@ -76,10 +76,7 @@ export function createApprovalsAndConnectionsRouter(ctx: ServerContext): Router 
 
     res.json({
       telegram: tg,
-      gmail: {
-        configured: Boolean(gmailCfg?.user || process.env.GMAIL_USER),
-        user: gmailCfg?.user ?? process.env.GMAIL_USER ?? null,
-      },
+      gmail: gmailStatus,
       linkedin: { enabled: linkedinEnabled },
       naukri: { enabled: naukriEnabled },
       inkbox: inkboxStatus,

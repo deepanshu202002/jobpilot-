@@ -95,7 +95,7 @@ describe('@jobpilot/channels', () => {
         apiKey: 'ApiKey_test_12345',
         agentHandle: 'jobpilot-test',
         recipientPhone: '+15551234567',
-        triageNumber: '+12233068339',
+        triageNumber: '+15550000000',
         connectCommand: 'connect @jobpilot-test',
       });
 

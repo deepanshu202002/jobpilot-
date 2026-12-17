@@ -1,8 +1,9 @@
-import { Bot, InlineKeyboard } from 'grammy';
+import fs from 'node:fs';
+import { Bot, InlineKeyboard, InputFile } from 'grammy';
 import type { SecretsVault } from '@jobpilot/core';
 import type { SettingsRepository } from '@jobpilot/db';
-import { formatApprovalText } from './templates.js';
-import type { ApprovalRequestPayload, Channel } from './types.js';
+import { formatApprovalText, formatOutreachApprovalText } from './templates.js';
+import type { ApprovalRequestPayload, Channel, OutreachApprovalPayload } from './types.js';
 
 export interface TelegramConfig {
   token: string;
@@ -31,6 +32,10 @@ export class TelegramChannel implements Channel {
       onTriggerRun?: () => Promise<string>;
       onStatus?: () => string;
       onMessage?: (text: string, sessionId: string) => Promise<string>;
+      onOutreachDecision?: (
+        outreachId: string,
+        decision: 'approved' | 'discarded',
+      ) => Promise<void>;
     },
   ) {}
 
@@ -154,6 +159,26 @@ export class TelegramChannel implements Channel {
       }
     });
 
+    bot.callbackQuery(/^outreach_(approve|skip):(.+)$/, async (ctx) => {
+      const action = ctx.match[1] as 'approve' | 'skip';
+      const outreachId = ctx.match[2]!;
+      const decision = action === 'approve' ? 'approved' : 'discarded';
+      try {
+        if (!this.handlers?.onOutreachDecision) {
+          throw new Error('Outreach approval handler unavailable');
+        }
+        await this.handlers.onOutreachDecision(outreachId, decision);
+        await ctx.answerCallbackQuery({
+          text: decision === 'approved' ? 'Email approved!' : 'Email discarded.',
+        });
+        await ctx.editMessageReplyMarkup({ reply_markup: undefined });
+      } catch (err) {
+        await ctx.answerCallbackQuery({
+          text: err instanceof Error ? err.message : 'Decision failed',
+        });
+      }
+    });
+
     bot.on('message:text', async (ctx) => {
       const cfgNow = this.loadConfig();
       if (cfgNow?.chatId && String(ctx.chat.id) !== cfgNow.chatId) {
@@ -213,6 +238,25 @@ export class TelegramChannel implements Channel {
       .text('Skip', `skip:${payload.approvalId}`);
 
     const msg = await bot.api.sendMessage(cfg.chatId, formatApprovalText(payload), {
+      reply_markup: keyboard,
+    });
+    if (payload.resumePdfPath && fs.existsSync(payload.resumePdfPath)) {
+      await bot.api.sendDocument(cfg.chatId, new InputFile(payload.resumePdfPath), {
+        caption: `Tailored resume for ${payload.job.title} @ ${payload.job.company}`,
+      });
+    }
+    return String(msg.message_id);
+  }
+
+  async sendOutreachApprovalRequest(payload: OutreachApprovalPayload): Promise<string | null> {
+    const cfg = this.loadConfig();
+    if (!cfg?.token || !cfg.chatId) return null;
+    const bot = this.bot ?? new Bot(cfg.token);
+    const keyboard = new InlineKeyboard()
+      .text('Approve Email', `outreach_approve:${payload.outreachId}`)
+      .text('Skip Email', `outreach_skip:${payload.outreachId}`);
+
+    const msg = await bot.api.sendMessage(cfg.chatId, formatOutreachApprovalText(payload), {
       reply_markup: keyboard,
     });
     return String(msg.message_id);

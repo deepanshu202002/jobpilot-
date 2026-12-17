@@ -6,14 +6,22 @@ import { fileTypeFromBuffer } from 'file-type';
 import multer from 'multer';
 import { z } from 'zod';
 import {
+  type CandidateProfileInsight,
   FACT_KINDS,
   MAX_RESUME_BYTES,
   NotFoundError,
   ValidationError,
+  candidateProfileInsightSchema,
   factInputSchema,
   factKindSchema,
 } from '@jobpilot/shared';
-import { extractResumeText, factsFromParsedResume, parseResumeWithLlm } from '@jobpilot/rag';
+import {
+  buildIntelligentCandidateProfile,
+  computeCandidateFingerprint,
+  extractResumeText,
+  factsFromParsedResume,
+  parseResumeWithLlm,
+} from '@jobpilot/rag';
 import type { ServerContext } from '../context.js';
 import { parseBody } from '../middleware.js';
 
@@ -54,6 +62,21 @@ async function detectResumeKind(buffer: Buffer, originalname: string): Promise<'
 
 export function createResumesAndFactsRouter(ctx: ServerContext): Router {
   const router = Router();
+
+  const buildAndCacheInsight = async (useLlm = true): Promise<CandidateProfileInsight> => {
+    const profile = ctx.repos.profile.getProfile();
+    const resumes = ctx.repos.profile.listResumes();
+    const facts = ctx.repos.profile.listFacts().map(({ embedding: _e, ...rest }) => rest);
+    const insight = await buildIntelligentCandidateProfile({
+      resumes,
+      facts,
+      profile,
+      llm: useLlm ? ctx.llm : undefined,
+      localOnlyMode: profile?.preferences.localOnlyMode,
+    });
+    ctx.repos.settings.set('candidate_profile_insight', insight);
+    return insight;
+  };
 
   const upload = multer({
     storage: multer.memoryStorage(),
@@ -140,10 +163,13 @@ export function createResumesAndFactsRouter(ctx: ServerContext): Router {
       },
     });
 
+    const insight = await buildAndCacheInsight(true).catch(() => null);
+
     res.status(201).json({
       resume,
       factsExtracted: createdFacts.length,
       usedFallbackParser: usedFallback,
+      ...(insight ? { candidateInsight: insight } : {}),
       ...(errorReason ? { parserError: errorReason } : {}),
     });
   });
@@ -208,12 +234,48 @@ export function createResumesAndFactsRouter(ctx: ServerContext): Router {
       await ctx.factRetriever.embedAndStoreFact(created.id, created.text, prefs?.localOnlyMode);
     }
 
+    const insight = await buildAndCacheInsight(true).catch(() => null);
+
     res.json({
       resume: updated,
       factsExtracted: extracted.length,
       usedFallbackParser: usedFallback,
+      ...(insight ? { candidateInsight: insight } : {}),
       ...(errorReason ? { parserError: errorReason } : {}),
     });
+  });
+
+  // Intelligent CV profile & dynamic skill relationship insights
+  router.get('/profile/intelligence', async (_req, res) => {
+    const profile = ctx.repos.profile.getProfile();
+    const resumes = ctx.repos.profile.listResumes();
+    const facts = ctx.repos.profile.listFacts().map(({ embedding: _e, ...rest }) => rest);
+    const fp = computeCandidateFingerprint(resumes, facts, profile?.preferences);
+    const cachedRaw = ctx.repos.settings.get<CandidateProfileInsight>('candidate_profile_insight');
+    if (cachedRaw && cachedRaw.fingerprint === fp) {
+      res.json({ insight: candidateProfileInsightSchema.parse(cachedRaw) });
+      return;
+    }
+    const insight = await buildAndCacheInsight(false);
+    res.json({ insight });
+  });
+
+  router.post('/profile/intelligence/refresh', async (_req, res) => {
+    const insight = await buildAndCacheInsight(true);
+    await ctx.auditLogger.log({
+      actor: 'user',
+      action: 'profile.intelligence.refresh',
+      target: 'candidate_profile_insight',
+      payload: {
+        source: insight.source,
+        demonstratedSkills: insight.demonstratedSkills.length,
+        expandedRoles:
+          insight.expandedRoles.direct.length +
+          insight.expandedRoles.adjacent.length +
+          insight.expandedRoles.emergingHybrid.length,
+      },
+    });
+    res.json({ insight });
   });
 
   // Facts CRUD

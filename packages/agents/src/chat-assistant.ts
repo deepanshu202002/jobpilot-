@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { type AuditLogger, wrapUntrustedData } from '@jobpilot/core';
+import { type AuditLogger, type PolicyGuard, wrapUntrustedData } from '@jobpilot/core';
 import type {
   AnswerBankRepository,
   ApprovalRepository,
@@ -8,7 +8,12 @@ import type {
   SettingsRepository,
 } from '@jobpilot/db';
 import type { LlmService, LlmToolDefinition } from '@jobpilot/llm';
-import { profilePreferencesSchema } from '@jobpilot/shared';
+import {
+  type Contact,
+  type Outreach,
+  type OutreachTone,
+  profilePreferencesSchema,
+} from '@jobpilot/shared';
 
 export interface SessionJobItem {
   index: number;
@@ -31,12 +36,22 @@ export interface ChatTurn {
   ts: string;
 }
 
+export interface PendingOutreachReadback {
+  outreachId: string;
+  toEmail: string;
+  subject: string;
+  attachments: string[];
+  action: 'approve_outreach';
+}
+
 export interface ChatSessionState {
   sessionId: string;
   history: ChatTurn[];
   lastListedJobs: SessionJobItem[];
   lastFocusedJobId: string | null;
   lastFocusedCompany: string | null;
+  lastOutreachId?: string | null;
+  pendingOutreachReadback?: PendingOutreachReadback | null;
 }
 
 export interface ChatAssistantDeps {
@@ -46,6 +61,7 @@ export interface ChatAssistantDeps {
   profileRepo: ProfileRepository;
   answerRepo: AnswerBankRepository;
   settingsRepo: SettingsRepository;
+  policyGuard?: PolicyGuard;
   auditLogger?: AuditLogger;
   decideApproval: (approvalId: string, decision: 'approved' | 'skipped') => Promise<unknown>;
   requestApprovalForJob?: (jobId: string) => Promise<{ id: string }>;
@@ -55,6 +71,33 @@ export interface ChatAssistantDeps {
   }) => Promise<string>;
   stopRun?: () => string | null;
   getStatusSummary: () => string;
+  findCompanyContact?: (params: { jobId: string; forceRefresh?: boolean }) => Promise<{
+    contacts: Contact[];
+    eligibleContacts: Contact[];
+    confirmationRequiredContacts: Contact[];
+    recommendation: string;
+    message: string;
+  }>;
+  writeApplicationEmail?: (params: {
+    jobId: string;
+    contactId?: string;
+    toEmail?: string;
+    tone?: OutreachTone;
+    customInstructions?: string;
+    attachResume?: boolean;
+    attachCoverLetter?: boolean;
+    confirmedSensitiveContact?: boolean;
+  }) => Promise<Outreach>;
+  writeCoverLetter?: (params: { jobId: string; tone?: OutreachTone }) => Promise<{
+    plainText: string;
+    coverLetterPdfPath: string | null;
+    validationStatus: string;
+    violations: string[];
+  }>;
+  requestEmailApproval?: (params: {
+    outreachId: string;
+  }) => Promise<{ outreach: Outreach; readBackSummary: string }>;
+  decideOutreach?: (outreachId: string, decision: 'approved' | 'discarded') => Promise<Outreach>;
   draftCompanyEmail?: (params: {
     jobId: string;
     toEmail?: string;
@@ -96,6 +139,32 @@ const draftEmailToolSchema = z.object({
   customInstructions: z.string().optional(),
 });
 
+const findContactToolSchema = z.object({
+  jobRef: z.string().optional(),
+  forceRefresh: z.boolean().optional(),
+});
+
+const writeApplicationEmailToolSchema = z.object({
+  jobRef: z.string().optional(),
+  contactId: z.string().optional(),
+  toEmail: z.string().optional(),
+  tone: z.enum(['formal', 'friendly', 'concise']).optional(),
+  customInstructions: z.string().optional(),
+  attachResume: z.boolean().optional(),
+  attachCoverLetter: z.boolean().optional(),
+  confirmedSensitiveContact: z.boolean().optional(),
+});
+
+const writeCoverLetterToolSchema = z.object({
+  jobRef: z.string().optional(),
+  tone: z.enum(['formal', 'friendly', 'concise']).optional(),
+});
+
+const requestEmailApprovalToolSchema = z.object({
+  outreachId: z.string().optional(),
+  jobRef: z.string().optional(),
+});
+
 const blockCompanyToolSchema = z.object({
   company: z.string().optional(),
   jobRef: z.string().optional(),
@@ -117,6 +186,10 @@ const jsonFallbackSchema = z.object({
     'decide_approvals',
     'list_jobs',
     'find_more_jobs',
+    'find_company_contact',
+    'write_application_email',
+    'write_cover_letter',
+    'request_email_approval',
     'draft_company_email',
     'block_company',
     'find_similar_jobs',
@@ -188,9 +261,66 @@ const TOOLS: LlmToolDefinition[] = [
     },
   },
   {
+    name: 'find_company_contact',
+    description:
+      'Discover legitimate published hiring/application contacts for the focused or referenced job from the posting, official company pages, or ATS page. Never fabricates contacts.',
+    parameters: {
+      type: 'object',
+      properties: {
+        jobRef: {
+          type: 'string',
+          description: 'Optional job index, ID, or company name; defaults to focused job.',
+        },
+        forceRefresh: { type: 'boolean' },
+      },
+    },
+  },
+  {
+    name: 'write_application_email',
+    description:
+      'Draft a grounded application email for the focused or referenced job using a discovered or user-supplied contact, verified facts, and optional tailored resume/cover letter attachments.',
+    parameters: {
+      type: 'object',
+      properties: {
+        jobRef: { type: 'string' },
+        contactId: { type: 'string' },
+        toEmail: { type: 'string' },
+        tone: { type: 'string', enum: ['formal', 'friendly', 'concise'] },
+        customInstructions: { type: 'string' },
+        attachResume: { type: 'boolean' },
+        attachCoverLetter: { type: 'boolean' },
+        confirmedSensitiveContact: { type: 'boolean' },
+      },
+    },
+  },
+  {
+    name: 'write_cover_letter',
+    description:
+      'Generate a grounded one-page cover letter (plain text + PDF) for the focused or referenced job.',
+    parameters: {
+      type: 'object',
+      properties: {
+        jobRef: { type: 'string' },
+        tone: { type: 'string', enum: ['formal', 'friendly', 'concise'] },
+      },
+    },
+  },
+  {
+    name: 'request_email_approval',
+    description:
+      'Queue a drafted outreach email for human approval (Dashboard / iMessage / Telegram) and read back the exact recipient, subject, and attachments for confirmation. Never sends automatically.',
+    parameters: {
+      type: 'object',
+      properties: {
+        outreachId: { type: 'string' },
+        jobRef: { type: 'string' },
+      },
+    },
+  },
+  {
     name: 'draft_company_email',
     description:
-      'Draft a customised recruiter/outreach email for the focused or referenced job/company.',
+      'Alias to write a grounded outreach draft when a verified/user-supplied recipient is available.',
     parameters: {
       type: 'object',
       properties: {
@@ -318,6 +448,8 @@ export class ChatAssistant {
       lastListedJobs: [],
       lastFocusedJobId: null,
       lastFocusedCompany: null,
+      lastOutreachId: null,
+      pendingOutreachReadback: null,
     };
     this.sessions.set(sessionId, empty);
     this.deps.settingsRepo.set(`chat_session:${sessionId}`, empty);
@@ -477,6 +609,7 @@ export class ChatAssistant {
     rawArgs: Record<string, unknown>,
     session: ChatSessionState,
   ): Promise<unknown> {
+    this.deps.policyGuard?.assertToolRateLimit(`chat.${name}`, 30);
     const pendingList = this.buildPendingSnapshot(session);
 
     if (name === 'decide_approvals') {
@@ -642,6 +775,141 @@ export class ChatAssistant {
       return { runId, ...listRes };
     }
 
+    if (name === 'find_company_contact') {
+      const args = findContactToolSchema.parse(rawArgs);
+      const target = this.resolveJobRef(args.jobRef, session, pendingList);
+      if (!target) {
+        return { ok: false, message: 'No job selected to find contacts for.' };
+      }
+      session.lastFocusedJobId = target.jobId;
+      session.lastFocusedCompany = target.company;
+      if (!this.deps.findCompanyContact) {
+        return { ok: false, message: 'Contact discovery service is not configured.' };
+      }
+      const res = await this.deps.findCompanyContact({
+        jobId: target.jobId,
+        forceRefresh: args.forceRefresh,
+      });
+      await this.deps.auditLogger?.log({
+        actor: 'agent',
+        action: 'chat.find_company_contact',
+        target: target.jobId,
+        payload: { eligibleCount: res.eligibleContacts.length, recommendation: res.recommendation },
+      });
+      return {
+        ok: true,
+        jobId: target.jobId,
+        company: target.company,
+        title: target.title,
+        recommendation: res.recommendation,
+        message: res.message,
+        eligibleContacts: res.eligibleContacts.map((c) => ({
+          id: c.id,
+          email: c.email,
+          type: c.type,
+          confidence: c.confidence,
+          verifiedMx: c.verifiedMx,
+          sourceUrl: c.sourceUrl,
+          sourceSnippet: c.sourceSnippet,
+        })),
+        confirmationRequiredContacts: res.confirmationRequiredContacts.map((c) => ({
+          id: c.id,
+          email: c.email,
+          type: c.type,
+          confidence: c.confidence,
+          sourceUrl: c.sourceUrl,
+        })),
+      };
+    }
+
+    if (name === 'write_application_email') {
+      const args = writeApplicationEmailToolSchema.parse(rawArgs);
+      const target = this.resolveJobRef(args.jobRef, session, pendingList);
+      if (!target) {
+        return { ok: false, message: 'No job selected to draft an application email for.' };
+      }
+      session.lastFocusedJobId = target.jobId;
+      session.lastFocusedCompany = target.company;
+      if (!this.deps.writeApplicationEmail) {
+        return { ok: false, message: 'Outreach composer is not configured.' };
+      }
+      const outreach = await this.deps.writeApplicationEmail({
+        jobId: target.jobId,
+        contactId: args.contactId,
+        toEmail: args.toEmail,
+        tone: args.tone,
+        customInstructions: args.customInstructions,
+        attachResume: args.attachResume,
+        attachCoverLetter: args.attachCoverLetter,
+        confirmedSensitiveContact: args.confirmedSensitiveContact,
+      });
+      session.lastOutreachId = outreach.id;
+      return {
+        ok: true,
+        outreachId: outreach.id,
+        toEmail: outreach.toEmail,
+        subject: outreach.subject,
+        bodyPreview: outreach.body.slice(0, 500),
+        attachments: outreach.attachments.map((a) => a.filename),
+        validationStatus: outreach.validationStatus,
+        violations: outreach.violations,
+        status: outreach.status,
+      };
+    }
+
+    if (name === 'write_cover_letter') {
+      const args = writeCoverLetterToolSchema.parse(rawArgs);
+      const target = this.resolveJobRef(args.jobRef, session, pendingList);
+      if (!target) {
+        return { ok: false, message: 'No job selected to write a cover letter for.' };
+      }
+      session.lastFocusedJobId = target.jobId;
+      session.lastFocusedCompany = target.company;
+      if (!this.deps.writeCoverLetter) {
+        return { ok: false, message: 'Cover letter generator is not configured.' };
+      }
+      const res = await this.deps.writeCoverLetter({
+        jobId: target.jobId,
+        tone: args.tone,
+      });
+      return {
+        ok: true,
+        jobId: target.jobId,
+        company: target.company,
+        title: target.title,
+        validationStatus: res.validationStatus,
+        violations: res.violations,
+        hasPdf: Boolean(res.coverLetterPdfPath),
+        preview: res.plainText.slice(0, 600),
+      };
+    }
+
+    if (name === 'request_email_approval') {
+      const args = requestEmailApprovalToolSchema.parse(rawArgs);
+      const outreachId = args.outreachId ?? session.lastOutreachId ?? null;
+      if (!outreachId) {
+        return { ok: false, message: 'No drafted outreach email found to request approval for.' };
+      }
+      if (!this.deps.requestEmailApproval) {
+        return { ok: false, message: 'Email approval workflow is not configured.' };
+      }
+      const res = await this.deps.requestEmailApproval({ outreachId });
+      session.lastOutreachId = res.outreach.id;
+      session.pendingOutreachReadback = {
+        outreachId: res.outreach.id,
+        toEmail: res.outreach.toEmail,
+        subject: res.outreach.subject,
+        attachments: res.outreach.attachments.map((a) => a.filename),
+        action: 'approve_outreach',
+      };
+      return {
+        ok: true,
+        outreachId: res.outreach.id,
+        status: res.outreach.status,
+        readBackPrompt: res.readBackSummary,
+      };
+    }
+
     if (name === 'draft_company_email') {
       const args = draftEmailToolSchema.parse(rawArgs);
       const target = this.resolveJobRef(args.jobRef, session, pendingList);
@@ -650,6 +918,25 @@ export class ChatAssistant {
       }
       session.lastFocusedJobId = target.jobId;
       session.lastFocusedCompany = target.company;
+
+      if (this.deps.writeApplicationEmail) {
+        const outreach = await this.deps.writeApplicationEmail({
+          jobId: target.jobId,
+          toEmail: args.toEmail,
+          customInstructions: args.customInstructions,
+        });
+        session.lastOutreachId = outreach.id;
+        return {
+          ok: true,
+          outreachId: outreach.id,
+          company: target.company,
+          title: target.title,
+          toEmail: outreach.toEmail,
+          subject: outreach.subject,
+          bodyPreview: outreach.body.slice(0, 500),
+          savedToGmail: Boolean(outreach.gmailDraftId),
+        };
+      }
 
       if (this.deps.draftCompanyEmail) {
         const draft = await this.deps.draftCompanyEmail({
@@ -667,12 +954,10 @@ export class ChatAssistant {
         };
       }
       return {
-        ok: true,
+        ok: false,
         company: target.company,
         title: target.title,
-        subject: `Application for ${target.title} at ${target.company}`,
-        bodyPreview: `Drafted tailored email for ${target.title} at ${target.company}.`,
-        savedToGmail: false,
+        message: 'No outreach composer configured and no fallback email fabricated.',
       };
     }
 
@@ -839,6 +1124,34 @@ export class ChatAssistant {
       return 'Tell me what you would like to do with your job search or pending applications.';
 
     const session = this.getSession(sessionId);
+
+    // Two-step read-back confirmation gate for pending email approval
+    if (session.pendingOutreachReadback && this.deps.decideOutreach) {
+      const pending = session.pendingOutreachReadback;
+      if (/^(yes|yep|yeah|confirm|approve|send it|go ahead|ok yes|do it)[.! ]*$/i.test(text)) {
+        const updated = await this.deps.decideOutreach(pending.outreachId, 'approved');
+        session.pendingOutreachReadback = null;
+        const reply = `Approved email to ${updated.toEmail} (Subject: "${updated.subject}").${updated.status === 'sent' ? ' Sent via Gmail.' : ' Ready in approved queue.'}`;
+        const now = new Date().toISOString();
+        session.history.push({ role: 'user', content: text, ts: now });
+        session.history.push({ role: 'assistant', content: reply, ts: now });
+        this.saveSession(session);
+        return reply;
+      }
+      if (/^(no|cancel|skip|discard|stop|nevermind)[.! ]*$/i.test(text)) {
+        await this.deps.decideOutreach(pending.outreachId, 'discarded');
+        session.pendingOutreachReadback = null;
+        const reply = `Discarded email draft to ${pending.toEmail}.`;
+        const now = new Date().toISOString();
+        session.history.push({ role: 'user', content: text, ts: now });
+        session.history.push({ role: 'assistant', content: reply, ts: now });
+        this.saveSession(session);
+        return reply;
+      }
+      // User gave free-text edit/follow-up instead of clear yes/no; clear readback so LLM edits & asks fresh confirmation
+      session.pendingOutreachReadback = null;
+    }
+
     const pendingList = this.buildPendingSnapshot(session);
     const activeJobs = session.lastListedJobs.length > 0 ? session.lastListedJobs : pendingList;
 
@@ -866,7 +1179,8 @@ export class ChatAssistant {
     const systemPrompt =
       'You are jobpilot AI Assistant, an intelligent job-search and application orchestrator.\n' +
       'Understand natural-language instructions directly—NEVER ask the user to type numbered bot commands like "Apply 1".\n' +
-      'Use the provided tools to inspect jobs, approve/skip applications (by ordinal, company name, score threshold, or all), search new jobs, draft emails, block companies, find similar jobs, or save personal facts.\n' +
+      'Use the provided tools to inspect jobs, approve/skip applications (by ordinal, company name, score threshold, or all), search new jobs, discover published company contacts (find_company_contact), write grounded emails/cover letters (write_application_email, write_cover_letter), request email approval (request_email_approval), block companies, find similar jobs, or save personal facts.\n' +
+      'IMPORTANT EMAIL SAFETY RULES: You have NO send tool. Never fabricate email addresses—if find_company_contact finds no eligible contact, advise applying through the portal or adding a contact manually. Whenever requesting email approval or interpreting a free-text edit, always read back the exact recipient, subject, and attachments (e.g. "Send this email to jobs@company.com with your ML resume?") and wait for a clear yes before any state-changing action.\n' +
       'Always resolve contextual references ("the second job", "this company", "the previous one") from the session context and conversation history.\n' +
       'Keep replies concise, clear, and helpful, summarizing exact actions taken.';
 

@@ -444,13 +444,22 @@ export function extractRoleFamily(
 function extractSkillsSections(cleanDescription: string): {
   mustHaveSkills: string[];
   niceToHaveSkills: string[];
+  bonusSkills: string[];
+  responsibilities: string[];
   evidence: string | null;
 } {
-  const niceIdx = cleanDescription.search(
-    /\b(nice\s+to\s+have|preferred\s+qualifications|good\s+to\s+have|bonus\s+points|plus(?:es)?\b)/i,
+  const bonusIdx = cleanDescription.search(
+    /\b(bonus\b(?:\s*:|\s+points|\s+skills)|added\s+plus\b|optional\s+skills\b|pluses\b)/i,
   );
-  const mustText = niceIdx > 0 ? cleanDescription.slice(0, niceIdx) : cleanDescription;
-  const niceText = niceIdx > 0 ? cleanDescription.slice(niceIdx) : '';
+  const niceIdx = cleanDescription.search(
+    /\b(nice\s+to\s+have|preferred\s+qualifications|good\s+to\s+have|preferred\s+skills|desired)\b/i,
+  );
+  const splitIdx =
+    niceIdx > 0 && bonusIdx > 0 ? Math.min(niceIdx, bonusIdx) : Math.max(niceIdx, bonusIdx);
+  const mustText = splitIdx > 0 ? cleanDescription.slice(0, splitIdx) : cleanDescription;
+  const niceText =
+    niceIdx > 0 ? cleanDescription.slice(niceIdx, bonusIdx > niceIdx ? bonusIdx : undefined) : '';
+  const bonusText = bonusIdx > 0 ? cleanDescription.slice(bonusIdx) : '';
 
   const matchSkill = (text: string, skill: string): boolean => {
     const esc = skill.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -459,17 +468,40 @@ function extractSkillsSections(cleanDescription: string): {
 
   const mustHave: string[] = [];
   const niceToHave: string[] = [];
+  const bonus: string[] = [];
   for (const sk of KNOWN_SKILLS) {
     if (matchSkill(mustText, sk)) {
       mustHave.push(sk);
     } else if (niceText && matchSkill(niceText, sk)) {
       niceToHave.push(sk);
+    } else if (bonusText && matchSkill(bonusText, sk)) {
+      bonus.push(sk);
+    }
+  }
+
+  // Extract concise responsibility bullets/clauses cleanly
+  const respIdx = cleanDescription.search(
+    /\b(responsibilities|what\s+you(?:'ll|\s+will)\s+do|your\s+role|key\s+duties|day\s+to\s+day)\b/i,
+  );
+  const responsibilities: string[] = [];
+  if (respIdx >= 0) {
+    const respSlice = cleanDescription.slice(respIdx, respIdx + 1400);
+    for (const line of respSlice.split(/[\n•·]+/)) {
+      const clean = line
+        .replace(/^(?:responsibilities|what\s+you(?:'ll|\s+will)\s+do|your\s+role)[:\s-]*/i, '')
+        .replace(/^[-*]\s*/, '')
+        .trim();
+      if (clean.length >= 18 && clean.length <= 180 && responsibilities.length < 8) {
+        responsibilities.push(clean);
+      }
     }
   }
 
   return {
     mustHaveSkills: mustHave.slice(0, 20),
     niceToHaveSkills: niceToHave.slice(0, 12),
+    bonusSkills: bonus.slice(0, 10),
+    responsibilities,
     evidence: mustHave.length > 0 ? `Extracted skills: ${mustHave.slice(0, 8).join(', ')}` : null,
   };
 }
@@ -515,6 +547,8 @@ const llmExtractSchema = z.object({
   roleFamily: z.string().optional(),
   mustHaveSkills: z.array(z.string()).optional(),
   niceToHaveSkills: z.array(z.string()).optional(),
+  bonusSkills: z.array(z.string()).optional(),
+  responsibilities: z.array(z.string()).optional(),
   workAuthorization: z.string().nullable().optional(),
   freshersAllowed: z.boolean().nullable().optional(),
   evidence: z.record(z.string(), z.string()).optional(),
@@ -576,6 +610,8 @@ export async function extractJobRequirements(
     roleFamily: role.roleFamily,
     mustHaveSkills: skills.mustHaveSkills,
     niceToHaveSkills: skills.niceToHaveSkills,
+    bonusSkills: skills.bonusSkills,
+    responsibilities: skills.responsibilities,
     education: eduAuth.education,
     location: job.location || null,
     remote: remoteStatus,
@@ -629,6 +665,9 @@ export async function extractJobRequirements(
           req.mustHaveSkills.length > 0 ? req.mustHaveSkills : (d.mustHaveSkills ?? []),
         niceToHaveSkills:
           req.niceToHaveSkills.length > 0 ? req.niceToHaveSkills : (d.niceToHaveSkills ?? []),
+        bonusSkills: req.bonusSkills.length > 0 ? req.bonusSkills : (d.bonusSkills ?? []),
+        responsibilities:
+          req.responsibilities.length > 0 ? req.responsibilities : (d.responsibilities ?? []),
         workAuthorization: req.workAuthorization ?? d.workAuthorization ?? null,
         freshersAllowed: req.freshersAllowed ?? d.freshersAllowed ?? null,
         evidence: { ...(d.evidence ?? {}), ...req.evidence },

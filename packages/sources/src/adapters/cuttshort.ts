@@ -3,7 +3,7 @@ import { ListCollector, type SourceRunStats } from '../browser/list-collector.js
 import { canonicalizeUrl, computeDedupeHash, parseRelativePostedAt } from '../normalize.js';
 import { CUTTSHORT_CONFIG } from '../sources/cuttshort/config.js';
 import type { JobSource, NormalizedJob, SourceFetchOptions } from '../types.js';
-import { type BrowserJobScraper, randomHumanDelayMs } from './browser-types.js';
+import { type BrowserJobScraper, pickRotatedKeyword, randomHumanDelayMs } from './browser-types.js';
 
 export class CuttshortSource implements JobSource {
   readonly id = CUTTSHORT_CONFIG.id;
@@ -25,7 +25,12 @@ export class CuttshortSource implements JobSource {
     const specificCity = (options.locations ?? []).find(
       (l) => !/^(remote|anywhere|worldwide|global|any)$/i.test(l.trim()),
     );
-    const keyword = options.keywords[0] ?? 'fullstack developer';
+    const keyword = pickRotatedKeyword(
+      options.keywords,
+      'fullstack developer',
+      this.id,
+      options.settingsRepo,
+    );
 
     if (this.scraper.withBrowserPage) {
       const collector = new ListCollector(this.policyGuard);

@@ -870,8 +870,290 @@ describe('@jobpilot/agents', () => {
       expect(observedVisible).toBe(true);
       expect(stats.scored).toBe(1);
       expect(runRepo.getRun(runId)?.status).toBe('completed');
+      expect(stats.ingested).toBe(2);
+      expect(stats.uniqueAfterDedupe).toBe(2);
+      expect(stats.rankedByAi).toBeGreaterThanOrEqual(1);
+      expect(typeof stats.stageTimingsMs?.totalMs).toBe('number');
+      expect(stats.retrievalByStrategy).toBeTruthy();
+
+      const storedJob = jobRepo.list().items.find((j) => Boolean(j.latestScore));
+      expect(storedJob?.latestScore?.matchExplanation?.summary).toBeTruthy();
+      expect(storedJob?.latestScore?.subScores?.matchTier).toBeTruthy();
     } finally {
       handle.close();
     }
   }, 15_000);
+
+  it('supports mail tools (find_company_contact, write_application_email, write_cover_letter, request_email_approval) with read-back confirmation and no send tool', async () => {
+    const handle = createSqliteDatabase({ dbPath: ':memory:' });
+    try {
+      const providerRepo = new ProviderRepository(handle.db);
+      const settingsRepo = new SettingsRepository(handle.db);
+      const profileRepo = new ProfileRepository(handle.db);
+      const jobRepo = new JobRepository(handle.db);
+      const approvalRepo = new ApprovalRepository(handle.db);
+      const answerRepo = new AnswerBankRepository(handle.db);
+      const vault = new SecretsVault(crypto.randomBytes(32), 'env');
+      const eventBus = new EventBus();
+      const policyGuard = new PolicyGuard();
+
+      providerRepo.upsert({
+        id: 'gemini',
+        name: 'Gemini Stub',
+        baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai/',
+        model: 'gemini-2.5-flash',
+        priority: 0,
+        enabled: true,
+        localOnly: false,
+        keySecretRef: 'provider_key:gemini',
+        rpmLimit: 30,
+        dailyLimit: 1000,
+      });
+      settingsRepo.set('provider_key:gemini', { ciphertext: vault.encrypt('test-key') });
+
+      const job = jobRepo.upsertByDedupeHash({
+        source: 'greenhouse',
+        externalId: 'mail-1',
+        url: 'https://boards.greenhouse.io/acme/jobs/1',
+        company: 'Acme AI',
+        title: 'ML Engineer',
+        location: 'Remote',
+        remote: true,
+        description: 'Send CV to jobs@acme.ai',
+        dedupeHash: 'chat-mail-1',
+      }).job;
+
+      let observedTools: string[] = [];
+      let call = 0;
+      const fakeFactory: ClientFactory = () =>
+        ({
+          chat: {
+            completions: {
+              create: async (params: { tools?: Array<{ function: { name: string } }> }) => {
+                if (params.tools) {
+                  observedTools = params.tools.map((t) => t.function.name);
+                }
+                call += 1;
+                if (call === 1) {
+                  return {
+                    model: 'gemini-2.5-flash',
+                    choices: [
+                      {
+                        message: {
+                          content: null,
+                          tool_calls: [
+                            {
+                              id: 'tc-find',
+                              type: 'function',
+                              function: {
+                                name: 'find_company_contact',
+                                arguments: JSON.stringify({ jobRef: 'Acme' }),
+                              },
+                            },
+                          ],
+                        },
+                      },
+                    ],
+                  };
+                }
+                if (call === 2) {
+                  return {
+                    model: 'gemini-2.5-flash',
+                    choices: [
+                      {
+                        message: {
+                          content: null,
+                          tool_calls: [
+                            {
+                              id: 'tc-write',
+                              type: 'function',
+                              function: {
+                                name: 'write_application_email',
+                                arguments: JSON.stringify({
+                                  jobRef: 'Acme',
+                                  toEmail: 'jobs@acme.ai',
+                                }),
+                              },
+                            },
+                          ],
+                        },
+                      },
+                    ],
+                  };
+                }
+                if (call === 3) {
+                  return {
+                    model: 'gemini-2.5-flash',
+                    choices: [
+                      {
+                        message: {
+                          content: null,
+                          tool_calls: [
+                            {
+                              id: 'tc-req',
+                              type: 'function',
+                              function: {
+                                name: 'request_email_approval',
+                                arguments: JSON.stringify({}),
+                              },
+                            },
+                          ],
+                        },
+                      },
+                    ],
+                  };
+                }
+                return {
+                  model: 'gemini-2.5-flash',
+                  choices: [
+                    {
+                      message: {
+                        content:
+                          'Send this email to jobs@acme.ai with your ML resume? Reply yes to confirm.',
+                      },
+                    },
+                  ],
+                };
+              },
+            },
+          },
+        }) as unknown as ReturnType<ClientFactory>;
+
+      const llm = new LlmService(providerRepo, settingsRepo, vault, eventBus, fakeFactory);
+      const decidedOutreach: Array<{ id: string; decision: string }> = [];
+
+      const assistant = new ChatAssistant({
+        llm,
+        approvalRepo,
+        jobRepo,
+        profileRepo,
+        answerRepo,
+        settingsRepo,
+        policyGuard,
+        decideApproval: async () => {},
+        triggerRun: async () => 'run-1',
+        getStatusSummary: () => 'ok',
+        findCompanyContact: async () => ({
+          contacts: [],
+          eligibleContacts: [
+            {
+              id: 'c-1',
+              companyName: 'Acme AI',
+              email: 'jobs@acme.ai',
+              type: 'application_inbox',
+              sourceUrl: job.url,
+              sourceSnippet: 'Send CV to jobs@acme.ai',
+              verifiedMx: 'mx_valid',
+              roleBased: true,
+              domainMatch: true,
+              confidence: 'high',
+              confidenceScore: 0.95,
+              reason: 'Official inbox',
+              status: 'active',
+              foundAt: new Date().toISOString(),
+              lastChecked: new Date().toISOString(),
+            },
+          ],
+          confirmationRequiredContacts: [],
+          recommendation: 'select_contact',
+          message: 'Found 1 eligible contact.',
+        }),
+        writeApplicationEmail: async () => ({
+          id: 'out-1',
+          jobId: job.id,
+          toEmail: 'jobs@acme.ai',
+          templateId: null,
+          kind: 'application',
+          subject: 'ML Engineer Application',
+          subjectOptions: ['ML Engineer Application'],
+          body: 'Hi Hiring Team, applying for ML Engineer.',
+          tone: 'concise',
+          coverLetterText: '',
+          attachments: [
+            { kind: 'resume', filename: 'Ada_ML_Resume.pdf', filePath: '/tmp/resume.pdf' },
+          ],
+          factIds: [],
+          companyFactIds: [],
+          grounding: [],
+          validationStatus: 'passed',
+          violations: [],
+          confirmedSensitiveContact: false,
+          gmailDraftId: null,
+          status: 'drafted',
+          createdAt: new Date().toISOString(),
+        }),
+        requestEmailApproval: async ({ outreachId }) => ({
+          outreach: {
+            id: outreachId,
+            jobId: job.id,
+            toEmail: 'jobs@acme.ai',
+            templateId: null,
+            kind: 'application',
+            subject: 'ML Engineer Application',
+            subjectOptions: ['ML Engineer Application'],
+            body: 'Hi Hiring Team, applying for ML Engineer.',
+            tone: 'concise',
+            coverLetterText: '',
+            attachments: [
+              { kind: 'resume', filename: 'Ada_ML_Resume.pdf', filePath: '/tmp/resume.pdf' },
+            ],
+            factIds: [],
+            companyFactIds: [],
+            grounding: [],
+            validationStatus: 'passed',
+            violations: [],
+            confirmedSensitiveContact: false,
+            gmailDraftId: null,
+            status: 'pending_approval',
+            createdAt: new Date().toISOString(),
+          },
+          readBackSummary: 'Send this email to jobs@acme.ai with Ada_ML_Resume.pdf?',
+        }),
+        decideOutreach: async (id, decision) => {
+          decidedOutreach.push({ id, decision });
+          return {
+            id,
+            jobId: job.id,
+            toEmail: 'jobs@acme.ai',
+            templateId: null,
+            kind: 'application',
+            subject: 'ML Engineer Application',
+            subjectOptions: [],
+            body: 'Hi',
+            tone: 'concise',
+            coverLetterText: '',
+            attachments: [],
+            factIds: [],
+            companyFactIds: [],
+            grounding: [],
+            validationStatus: 'passed',
+            violations: [],
+            confirmedSensitiveContact: false,
+            gmailDraftId: null,
+            status: decision,
+            createdAt: new Date().toISOString(),
+          };
+        },
+      });
+
+      assistant.recordShownJob(job.id, 'imessage:123');
+      const promptReply = await assistant.handleMessage(
+        'find contact and prepare application email for Acme',
+        'imessage:123',
+      );
+      expect(observedTools).toContain('find_company_contact');
+      expect(observedTools).toContain('write_application_email');
+      expect(observedTools).toContain('write_cover_letter');
+      expect(observedTools).toContain('request_email_approval');
+      expect(observedTools.some((t) => /send/i.test(t))).toBe(false);
+      expect(promptReply).toContain('jobs@acme.ai');
+      expect(decidedOutreach).toHaveLength(0);
+
+      const confirmReply = await assistant.handleMessage('yes', 'imessage:123');
+      expect(confirmReply).toContain('Approved email to jobs@acme.ai');
+      expect(decidedOutreach).toEqual([{ id: 'out-1', decision: 'approved' }]);
+    } finally {
+      handle.close();
+    }
+  });
 });

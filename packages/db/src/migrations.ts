@@ -228,6 +228,130 @@ export const SQLITE_MIGRATIONS: readonly Migration[] = [
       CREATE INDEX IF NOT EXISTS jobs_search_query_idx ON jobs(search_query);
     `,
   },
+  {
+    id: 'v3_high_recall_matching',
+    sql: `
+      ALTER TABLE jobs ADD COLUMN alternate_links_json TEXT NOT NULL DEFAULT '[]';
+    `,
+  },
+  {
+    id: 'v4_tailored_document_meta',
+    sql: `
+      ALTER TABLE tailored_documents ADD COLUMN status TEXT NOT NULL DEFAULT 'ready';
+      ALTER TABLE tailored_documents ADD COLUMN error_message TEXT;
+      ALTER TABLE tailored_documents ADD COLUMN violations_json TEXT NOT NULL DEFAULT '[]';
+      ALTER TABLE tailored_documents ADD COLUMN resume_pdf_bytes INTEGER;
+      ALTER TABLE tailored_documents ADD COLUMN resume_pdf_pages INTEGER;
+      ALTER TABLE tailored_documents ADD COLUMN cover_letter_pdf_bytes INTEGER;
+      ALTER TABLE tailored_documents ADD COLUMN cover_letter_pdf_pages INTEGER;
+      ALTER TABLE tailored_documents ADD COLUMN generation_ms INTEGER;
+      ALTER TABLE tailored_documents ADD COLUMN updated_at TEXT NOT NULL DEFAULT '';
+    `,
+  },
+  {
+    id: 'v5_mail_outreach',
+    sql: `
+      CREATE TABLE IF NOT EXISTS companies (
+        id TEXT PRIMARY KEY NOT NULL,
+        name TEXT NOT NULL,
+        norm_name TEXT NOT NULL,
+        domain TEXT,
+        careers_url TEXT,
+        context_json TEXT NOT NULL DEFAULT '[]',
+        fetched_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS companies_norm_name_unique_idx ON companies(norm_name);
+      CREATE INDEX IF NOT EXISTS companies_domain_idx ON companies(domain);
+
+      CREATE TABLE IF NOT EXISTS contacts (
+        id TEXT PRIMARY KEY NOT NULL,
+        company_id TEXT REFERENCES companies(id) ON DELETE SET NULL,
+        company_name TEXT NOT NULL,
+        job_id TEXT REFERENCES jobs(id) ON DELETE SET NULL,
+        email TEXT NOT NULL,
+        name TEXT,
+        role_title TEXT,
+        type TEXT NOT NULL,
+        source_url TEXT NOT NULL,
+        source_snippet TEXT NOT NULL DEFAULT '',
+        verified_mx TEXT NOT NULL DEFAULT 'unverified',
+        role_based INTEGER NOT NULL DEFAULT 1,
+        domain_match INTEGER NOT NULL DEFAULT 0,
+        confidence TEXT NOT NULL DEFAULT 'medium',
+        confidence_score REAL NOT NULL DEFAULT 0.5,
+        reason TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'active',
+        found_at TEXT NOT NULL,
+        last_checked TEXT NOT NULL,
+        expires_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS contacts_company_idx ON contacts(company_id, company_name);
+      CREATE INDEX IF NOT EXISTS contacts_email_idx ON contacts(email);
+      CREATE INDEX IF NOT EXISTS contacts_status_idx ON contacts(status);
+      CREATE INDEX IF NOT EXISTS contacts_job_id_idx ON contacts(job_id);
+
+      ALTER TABLE email_templates ADD COLUMN tone TEXT NOT NULL DEFAULT 'concise';
+      ALTER TABLE email_templates ADD COLUMN kind TEXT NOT NULL DEFAULT 'application';
+      ALTER TABLE email_templates ADD COLUMN variables_json TEXT NOT NULL DEFAULT '[]';
+
+      ALTER TABLE outreach ADD COLUMN company_id TEXT REFERENCES companies(id) ON DELETE SET NULL;
+      ALTER TABLE outreach ADD COLUMN contact_id TEXT REFERENCES contacts(id) ON DELETE SET NULL;
+      ALTER TABLE outreach ADD COLUMN kind TEXT NOT NULL DEFAULT 'application';
+      ALTER TABLE outreach ADD COLUMN subject TEXT NOT NULL DEFAULT '';
+      ALTER TABLE outreach ADD COLUMN subject_options_json TEXT NOT NULL DEFAULT '[]';
+      ALTER TABLE outreach ADD COLUMN body TEXT NOT NULL DEFAULT '';
+      ALTER TABLE outreach ADD COLUMN tone TEXT NOT NULL DEFAULT 'concise';
+      ALTER TABLE outreach ADD COLUMN cover_letter_text TEXT NOT NULL DEFAULT '';
+      ALTER TABLE outreach ADD COLUMN cover_letter_path TEXT;
+      ALTER TABLE outreach ADD COLUMN attachments_json TEXT NOT NULL DEFAULT '[]';
+      ALTER TABLE outreach ADD COLUMN fact_ids_json TEXT NOT NULL DEFAULT '[]';
+      ALTER TABLE outreach ADD COLUMN company_fact_ids_json TEXT NOT NULL DEFAULT '[]';
+      ALTER TABLE outreach ADD COLUMN grounding_json TEXT NOT NULL DEFAULT '[]';
+      ALTER TABLE outreach ADD COLUMN validation_status TEXT NOT NULL DEFAULT 'passed';
+      ALTER TABLE outreach ADD COLUMN violations_json TEXT NOT NULL DEFAULT '[]';
+      ALTER TABLE outreach ADD COLUMN approval_hash TEXT;
+      ALTER TABLE outreach ADD COLUMN approval_id TEXT;
+      ALTER TABLE outreach ADD COLUMN confirmed_sensitive_contact INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE outreach ADD COLUMN gmail_message_id TEXT;
+      ALTER TABLE outreach ADD COLUMN gmail_thread_id TEXT;
+      ALTER TABLE outreach ADD COLUMN sent_at TEXT;
+      ALTER TABLE outreach ADD COLUMN updated_at TEXT NOT NULL DEFAULT '';
+      ALTER TABLE outreach ADD COLUMN error TEXT;
+
+      CREATE INDEX IF NOT EXISTS outreach_company_idx ON outreach(company_id);
+      CREATE INDEX IF NOT EXISTS outreach_email_idx ON outreach(to_email);
+      CREATE INDEX IF NOT EXISTS outreach_status_idx ON outreach(status);
+      CREATE INDEX IF NOT EXISTS outreach_job_id_idx ON outreach(job_id);
+      CREATE INDEX IF NOT EXISTS outreach_thread_id_idx ON outreach(gmail_thread_id);
+
+      CREATE TABLE IF NOT EXISTS outreach_events (
+        id TEXT PRIMARY KEY NOT NULL,
+        outreach_id TEXT NOT NULL REFERENCES outreach(id) ON DELETE CASCADE,
+        type TEXT NOT NULL,
+        payload_json TEXT NOT NULL DEFAULT '{}',
+        ts TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS outreach_events_outreach_id_idx ON outreach_events(outreach_id, ts);
+
+      CREATE TABLE IF NOT EXISTS suppression_list (
+        id TEXT PRIMARY KEY NOT NULL,
+        email_or_domain TEXT NOT NULL,
+        kind TEXT NOT NULL DEFAULT 'email',
+        reason TEXT NOT NULL,
+        source_message_id TEXT,
+        created_at TEXT NOT NULL
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS suppression_list_target_unique_idx
+        ON suppression_list(email_or_domain);
+
+      ALTER TABLE emails ADD COLUMN body_text TEXT;
+      ALTER TABLE emails ADD COLUMN outreach_id TEXT REFERENCES outreach(id) ON DELETE SET NULL;
+      ALTER TABLE emails ADD COLUMN direction TEXT NOT NULL DEFAULT 'inbound';
+      CREATE INDEX IF NOT EXISTS emails_thread_id_idx ON emails(thread_id);
+      CREATE INDEX IF NOT EXISTS emails_outreach_id_idx ON emails(outreach_id);
+    `,
+  },
 ];
 
 export function runSqliteMigrations(

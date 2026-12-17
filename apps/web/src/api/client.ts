@@ -6,17 +6,28 @@ import type {
   AuditLogEntry,
   AuthLoginInput,
   AuthMe,
+  CandidateProfileInsight,
+  CompanyContextFact,
+  CompanyRecord,
+  Contact,
   EmailRecord,
   EmailTemplate,
   EmailTemplateInput,
   ErrorEnvelope,
+  ExperienceFilterRange,
   FactInput,
   FactKind,
   Job,
   JobScore,
   JobStatus,
   LlmNetworkConfig,
+  ManualContactInput,
+  MatchTier,
   Outreach,
+  OutreachAttachment,
+  OutreachEvent,
+  OutreachKind,
+  OutreachTone,
   Profile,
   ProfileFact,
   ProfileInput,
@@ -28,6 +39,8 @@ import type {
   Resume,
   RunRecord,
   SetupStatus,
+  SuppressionEntry,
+  SuppressionInput,
   TailoredDocument,
 } from '@jobpilot/shared';
 
@@ -255,6 +268,14 @@ export const apiClient = {
       parserError?: string;
     }>(`/resumes/${encodeURIComponent(id)}/reparse`, { method: 'POST' }),
 
+  getProfileIntelligence: () =>
+    request<{ insight: CandidateProfileInsight }>('/profile/intelligence'),
+
+  refreshProfileIntelligence: () =>
+    request<{ insight: CandidateProfileInsight }>('/profile/intelligence/refresh', {
+      method: 'POST',
+    }),
+
   getFacts: (kind?: FactKind) =>
     request<{ facts: ProfileFact[] }>(kind ? `/facts?kind=${encodeURIComponent(kind)}` : '/facts'),
 
@@ -281,7 +302,11 @@ export const apiClient = {
     relevantOnly?: boolean;
     gate?: 'all' | 'passed' | 'rejected' | 'location_rejected';
     seniority?: string;
+    expRange?: ExperienceFilterRange;
+    minExpYears?: number;
+    maxExpYears?: number;
     band?: 'apply' | 'review' | 'reject';
+    matchTier?: MatchTier;
     maxAgeDays?: number;
     fetchedFrom?: string;
     fetchedTo?: string;
@@ -302,7 +327,11 @@ export const apiClient = {
     if (params?.relevantOnly) sp.set('relevantOnly', 'true');
     if (params?.gate && params.gate !== 'all') sp.set('gate', params.gate);
     if (params?.seniority && params.seniority !== 'all') sp.set('seniority', params.seniority);
+    if (params?.expRange && params.expRange !== 'all') sp.set('expRange', params.expRange);
+    if (params?.minExpYears !== undefined) sp.set('minExpYears', String(params.minExpYears));
+    if (params?.maxExpYears !== undefined) sp.set('maxExpYears', String(params.maxExpYears));
     if (params?.band) sp.set('band', params.band);
+    if (params?.matchTier) sp.set('matchTier', params.matchTier);
     if (params?.maxAgeDays !== undefined) sp.set('maxAgeDays', String(params.maxAgeDays));
     if (params?.fetchedFrom) sp.set('fetchedFrom', params.fetchedFrom);
     if (params?.fetchedTo) sp.set('fetchedTo', params.fetchedTo);
@@ -389,7 +418,14 @@ export const apiClient = {
   getConnections: () =>
     request<{
       telegram: { hasToken: boolean; chatId: string | null; running: boolean };
-      gmail: { configured: boolean; user: string | null };
+      gmail: {
+        configured: boolean;
+        mode?: 'oauth2' | 'app_password' | 'none';
+        user: string | null;
+        hasOAuth?: boolean;
+        hasAppPassword?: boolean;
+        scopes?: string[];
+      };
       linkedin: { enabled: boolean };
       naukri: { enabled: boolean };
       inkbox: {
@@ -444,9 +480,93 @@ export const apiClient = {
     }),
 
   testGmail: (body?: { user?: string; appPassword?: string }) =>
-    request<{ ok: boolean; message: string; fixHint?: string }>('/connections/gmail/test', {
+    request<{ ok: boolean; message: string; fixHint?: string; mode?: string }>(
+      '/connections/gmail/test',
+      {
+        method: 'POST',
+        body: JSON.stringify(body ?? {}),
+      },
+    ),
+
+  getGmailOAuthUrl: (body: { clientId: string; clientSecret: string; redirectUri: string }) =>
+    request<{ url: string }>('/connections/gmail/oauth-url', {
       method: 'POST',
-      body: JSON.stringify(body ?? {}),
+      body: JSON.stringify(body),
+    }),
+
+  completeGmailOAuth: (body: {
+    code: string;
+    clientId: string;
+    clientSecret: string;
+    redirectUri: string;
+  }) =>
+    request<{ ok: boolean; user: string; scopes: string[] }>('/connections/gmail/oauth-callback', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  disconnectGmailOAuth: () =>
+    request<{ ok: boolean }>('/connections/gmail/disconnect', { method: 'POST' }),
+
+  getJobContacts: (jobId: string) =>
+    request<{
+      company: CompanyRecord;
+      contacts: Contact[];
+      eligibleContacts: Contact[];
+      confirmationRequiredContacts: Contact[];
+      companyContext: CompanyContextFact[];
+      blockedNotices: Array<{ url: string; reason: string; message: string }>;
+      fromCache: boolean;
+      recommendation: 'select_contact' | 'confirm_sensitive' | 'apply_via_portal_or_manual';
+      message: string;
+    }>(`/jobs/${encodeURIComponent(jobId)}/contacts`),
+
+  discoverJobContacts: (jobId: string, forceRefresh = true) =>
+    request<{
+      company: CompanyRecord;
+      contacts: Contact[];
+      eligibleContacts: Contact[];
+      confirmationRequiredContacts: Contact[];
+      companyContext: CompanyContextFact[];
+      blockedNotices: Array<{ url: string; reason: string; message: string }>;
+      fromCache: boolean;
+      recommendation: 'select_contact' | 'confirm_sensitive' | 'apply_via_portal_or_manual';
+      message: string;
+    }>(`/jobs/${encodeURIComponent(jobId)}/contacts/discover`, {
+      method: 'POST',
+      body: JSON.stringify({ forceRefresh }),
+    }),
+
+  addManualContact: (input: ManualContactInput) =>
+    request<{ contact: Contact }>('/contacts', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+
+  getSuppression: () => request<{ entries: SuppressionEntry[] }>('/suppression'),
+
+  addSuppression: (input: SuppressionInput) =>
+    request<{ entry: SuppressionEntry }>('/suppression', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+
+  deleteSuppression: (id: string) =>
+    request<{ deleted: boolean }>(`/suppression/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+
+  generateCoverLetter: (jobId: string, tone?: OutreachTone) =>
+    request<{
+      paragraphs: Array<{ text: string; factIds: string[]; companyFactIds: string[] }>;
+      plainText: string;
+      coverLetterPdfPath: string | null;
+      document: TailoredDocument | null;
+      validationStatus: 'passed' | 'failed';
+      violations: string[];
+    }>(`/jobs/${encodeURIComponent(jobId)}/cover-letter`, {
+      method: 'POST',
+      body: JSON.stringify(tone ? { tone } : {}),
     }),
 
   getTemplates: () => request<{ templates: EmailTemplate[] }>('/templates'),
@@ -457,21 +577,96 @@ export const apiClient = {
       body: JSON.stringify(input),
     }),
 
+  updateTemplate: (id: string, patch: Partial<EmailTemplateInput>) =>
+    request<{ template: EmailTemplate }>(`/templates/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+
   deleteTemplate: (id: string) =>
     request<{ deleted: boolean }>(`/templates/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
-  getOutreach: () => request<{ outreach: Array<Outreach & { job: Job | null }> }>('/outreach'),
+  getOutreach: () =>
+    request<{
+      outreach: Array<Outreach & { job: Job | null; events?: OutreachEvent[] }>;
+      stats?: {
+        sentToday: number;
+        dailyCap: number;
+        mailSendMode: 'draft' | 'send';
+        pendingApprovalCount: number;
+      };
+    }>('/outreach'),
 
-  draftOutreach: (jobId: string, body: { toEmail: string; templateId?: string }) =>
+  getJobOutreach: (jobId: string) =>
+    request<{ outreach: Array<Outreach & { events?: OutreachEvent[] }> }>(
+      `/jobs/${encodeURIComponent(jobId)}/outreach`,
+    ),
+
+  getOutreachDetail: (id: string) =>
+    request<{
+      outreach: Outreach;
+      job: Job | null;
+      events: OutreachEvent[];
+      facts: ProfileFact[];
+      companyContext: CompanyContextFact[];
+    }>(`/outreach/${encodeURIComponent(id)}`),
+
+  draftOutreach: (
+    jobId: string,
+    body: {
+      contactId?: string;
+      toEmail?: string;
+      templateId?: string;
+      kind?: OutreachKind;
+      tone?: OutreachTone;
+      customInstructions?: string;
+      attachResume?: boolean;
+      attachCoverLetter?: boolean;
+      confirmedSensitiveContact?: boolean;
+    },
+  ) =>
     request<{ outreach: Outreach; subject: string; body: string }>(
       `/jobs/${encodeURIComponent(jobId)}/outreach`,
       { method: 'POST', body: JSON.stringify(body) },
     ),
 
-  decideOutreach: (id: string, decision: 'approved' | 'discarded') =>
+  updateOutreach: (
+    id: string,
+    patch: {
+      toEmail?: string;
+      subject?: string;
+      body?: string;
+      tone?: OutreachTone;
+      coverLetterText?: string;
+      confirmedSensitiveContact?: boolean;
+      attachments?: OutreachAttachment[];
+    },
+  ) =>
+    request<{ outreach: Outreach }>(`/outreach/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+
+  requestOutreachApproval: (id: string, channel?: string) =>
+    request<{ outreach: Outreach }>(`/outreach/${encodeURIComponent(id)}/request-approval`, {
+      method: 'POST',
+      body: JSON.stringify(channel ? { channel } : {}),
+    }),
+
+  decideOutreach: (id: string, decision: 'approved' | 'discarded', sendImmediately = false) =>
     request<{ outreach: Outreach }>(`/outreach/${encodeURIComponent(id)}/decide`, {
       method: 'POST',
-      body: JSON.stringify({ decision }),
+      body: JSON.stringify({ decision, sendImmediately }),
+    }),
+
+  sendOutreach: (id: string) =>
+    request<{ outreach: Outreach }>(`/outreach/${encodeURIComponent(id)}/send`, {
+      method: 'POST',
+    }),
+
+  draftFollowUp: (id: string) =>
+    request<{ outreach: Outreach }>(`/outreach/${encodeURIComponent(id)}/follow-up`, {
+      method: 'POST',
     }),
 
   getEmails: () => request<{ emails: EmailRecord[]; dailySummary: string }>('/emails'),
