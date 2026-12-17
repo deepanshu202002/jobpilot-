@@ -15,6 +15,7 @@
     { "path": "packages/mail" },
     { "path": "packages/plugins" },
     { "path": "packages/agents" },
+    { "path": "packages/mypi-gateway" },
     { "path": "apps/server" },
     { "path": "apps/cli" }
   ]
