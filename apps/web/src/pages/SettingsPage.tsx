@@ -61,6 +61,11 @@ export function SettingsPage() {
   const [connectTimeoutInput, setConnectTimeoutInput] = useState('10000');
   const [totalTimeoutInput, setTotalTimeoutInput] = useState('60000');
   const [netInitialized, setNetInitialized] = useState(false);
+  const [applyThresholdInput, setApplyThresholdInput] = useState('75');
+  const [reviewThresholdInput, setReviewThresholdInput] = useState('55');
+  const [borderlineBandInput, setBorderlineBandInput] = useState('8');
+  const [dailyProactiveCapInput, setDailyProactiveCapInput] = useState('6');
+  const [thresholdsInitialized, setThresholdsInitialized] = useState(false);
   const [rpmLimit, setRpmLimit] = useState(String(defaultPreset.suggestedRpmLimit));
   const [dailyLimit, setDailyLimit] = useState(String(defaultPreset.suggestedDailyLimit));
   const [tgToken, setTgToken] = useState('');
@@ -94,6 +99,17 @@ export function SettingsPage() {
     queryKey: ['preferences'],
     queryFn: apiClient.getPreferences,
   });
+
+  useEffect(() => {
+    const p = prefsQuery.data?.preferences;
+    if (p && !thresholdsInitialized) {
+      setApplyThresholdInput(String(p.scoreThreshold ?? 75));
+      setReviewThresholdInput(String(p.reviewThreshold ?? 55));
+      setBorderlineBandInput(String(p.borderlineBand ?? 8));
+      setDailyProactiveCapInput(String(p.dailyProactiveCap ?? 6));
+      setThresholdsInitialized(true);
+    }
+  }, [prefsQuery.data, thresholdsInitialized]);
 
   const connectionsQuery = useQuery({
     queryKey: ['connections'],
@@ -840,6 +856,78 @@ export function SettingsPage() {
           </div>
         </form>
       </Card>
+
+      {prefs && (
+        <Card
+          title="Matching Thresholds & Outbound Policy"
+          description="Only jobs at or above Apply Threshold enter the Approval Queue (e.g. score 68 stays in Review & Digest only when Apply Threshold is 75). Proactive iMessages send at most 1 digest per run within the daily cap."
+        >
+          <form
+            className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4"
+            onSubmit={(e) => {
+              e.preventDefault();
+              const apply = Math.max(0, Math.min(100, Number(applyThresholdInput) || 75));
+              const review = Math.min(
+                apply,
+                Math.max(0, Math.min(100, Number(reviewThresholdInput) || 55)),
+              );
+              const band = Math.max(0, Math.min(25, Number(borderlineBandInput) || 8));
+              const proactiveCap = Math.max(1, Math.min(24, Number(dailyProactiveCapInput) || 6));
+              savePrefsMutation.mutate({
+                ...prefs,
+                scoreThreshold: apply,
+                reviewThreshold: review,
+                borderlineBand: band,
+                dailyProactiveCap: proactiveCap,
+              });
+            }}
+          >
+            <Input
+              label="Apply Threshold (0-100)"
+              type="number"
+              min="0"
+              max="100"
+              value={applyThresholdInput}
+              onChange={(e) => setApplyThresholdInput(e.target.value)}
+            />
+            <Input
+              label="Review Band Floor (0-100)"
+              type="number"
+              min="0"
+              max="100"
+              value={reviewThresholdInput}
+              onChange={(e) => setReviewThresholdInput(e.target.value)}
+            />
+            <Input
+              label="Borderline Band (+/-)"
+              type="number"
+              min="0"
+              max="25"
+              value={borderlineBandInput}
+              onChange={(e) => setBorderlineBandInput(e.target.value)}
+            />
+            <Input
+              label="Daily Proactive iMessage Cap (1-24)"
+              type="number"
+              min="1"
+              max="24"
+              value={dailyProactiveCapInput}
+              onChange={(e) => setDailyProactiveCapInput(e.target.value)}
+            />
+            <div className="sm:col-span-2 lg:col-span-4 flex items-center justify-between gap-4">
+              <p className="text-xs text-fg-muted">
+                Active bands: &ge; {applyThresholdInput || '75'} = Approval Queue &amp; Top Picks ·{' '}
+                {reviewThresholdInput || '55'}–
+                {Math.max(0, (Number(applyThresholdInput) || 75) - 1)} = Review Digest only · &lt;{' '}
+                {reviewThresholdInput || '55'} = Rejected.
+              </p>
+              <Button type="submit" size="sm" loading={savePrefsMutation.isPending}>
+                Save Thresholds &amp; Cap
+              </Button>
+            </div>
+          </form>
+        </Card>
+      )}
 
       {prefs && (
         <Card title="Safety & Privacy Controls">

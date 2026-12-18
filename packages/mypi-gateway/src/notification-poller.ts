@@ -12,6 +12,7 @@ export interface NotificationPollerOptions {
   pollIntervalMs?: number;
   minDispatchIntervalMs?: number;
   maxPerHour?: number;
+  maxPerDay?: number;
   maxBatchSize?: number;
   fetchImpl?: typeof fetch;
   nowFn?: () => number;
@@ -57,10 +58,12 @@ export class NotificationPoller {
   private readonly pollIntervalMs: number;
   private readonly minDispatchIntervalMs: number;
   private readonly maxPerHour: number;
+  private readonly maxPerDay: number;
   private readonly maxBatchSize: number;
   private readonly fetchImpl: typeof fetch;
   private readonly nowFn: () => number;
   private readonly dispatchTimestamps: number[] = [];
+  private readonly dailyDispatchTimestamps: number[] = [];
   private lastDispatchAt = 0;
   private timer: ReturnType<typeof setInterval> | null = null;
   private activeFlush: Promise<NotificationFlushResult> | null = null;
@@ -72,6 +75,7 @@ export class NotificationPoller {
     this.pollIntervalMs = Math.max(1000, opts.pollIntervalMs ?? 15_000);
     this.minDispatchIntervalMs = Math.max(0, opts.minDispatchIntervalMs ?? 10_000);
     this.maxPerHour = Math.max(1, opts.maxPerHour ?? 12);
+    this.maxPerDay = Math.max(1, Math.min(24, opts.maxPerDay ?? 6));
     this.maxBatchSize = Math.max(1, Math.min(10, opts.maxBatchSize ?? 5));
     this.fetchImpl = opts.fetchImpl ?? fetch;
     this.nowFn = opts.nowFn ?? Date.now;
@@ -109,10 +113,14 @@ export class NotificationPoller {
   }
 
   private nextAllowedDispatchMs(now: number): number | null {
-    // Prune timestamps older than 1 hour
+    // Prune timestamps older than 1 hour and 24 hours
     const hourAgo = now - 3_600_000;
     while (this.dispatchTimestamps.length > 0 && this.dispatchTimestamps[0]! <= hourAgo) {
       this.dispatchTimestamps.shift();
+    }
+    const dayAgo = now - 86_400_000;
+    while (this.dailyDispatchTimestamps.length > 0 && this.dailyDispatchTimestamps[0]! <= dayAgo) {
+      this.dailyDispatchTimestamps.shift();
     }
 
     if (this.lastDispatchAt > 0 && now - this.lastDispatchAt < this.minDispatchIntervalMs) {
@@ -120,6 +128,9 @@ export class NotificationPoller {
     }
     if (this.dispatchTimestamps.length >= this.maxPerHour) {
       return this.dispatchTimestamps[0]! + 3_600_000;
+    }
+    if (this.dailyDispatchTimestamps.length >= this.maxPerDay) {
+      return this.dailyDispatchTimestamps[0]! + 86_400_000;
     }
     return null;
   }
@@ -265,6 +276,7 @@ export class NotificationPoller {
 
     this.lastDispatchAt = now;
     this.dispatchTimestamps.push(now);
+    this.dailyDispatchTimestamps.push(now);
 
     const overflowRetry =
       overflow.length > 0

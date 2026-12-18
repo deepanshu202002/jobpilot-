@@ -234,4 +234,128 @@ describe('Stage 4: Proactive Notification Outbox, Batching & Offline Queueing', 
       await new Promise<void>((resolve) => apiServer.close(() => resolve()));
     }
   });
+
+  it('enforces maxPerDay proactive cap and defers remaining updates until the next 24h window', async () => {
+    let nowMs = Date.parse('2026-12-18T10:00:00.000Z');
+    const store: AgentNotificationRecord[] = [
+      {
+        id: 'd_1',
+        eventType: 'task_completed',
+        dedupeKey: 'day_1',
+        verbatimText: 'Digest 1 finished.',
+        metadata: {},
+        status: 'pending',
+        attempts: 0,
+        nextAttemptAt: new Date(nowMs - 1000).toISOString(),
+        deliveredAt: null,
+        createdAt: new Date(nowMs - 3000).toISOString(),
+      },
+      {
+        id: 'd_2',
+        eventType: 'task_completed',
+        dedupeKey: 'day_2',
+        verbatimText: 'Digest 2 finished.',
+        metadata: {},
+        status: 'pending',
+        attempts: 0,
+        nextAttemptAt: new Date(nowMs - 1000).toISOString(),
+        deliveredAt: null,
+        createdAt: new Date(nowMs - 2000).toISOString(),
+      },
+      {
+        id: 'd_3',
+        eventType: 'task_completed',
+        dedupeKey: 'day_3',
+        verbatimText: 'Digest 3 batched for tomorrow.',
+        metadata: {},
+        status: 'pending',
+        attempts: 0,
+        nextAttemptAt: new Date(nowMs - 1000).toISOString(),
+        deliveredAt: null,
+        createdAt: new Date(nowMs - 1000).toISOString(),
+      },
+    ];
+
+    const apiServer = createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (c) => chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c)));
+      req.on('end', () => {
+        if (req.url?.startsWith('/api/agent/notifications/ack') && req.method === 'POST') {
+          const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+            deliveredIds: string[];
+            retryIds: Array<{ id: string; nextAttemptIso: string; rateLimited: boolean }>;
+          };
+          for (const id of body.deliveredIds) {
+            const item = store.find((s) => s.id === id);
+            if (item) {
+              item.status = 'delivered';
+              item.deliveredAt = new Date(nowMs).toISOString();
+            }
+          }
+          for (const r of body.retryIds) {
+            const item = store.find((s) => s.id === r.id);
+            if (item) {
+              item.status = r.rateLimited ? 'rate_limited' : 'pending';
+              item.nextAttemptAt = r.nextAttemptIso;
+            }
+          }
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ delivered: body.deliveredIds.length }));
+          return;
+        }
+        const due = store.filter(
+          (n) =>
+            n.status !== 'delivered' && (!n.nextAttemptAt || Date.parse(n.nextAttemptAt) <= nowMs),
+        );
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ notifications: due }));
+      });
+    });
+    apiServer.listen(0, '127.0.0.1');
+    await new Promise<void>((resolve) => apiServer.once('listening', () => resolve()));
+    const addr = apiServer.address() as { port: number };
+
+    const sent: string[] = [];
+    const poller = new NotificationPoller({
+      jobpilotApiUrl: `http://127.0.0.1:${addr.port}`,
+      jobpilotToken: 'tok',
+      resolveTarget: () => 'conv_1',
+      replySender: async ({ text }) => {
+        sent.push(text);
+      },
+      logger: createRedactedLogger(() => undefined),
+      minDispatchIntervalMs: 1000,
+      maxPerHour: 10,
+      maxPerDay: 2,
+      maxBatchSize: 1,
+      nowFn: () => nowMs,
+    });
+
+    try {
+      expect((await poller.flushOnce()).delivered).toBe(1);
+      nowMs += 2000;
+      expect((await poller.flushOnce()).delivered).toBe(1);
+
+      // 3rd proactive message within same 24h must be rate-limited & deferred
+      nowMs += 2000;
+      const capped = await poller.flushOnce();
+      expect(capped).toMatchObject({
+        fetched: 1,
+        delivered: 0,
+        deferred: 1,
+        skippedReason: 'rate_limited',
+      });
+      expect(sent).toHaveLength(2);
+
+      // After 24h window passes, the deferred update delivers cleanly
+      nowMs += 86_400_000;
+      const resumed = await poller.flushOnce();
+      expect(resumed).toMatchObject({ fetched: 1, delivered: 1, deferred: 0 });
+      expect(sent).toHaveLength(3);
+    } finally {
+      await poller.stop();
+      apiServer.closeAllConnections();
+      await new Promise<void>((resolve) => apiServer.close(() => resolve()));
+    }
+  });
 });

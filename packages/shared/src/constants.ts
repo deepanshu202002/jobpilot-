@@ -149,11 +149,18 @@ export const AGENT_TASK_KINDS = ['scraping', 'matching', 'tailoring', 'applicati
 
 export const AGENT_NOTIFICATION_TYPES = [
   'task_completed',
+  'task_progress',
   'task_failed',
   'approval_needed',
   'reply_received',
   'session_needed',
 ] as const;
+
+export const DEFAULT_APPLY_SCORE_THRESHOLD = 75;
+export const DEFAULT_REVIEW_SCORE_THRESHOLD = 55;
+export const DEFAULT_BORDERLINE_BAND = 8;
+export const DEFAULT_DAILY_PROACTIVE_CAP = 6;
+export const MAX_DAILY_PROACTIVE_CAP = 24;
 
 export const APPROVAL_KINDS = [
   'application',

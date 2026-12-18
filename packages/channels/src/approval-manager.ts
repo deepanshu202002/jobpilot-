@@ -42,6 +42,7 @@ export class ApprovalManager {
     score: JobScore | null;
     resume: Resume | null;
     channelId?: string;
+    notifyChannel?: boolean;
   }): Promise<Approval> {
     const existing = this.deps.approvalRepo.getLatestByJobId(params.job.id);
     if (existing && existing.status === 'pending') {
@@ -61,7 +62,7 @@ export class ApprovalManager {
     this.deps.jobRepo.updateStatus(params.job.id, 'pending_approval');
 
     const latestDoc = this.deps.jobRepo.getLatestTailoredDocument(params.job.id);
-    if (activeChannel && activeChannel.isConfigured()) {
+    if (params.notifyChannel !== false && activeChannel && activeChannel.isConfigured()) {
       try {
         const msgRef = await activeChannel.sendApprovalRequest({
           approvalId: approval.id,

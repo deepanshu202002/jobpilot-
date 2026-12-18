@@ -11,6 +11,7 @@ import {
   candidateProfileInsightSchema,
   compactJobSummarySchema,
   jobQuerySchema,
+  resolveMatchingThresholds,
 } from '@jobpilot/shared';
 import { wrapUntrustedData } from '@jobpilot/core';
 import { stableJsonHash } from '@jobpilot/db';
@@ -487,11 +488,32 @@ export function createAgentApiRouter(ctx: ServerContext): Router {
 
   router.get('/notifications', async (req: AgentAuthenticatedRequest, res) => {
     const limit = Math.min(20, Math.max(1, Number(req.query.limit ?? 10) || 10));
-    const notifications = ctx.repos.agent.listDueNotifications(limit);
+    const prefs = ctx.repos.profile.getProfile()?.preferences;
+    const { dailyProactiveCap } = resolveMatchingThresholds(prefs);
+    const proactiveTypes = [
+      'task_completed',
+      'task_progress',
+      'task_failed',
+      'session_needed',
+      'reply_received',
+    ] as const;
+    const since24hIso = new Date(Date.now() - 86_400_000).toISOString();
+    const deliveredLast24h = ctx.repos.agent.countDeliveredNotificationsSince(since24hIso, {
+      eventTypes: proactiveTypes,
+    });
+    const capReached = deliveredLast24h >= dailyProactiveCap;
+    const notifications = ctx.repos.agent.listDueNotifications(
+      limit,
+      new Date().toISOString(),
+      capReached ? { excludeEventTypes: proactiveTypes } : undefined,
+    );
     await auditAgentCall(ctx, req, 'agent_tool.get_notifications', 'notifications', {
       count: notifications.length,
+      deliveredLast24h,
+      dailyProactiveCap,
+      capReached,
     });
-    res.json({ notifications });
+    res.json({ notifications, dailyProactiveCap, deliveredLast24h, capReached });
   });
 
   // Apply explicit read scope guard cleanly on all GET routes above if not manually asserted:
@@ -612,7 +634,7 @@ export function createAgentApiRouter(ctx: ServerContext): Router {
                 ctx.repos.agent.enqueueNotification({
                   eventType: 'task_completed',
                   dedupeKey: `run_completed:${runId}`,
-                  verbatimText: `Scraping task ${task.id} finished (${discovered} discovered, ${aboveThreshold} matched).`,
+                  verbatimText: `Job search finished (${discovered} discovered, ${aboveThreshold} matched).`,
                   metadata: { runId, taskId: task.id, discovered, aboveThreshold },
                 });
               }
@@ -627,7 +649,7 @@ export function createAgentApiRouter(ctx: ServerContext): Router {
               ctx.repos.agent.enqueueNotification({
                 eventType: 'task_failed',
                 dedupeKey: `run_failed:${runId}`,
-                verbatimText: `Scraping task ${task.id} failed: ${msg}`,
+                verbatimText: `Job search failed: ${msg}`,
                 metadata: { runId, taskId: task.id },
               });
             });
@@ -742,7 +764,7 @@ export function createAgentApiRouter(ctx: ServerContext): Router {
             ctx.repos.agent.enqueueNotification({
               eventType: 'task_completed',
               dedupeKey: `task_completed:${task.id}`,
-              verbatimText: `CV matching task ${task.id} finished (${scored} scored, ${matched} matched).`,
+              verbatimText: `CV matching finished (${scored} scored, ${matched} above apply threshold).`,
               metadata: { taskId: task.id, scored, matched },
             });
           } catch (err) {

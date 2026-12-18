@@ -28,7 +28,7 @@ import {
   createSqliteDatabase,
 } from '@jobpilot/db';
 import { ContactDiscoveryService } from '@jobpilot/contacts';
-import { resolveMailPreferences } from '@jobpilot/shared';
+import { resolveMailPreferences, resolveMatchingThresholds } from '@jobpilot/shared';
 import { LlmService, seedDefaultProviders } from '@jobpilot/llm';
 import { GmailAlertsSource, GmailClient, OutreachService, ReplyTracker } from '@jobpilot/mail';
 import { JobScorer } from '@jobpilot/matching';
@@ -407,6 +407,19 @@ export async function createServerContext(
     embeddings,
     hooks: {
       onJobScored: async (job, _score, resumeId) => {
+        if (job.status === 'incomplete') return;
+        const profile = repos.profile.getProfile();
+        const { applyThreshold } = resolveMatchingThresholds(profile?.preferences);
+        const latestScore = repos.jobs.getLatestScore(job.id);
+        const effectiveScore = latestScore?.score ?? _score;
+        // Review-band / sub-threshold scores (e.g. 68 when threshold=75) never enter approval queue
+        if (
+          effectiveScore < applyThreshold ||
+          latestScore?.subScores?.decision === 'review' ||
+          latestScore?.subScores?.decision === 'reject'
+        ) {
+          return;
+        }
         const resumes = repos.profile.listResumes();
         const resume =
           (resumeId ? resumes.find((r) => r.id === resumeId) : null) ??
@@ -414,7 +427,6 @@ export async function createServerContext(
           resumes[0];
         if (!resume) return;
         const facts = repos.profile.listFacts().map(({ embedding: _e, ...rest }) => rest);
-        const profile = repos.profile.getProfile();
         const tailored = await tailorService.tailorForJob({
           job,
           resume,
@@ -422,11 +434,11 @@ export async function createServerContext(
           allFacts: facts,
         });
         if (tailored.document.validationStatus === 'passed') {
-          const latestScore = repos.jobs.getLatestScore(job.id);
           await approvalManager.requestApproval({
             job,
             score: latestScore,
             resume,
+            notifyChannel: false,
           });
         }
       },
@@ -444,6 +456,7 @@ export async function createServerContext(
             verbatimText: message,
             metadata: { source: 'orchestrator_hook' },
           });
+          return;
         }
         await approvalManager.notify(message);
       },
@@ -456,10 +469,30 @@ export async function createServerContext(
   });
 
   // Persist durable agent_notifications for key background lifecycle events so MyPiAgent
-  // picks them up proactively even after being offline.
+  // picks them up proactively without per-job approval flooding.
+  const longRunProgressTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
   eventBus.subscribe((ev) => {
     try {
-      if (ev.type === 'run.finished') {
+      if (ev.type === 'run.started') {
+        const timer = setTimeout(() => {
+          longRunProgressTimers.delete(ev.runId);
+          repos.agent.enqueueNotification({
+            eventType: 'task_progress',
+            dedupeKey: `run_progress:${ev.runId}`,
+            verbatimText:
+              'Still searching job boards and checking matches. I will send your summary once the run finishes.',
+            metadata: { runId: ev.runId },
+          });
+        }, 90_000);
+        timer.unref?.();
+        longRunProgressTimers.set(ev.runId, timer);
+      } else if (ev.type === 'run.finished') {
+        const pendingTimer = longRunProgressTimers.get(ev.runId);
+        if (pendingTimer) {
+          clearTimeout(pendingTimer);
+          longRunProgressTimers.delete(ev.runId);
+        }
         const stats = (ev.stats ?? {}) as Record<string, unknown>;
         const sources = (stats.sources ?? {}) as Record<string, { stopReason?: string }>;
         const sessionNeeded = Object.entries(sources)
@@ -477,7 +510,7 @@ export async function createServerContext(
           repos.agent.enqueueNotification({
             eventType: 'task_failed',
             dedupeKey: `run_failed:${ev.runId}`,
-            verbatimText: `Pipeline run ${ev.runId} failed: ${String(stats.error ?? 'Unknown error')}`,
+            verbatimText: `Job search run failed: ${String(stats.error ?? 'Unknown error')}`,
             metadata: { runId: ev.runId },
           });
         } else if (ev.status === 'completed') {
@@ -486,7 +519,7 @@ export async function createServerContext(
           repos.agent.enqueueNotification({
             eventType: 'task_completed',
             dedupeKey: `run_completed:${ev.runId}`,
-            verbatimText: `Pipeline run ${ev.runId} finished (${discovered} discovered, ${aboveThreshold} matched).`,
+            verbatimText: `Job search finished (${discovered} discovered, ${aboveThreshold} matched). Check Dashboard Approvals or reply for top picks.`,
             metadata: { runId: ev.runId, discovered, aboveThreshold },
           });
         }
@@ -497,22 +530,13 @@ export async function createServerContext(
           eventType: 'reply_received',
           dedupeKey: `reply_received:${ev.outreachId}`,
           verbatimText: job
-            ? `Recruiter reply received for J-${job.id.slice(0, 8)} (${job.title} at ${job.company}) from ${outreach?.toEmail ?? 'contact'}.`
-            : `Recruiter reply received for outreach ${ev.outreachId}.`,
+            ? `Recruiter reply received for ${job.title} at ${job.company} from ${outreach?.toEmail ?? 'contact'}.`
+            : 'Recruiter reply received. Open Dashboard -> Outreach to view.',
           metadata: { outreachId: ev.outreachId, jobId: ev.jobId },
         });
-      } else if (ev.type === 'approval.requested') {
-        const job = repos.jobs.getById(ev.jobId);
-        if (job) {
-          const score = repos.jobs.getLatestScore(job.id);
-          repos.agent.enqueueNotification({
-            eventType: 'approval_needed',
-            dedupeKey: `approval_needed:job:${ev.approvalId}`,
-            verbatimText: `[Approval Needed: Application] J-${job.id.slice(0, 8)} — ${job.title} at ${job.company} (score=${score?.score ?? 'n/a'}). Reply "approve ${ev.approvalId}" or open Dashboard Approvals.`,
-            metadata: { approvalId: ev.approvalId, jobId: job.id },
-          });
-        }
       }
+      // Note: per-job approval.requested events are intentionally NOT pushed to iMessage (Phase 2).
+      // Approvals live in the Dashboard and are presented in run digests and detail replies.
     } catch (err) {
       logger.warn({ err }, 'Failed to enqueue agent notification from EventBus');
     }

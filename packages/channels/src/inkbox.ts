@@ -293,18 +293,15 @@ export class InkboxChannel implements Channel {
   async sendApprovalRequest(payload: ApprovalRequestPayload): Promise<string | null> {
     const cfg = this.loadConfig();
     if (!cfg) return null;
+
+    // Per-job approval notifications to iMessage are disabled by outbound policy (Phase 2).
+    // Approvals stay in the Dashboard and are surfaced via the run digest, detail replies, and explicit YES <code> confirmation.
+    if (cfg.recipientPhone) {
+      return null;
+    }
+
     const client = new Inkbox({ apiKey: cfg.apiKey });
     const identity = await client.getIdentity(cfg.agentHandle);
-
-    if (cfg.recipientPhone) {
-      this.recordShortCode(payload.approvalId);
-      const text = formatApprovalText(payload);
-      const msg = await identity.sendIMessage({
-        to: cfg.recipientPhone,
-        text,
-      });
-      return msg.id;
-    }
 
     if (cfg.recipientEmail) {
       const msg = await identity.sendEmail({

@@ -8,12 +8,17 @@ import {
   CONTACT_MX_STATUSES,
   CONTACT_STATUSES,
   CONTACT_TYPES,
+  DEFAULT_APPLY_SCORE_THRESHOLD,
+  DEFAULT_BORDERLINE_BAND,
+  DEFAULT_DAILY_PROACTIVE_CAP,
+  DEFAULT_REVIEW_SCORE_THRESHOLD,
   EMAIL_CLASSIFICATIONS,
   FACT_KINDS,
   JOB_STATUSES,
   MATCH_DECISION_BANDS,
   MATCH_TIERS,
   MAX_DAILY_OUTREACH_SEND_CAP,
+  MAX_DAILY_PROACTIVE_CAP,
   OUTREACH_EVENT_TYPES,
   OUTREACH_KINDS,
   OUTREACH_STATUSES,
@@ -299,9 +304,10 @@ export const profilePreferencesSchema = z.object({
   dealBreakers: z.array(z.string()).default([]),
   blockedCompanies: z.array(z.string()).default([]),
   workAuthorization: z.string().default(''),
-  scoreThreshold: z.number().int().min(0).max(100).default(75),
-  reviewThreshold: z.number().int().min(0).max(100).default(55),
-  borderlineBand: z.number().int().min(0).max(25).default(8),
+  scoreThreshold: z.number().int().min(0).max(100).default(DEFAULT_APPLY_SCORE_THRESHOLD),
+  reviewThreshold: z.number().int().min(0).max(100).default(DEFAULT_REVIEW_SCORE_THRESHOLD),
+  borderlineBand: z.number().int().min(0).max(25).default(DEFAULT_BORDERLINE_BAND),
+  dailyProactiveCap: z.number().int().min(1).max(MAX_DAILY_PROACTIVE_CAP).optional(),
   highRecallMode: z.boolean().optional(),
   dailyApplicationCap: z.number().int().min(1).max(100).default(10),
   dailyOutreachCap: z.number().int().min(0).max(MAX_DAILY_OUTREACH_SEND_CAP).default(10),
@@ -336,6 +342,50 @@ export const profilePreferencesSchema = z.object({
     ]),
 });
 export type ProfilePreferences = z.infer<typeof profilePreferencesSchema>;
+
+export interface MatchingThresholds {
+  applyThreshold: number;
+  reviewThreshold: number;
+  borderlineBand: number;
+  dailyProactiveCap: number;
+}
+
+/**
+ * Resolves normalized apply/review thresholds and outbound proactive limits
+ * from user preferences. Guarantees reviewThreshold <= applyThreshold so
+ * review-band jobs (e.g. score=68 with applyThreshold=75) are counted cleanly
+ * in digests without triggering approval pushes.
+ */
+export function resolveMatchingThresholds(
+  prefs?: Partial<ProfilePreferences> | null,
+): MatchingThresholds {
+  const applyThreshold = Math.max(
+    0,
+    Math.min(100, Math.round(prefs?.scoreThreshold ?? DEFAULT_APPLY_SCORE_THRESHOLD)),
+  );
+  const rawReview = Math.max(
+    0,
+    Math.min(100, Math.round(prefs?.reviewThreshold ?? DEFAULT_REVIEW_SCORE_THRESHOLD)),
+  );
+  const reviewThreshold = Math.min(rawReview, applyThreshold);
+  const borderlineBand = Math.max(
+    0,
+    Math.min(25, Math.round(prefs?.borderlineBand ?? DEFAULT_BORDERLINE_BAND)),
+  );
+  const dailyProactiveCap = Math.max(
+    1,
+    Math.min(
+      MAX_DAILY_PROACTIVE_CAP,
+      Math.round(prefs?.dailyProactiveCap ?? DEFAULT_DAILY_PROACTIVE_CAP),
+    ),
+  );
+  return {
+    applyThreshold,
+    reviewThreshold,
+    borderlineBand,
+    dailyProactiveCap,
+  };
+}
 
 export const profileLinksSchema = z.object({
   github: z.string().optional(),

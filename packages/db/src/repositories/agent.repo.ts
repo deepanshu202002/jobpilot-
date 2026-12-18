@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { and, desc, eq, isNull, lte, or } from 'drizzle-orm';
+import { and, desc, eq, gte, inArray, isNull, lte, notInArray, or, sql } from 'drizzle-orm';
 import type {
   AgentNotificationRecord,
   AgentNotificationType,
@@ -365,22 +365,41 @@ export class AgentRepository {
     return { notification: this.mapNotification(row), created: true };
   }
 
-  listDueNotifications(limit = 10, nowIso = new Date().toISOString()): AgentNotificationRecord[] {
+  countDeliveredNotificationsSince(
+    sinceIso: string,
+    options?: { eventTypes?: readonly AgentNotificationType[] },
+  ): number {
+    const conds = [
+      eq(agentNotifications.status, 'delivered'),
+      gte(agentNotifications.deliveredAt, sinceIso),
+    ];
+    if (options?.eventTypes && options.eventTypes.length > 0) {
+      conds.push(inArray(agentNotifications.eventType, [...options.eventTypes]));
+    }
+    const row = this.db
+      .select({ count: sql<number>`count(*)` })
+      .from(agentNotifications)
+      .where(and(...conds))
+      .get();
+    return Number(row?.count ?? 0);
+  }
+
+  listDueNotifications(
+    limit = 10,
+    nowIso = new Date().toISOString(),
+    options?: { excludeEventTypes?: readonly AgentNotificationType[] },
+  ): AgentNotificationRecord[] {
+    const conds = [
+      or(eq(agentNotifications.status, 'pending'), eq(agentNotifications.status, 'rate_limited')),
+      or(isNull(agentNotifications.nextAttemptAt), lte(agentNotifications.nextAttemptAt, nowIso)),
+    ];
+    if (options?.excludeEventTypes && options.excludeEventTypes.length > 0) {
+      conds.push(notInArray(agentNotifications.eventType, [...options.excludeEventTypes]));
+    }
     const rows = this.db
       .select()
       .from(agentNotifications)
-      .where(
-        and(
-          or(
-            eq(agentNotifications.status, 'pending'),
-            eq(agentNotifications.status, 'rate_limited'),
-          ),
-          or(
-            isNull(agentNotifications.nextAttemptAt),
-            lte(agentNotifications.nextAttemptAt, nowIso),
-          ),
-        ),
-      )
+      .where(and(...conds))
       .orderBy(agentNotifications.createdAt)
       .limit(limit)
       .all();

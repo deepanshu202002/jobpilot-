@@ -116,7 +116,12 @@ Status legend: `[x]` done | `[~]` in progress | `[ ]` pending | `[!]` blocked
   - Added browser-safe `@jobpilot/shared` normalizer (`cleanJobFieldText`, `collapseDuplicatedHalf`, `stripBadgePhrases`, `canonicalizeJobUrl`, `computeCleanDedupeHash`), strict `parsePostedDateWithText`, friendly timezone formatter `formatFriendlyPostedDate`, and `validateJobForMessage` (`incomplete` status for missing/implausible fields).
   - Added `jobs.source_posted_text` column and SQLite migration `v7_clean_job_fields` reconciling existing rows, demoting invalid rows to `incomplete`, and merging polluted duplicate hashes without unique-index failures.
   - Verified with `pnpm -r build`, `pnpm run lint`, `packages/sources/src/phase1-normalization.test.ts`, `packages/db/src/db.test.ts`, and Playwright DOM fixture tests in `apps/server/src/collector.e2e.test.ts`.
-- [ ] **Phase 2 — Outbound Policy, Thresholds & Proactive Caps**
+- [x] **Phase 2 — Outbound Policy, Thresholds & Proactive Caps**:
+  - Removed per-job `approval_needed` push notifications to iMessage (`apps/server/src/context.ts`, `InkboxChannel.sendApprovalRequest` suppressed on `recipientPhone`, `notifyChannel: false` in `onJobScored`).
+  - Guarded `onJobScored` strictly via `resolveMatchingThresholds` (`scoreThreshold=75` apply bar, `reviewThreshold=55`, `borderlineBand=8`) so review-band jobs (e.g. score `68`) stay out of approvals and in digests/review counts.
+  - Enforced per-run outbound cap (`<= 1` optional 90s progress note + `<= 1` completion/session summary without raw UUIDs) and configurable `dailyProactiveCap` (default `6`, clamped `1..24`) in `AgentRepository`, `GET /api/agent/notifications`, and `NotificationPoller` (`maxPerDay` + `MYPI_DAILY_PROACTIVE_CAP`).
+  - Exposed Apply Threshold, Review Threshold, Borderline Band, and Daily Proactive Cap in both `ProfilePage` (Search Profile) and `SettingsPage` ("Matching Thresholds & Outbound Policy").
+  - Verified with `pnpm -r build`, `pnpm run lint`, `apps/server/src/phase2-outbound-policy.test.ts`, and `packages/mypi-gateway/src/stage4-notifications.test.ts`.
 - [ ] **Phase 3 — Backend Digest Builder & Expiring Per-Digest Reference Map**
 - [ ] **Phase 4 — Natural-Language Replies, Detail Cards, `YES <code>` Confirmation & Verifier**
 - [ ] **Phase 5 — Hybrid Web Search Tool**

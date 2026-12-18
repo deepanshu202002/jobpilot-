@@ -66,6 +66,7 @@ export interface HardenedGatewayConfig {
   notifyPollIntervalMs?: number;
   notifyMinIntervalMs?: number;
   notifyMaxPerHour?: number;
+  notifyMaxPerDay?: number;
   maxToolCalls?: number;
   maxTokensPerTurn?: number;
   maxTurnDurationMs?: number;
@@ -175,6 +176,13 @@ export function loadHardenedGatewayConfig(
     1,
     Math.floor(Number(env.MYPI_NOTIFY_MAX_PER_HOUR || 12) || 12),
   );
+  const notifyMaxPerDay = Math.max(
+    1,
+    Math.min(
+      24,
+      Math.floor(Number(env.MYPI_DAILY_PROACTIVE_CAP || saved.dailyProactiveCap || 6) || 6),
+    ),
+  );
   const maxToolCalls = Math.max(
     1,
     Math.min(50, Math.floor(Number(env.MYPI_MAX_TOOL_CALLS_PER_TURN || 12) || 12)),
@@ -232,6 +240,7 @@ export function loadHardenedGatewayConfig(
     notifyPollIntervalMs,
     notifyMinIntervalMs,
     notifyMaxPerHour,
+    notifyMaxPerDay,
     maxToolCalls,
     maxTokensPerTurn,
     maxTurnDurationMs,
@@ -975,6 +984,7 @@ export async function startHardenedGateway(
         pollIntervalMs: config.notifyPollIntervalMs,
         minDispatchIntervalMs: config.notifyMinIntervalMs,
         maxPerHour: config.notifyMaxPerHour,
+        maxPerDay: config.notifyMaxPerDay,
         resolveTarget: () => config.notifyConversationId || runtime.getPrimaryTarget('imessage'),
         replySender: async ({ conversationId, text, idempotencyKey }) => {
           await identity.sendIMessage({

@@ -94,6 +94,8 @@ export function ProfilePage() {
   const [maxJobAgeDays, setMaxJobAgeDays] = useState<string>('30');
   const [scoreThreshold, setScoreThreshold] = useState('75');
   const [reviewThreshold, setReviewThreshold] = useState('55');
+  const [borderlineBand, setBorderlineBand] = useState('8');
+  const [dailyProactiveCap, setDailyProactiveCap] = useState('6');
   const [maxYearsGap, setMaxYearsGap] = useState('1');
   const [excludedTitleKeywords, setExcludedTitleKeywords] = useState<string[]>([]);
   const [employmentTypes, setEmploymentTypes] = useState<string[]>(['full_time']);
@@ -142,6 +144,8 @@ export function ProfilePage() {
       );
       setScoreThreshold(String(prefs.scoreThreshold));
       setReviewThreshold(String(prefs.reviewThreshold ?? 55));
+      setBorderlineBand(String(prefs.borderlineBand ?? 8));
+      setDailyProactiveCap(String(prefs.dailyProactiveCap ?? 6));
       setMaxYearsGap(String(prefs.maxYearsGap ?? 1));
       setExcludedTitleKeywords(prefs.excludedTitleKeywords ?? []);
       setEmploymentTypes(prefs.employmentTypes ?? ['full_time']);
@@ -235,8 +239,13 @@ export function ProfilePage() {
             : parsedMinSalary,
         salaryCurrency: salaryCurrency.trim() || 'USD',
         maxJobAgeDays: maxJobAgeDays === '' ? null : Number(maxJobAgeDays) || 30,
-        scoreThreshold: Number(scoreThreshold) || 75,
-        reviewThreshold: Number(reviewThreshold) || 55,
+        scoreThreshold: Math.max(0, Math.min(100, Number(scoreThreshold) || 75)),
+        reviewThreshold: Math.min(
+          Math.max(0, Math.min(100, Number(scoreThreshold) || 75)),
+          Math.max(0, Math.min(100, Number(reviewThreshold) || 55)),
+        ),
+        borderlineBand: Math.max(0, Math.min(25, Number(borderlineBand) || 8)),
+        dailyProactiveCap: Math.max(1, Math.min(24, Number(dailyProactiveCap) || 6)),
         maxYearsGap: Number(maxYearsGap) || 1,
         excludedTitleKeywords,
         employmentTypes,
@@ -613,6 +622,22 @@ export function ProfilePage() {
             max="100"
             value={reviewThreshold}
             onChange={(e) => setReviewThreshold(e.target.value)}
+          />
+          <Input
+            label="Borderline Band (+/-)"
+            type="number"
+            min="0"
+            max="25"
+            value={borderlineBand}
+            onChange={(e) => setBorderlineBand(e.target.value)}
+          />
+          <Input
+            label="Daily iMessage Digest Cap"
+            type="number"
+            min="1"
+            max="24"
+            value={dailyProactiveCap}
+            onChange={(e) => setDailyProactiveCap(e.target.value)}
           />
           <Input
             label="Max Years Gap Tolerance"
