@@ -19,7 +19,7 @@ import {
   startServer,
 } from '@jobpilot/server';
 import { runEvalSuite } from '@jobpilot/tailor';
-import { runAgentDoctorChecks } from './agent-doctor.js';
+import { linkMyPiAgentConfig, runAgentDoctorChecks } from './agent-doctor.js';
 
 export function buildCli(): Command {
   const program = new Command();
@@ -361,6 +361,38 @@ export function buildCli(): Command {
       try {
         const passcode = resetPasscode(ctx.repos.settings, ctx.repos.sessions);
         console.log(`NEW DASHBOARD PASSCODE: ${passcode}`);
+      } finally {
+        ctx.dbHandle.close();
+      }
+    });
+
+  program
+    .command('link-agent')
+    .description('Mint a scoped MyPiAgent service token and save it into ~/.inkbox-pi/config.json')
+    .option('--label <label>', 'Token label', 'mypiagent')
+    .option('--api-url <url>', 'JobPilot backend API URL')
+    .option('--no-gated', 'Create token with read,write scopes only (exclude gated scope)')
+    .action(async (opts: { label?: string; apiUrl?: string; gated?: boolean }) => {
+      const config = loadConfig();
+      const ctx = await createServerContext(config, { disableFileLogs: true });
+      try {
+        const scopes: Array<'read' | 'write' | 'gated'> =
+          opts.gated === false ? ['read', 'write'] : ['read', 'write', 'gated'];
+        const apiUrl = opts.apiUrl || `http://${config.host}:${config.port}`;
+        const linked = linkMyPiAgentConfig({
+          createToken: (input) => ctx.repos.agent.createToken(input),
+          apiUrl,
+          label: opts.label,
+          scopes,
+        });
+        await ctx.auditLogger.log({
+          actor: 'user',
+          action: 'agent_token.created',
+          target: linked.tokenId,
+          payload: { label: linked.label, scopes: linked.scopes, source: 'cli:link-agent' },
+        });
+        console.log(`Linked MyPiAgent token (${linked.tokenId}) -> ${linked.configPath}`);
+        console.log(`API URL: ${linked.apiUrl} | Scopes: ${linked.scopes.join(', ')}`);
       } finally {
         ctx.dbHandle.close();
       }

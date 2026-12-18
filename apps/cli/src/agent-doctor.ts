@@ -214,3 +214,56 @@ export async function runAgentDoctorChecks(deps: AgentDoctorDeps): Promise<Agent
 
   return checks;
 }
+
+export function linkMyPiAgentConfig(params: {
+  createToken: (input: { label: string; scopes: Array<'read' | 'write' | 'gated'> }) => {
+    record: { id: string; label: string; scopes: string[] };
+    plaintextToken: string;
+  };
+  apiUrl: string;
+  scopes?: Array<'read' | 'write' | 'gated'>;
+  label?: string;
+  inkboxHomeDir?: string;
+}): {
+  configPath: string;
+  tokenId: string;
+  label: string;
+  scopes: string[];
+  apiUrl: string;
+} {
+  const scopes = params.scopes ?? ['read', 'write', 'gated'];
+  const label = params.label?.trim() || 'mypiagent';
+  const apiUrl = params.apiUrl.trim().replace(/\/+$/, '');
+  const homeDir = path.resolve(
+    params.inkboxHomeDir || process.env.INKBOX_PI_HOME || path.join(os.homedir(), '.inkbox-pi'),
+  );
+  const configPath = path.join(homeDir, 'config.json');
+
+  fs.mkdirSync(homeDir, { recursive: true, mode: 0o700 });
+  let existing: Record<string, unknown> = {};
+  if (fs.existsSync(configPath)) {
+    const parsed = JSON.parse(fs.readFileSync(configPath, 'utf8')) as unknown;
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      existing = parsed as Record<string, unknown>;
+    }
+  }
+
+  const { record, plaintextToken } = params.createToken({ label, scopes });
+  const next = {
+    ...existing,
+    jobpilotApiUrl: apiUrl,
+    jobpilotToken: plaintextToken,
+  };
+  fs.writeFileSync(configPath, `${JSON.stringify(next, null, 2)}\n`, {
+    encoding: 'utf8',
+    mode: 0o600,
+  });
+
+  return {
+    configPath,
+    tokenId: record.id,
+    label: record.label,
+    scopes: record.scopes,
+    apiUrl,
+  };
+}

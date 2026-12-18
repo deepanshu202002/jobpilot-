@@ -1,6 +1,17 @@
-import { describe, expect, it, vi } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { JOBPILOT_TOOL_NAMES } from '@jobpilot/mypi-gateway';
-import { runAgentDoctorChecks } from './agent-doctor.js';
+import { linkMyPiAgentConfig, runAgentDoctorChecks } from './agent-doctor.js';
+
+const tempDirs: string[] = [];
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
+  }
+});
 
 describe('runAgentDoctorChecks', () => {
   it('passes hardened self-check, backend auth check, and multi-tool check when model calls both tools', async () => {
@@ -77,5 +88,36 @@ describe('runAgentDoctorChecks', () => {
     expect(checks[1]!.fail).toBe(true);
     expect(checks[2]!.fail).toBe(true);
     expect(checks[2]!.detail).toContain('failed multi-tool check');
+  });
+
+  it('linkMyPiAgentConfig preserves existing ~/.inkbox-pi/config.json keys and writes jobpilotApiUrl + jobpilotToken', () => {
+    const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'jp-inkbox-link-'));
+    tempDirs.push(tmpHome);
+    const cfgPath = path.join(tmpHome, 'config.json');
+    fs.writeFileSync(
+      cfgPath,
+      JSON.stringify({
+        identity: 'agent1',
+        allowedSenders: ['+15550001111'],
+      }),
+      'utf8',
+    );
+
+    const res = linkMyPiAgentConfig({
+      inkboxHomeDir: tmpHome,
+      apiUrl: 'http://127.0.0.1:4310/',
+      createToken: ({ label, scopes }) => ({
+        record: { id: 'tok_123', label, scopes },
+        plaintextToken: 'jp_plaintext_secret_999',
+      }),
+    });
+
+    expect(res.tokenId).toBe('tok_123');
+    expect(res.apiUrl).toBe('http://127.0.0.1:4310');
+    const saved = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as Record<string, unknown>;
+    expect(saved.identity).toBe('agent1');
+    expect(saved.allowedSenders).toEqual(['+15550001111']);
+    expect(saved.jobpilotApiUrl).toBe('http://127.0.0.1:4310');
+    expect(saved.jobpilotToken).toBe('jp_plaintext_secret_999');
   });
 });
