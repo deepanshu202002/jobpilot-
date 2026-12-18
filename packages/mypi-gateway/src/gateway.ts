@@ -729,6 +729,7 @@ export interface StartedHardenedGateway {
   publicUrl: string;
   bridgeUrl?: string;
   registeredTools: string[];
+  failed: Promise<void>;
   close: () => Promise<void>;
 }
 
@@ -797,8 +798,10 @@ export async function startHardenedGateway(
   let poller: NotificationPoller | undefined;
   let bridgeServer: ReturnType<typeof createServer> | undefined;
   let closePromise: Promise<void> | undefined;
+  let stopping = false;
 
   const close = () => {
+    stopping = true;
     closePromise ??= (async () => {
       try {
         await poller?.stop();
@@ -829,38 +832,53 @@ export async function startHardenedGateway(
     }
 
     let publicUrl = config.publicUrl;
+    let tunnelFailed: Promise<void> = new Promise<void>(() => {});
     if (!publicUrl) {
-      await new Promise<void>((resolve, reject) => {
-        let settled = false;
-        const timer = setTimeout(() => {
-          if (settled) return;
-          settled = true;
-          reject(new Error('Inkbox tunnel connection timed out.'));
-        }, 15_000);
-
-        void connect(client, {
-          name: config.tunnelName || identity.agentHandle,
-          forwardTo: `http://127.0.0.1:${addr.port}`,
-          installSignalHandlers: false,
-          onStatus(status) {
-            if (status === 'connected' && !settled) {
-              settled = true;
-              clearTimeout(timer);
-              resolve();
-            }
-          },
-        })
-          .then((conn) => {
-            listener = conn;
-            publicUrl = conn.publicUrl;
-          })
-          .catch((err) => {
-            if (settled) return;
-            settled = true;
-            clearTimeout(timer);
-            reject(err);
-          });
+      let resolveConnected!: () => void;
+      const connectedPromise = new Promise<void>((resolve) => {
+        resolveConnected = resolve;
       });
+
+      const conn = await connect(client, {
+        name: config.tunnelName || identity.agentHandle,
+        forwardTo: `http://127.0.0.1:${addr.port}`,
+        installSignalHandlers: false,
+        onStatus(status) {
+          if (status === 'connected') {
+            resolveConnected();
+          }
+        },
+      });
+      listener = conn;
+      publicUrl = conn.publicUrl;
+
+      tunnelFailed = conn.wait().then(
+        () => {
+          if (!stopping) {
+            throw new Error('The Inkbox tunnel closed unexpectedly.');
+          }
+        },
+        (err) => {
+          if (!stopping) {
+            throw err instanceof Error ? err : new Error(String(err));
+          }
+        },
+      );
+      tunnelFailed.catch(() => undefined);
+
+      let timeoutId: ReturnType<typeof setTimeout> | undefined;
+      const timeoutPromise = new Promise<never>((_resolve, reject) => {
+        timeoutId = setTimeout(
+          () => reject(new Error('Inkbox tunnel connection timed out.')),
+          15_000,
+        );
+      });
+
+      try {
+        await Promise.race([connectedPromise, tunnelFailed, timeoutPromise]);
+      } finally {
+        if (timeoutId) clearTimeout(timeoutId);
+      }
     }
     if (!publicUrl) {
       throw new Error('Failed to obtain Inkbox tunnel public URL.');
@@ -938,6 +956,7 @@ export async function startHardenedGateway(
       publicUrl,
       bridgeUrl,
       registeredTools: selfCheck.registeredTools,
+      failed: tunnelFailed,
       close,
     };
   } catch (err) {

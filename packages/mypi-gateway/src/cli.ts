@@ -33,13 +33,25 @@ async function main() {
   const config = loadHardenedGatewayConfig();
   const gateway = await startHardenedGateway(config);
   process.stdout.write(`Hardened MyPiAgent gateway ready: ${gateway.publicUrl}\n`);
+  if (gateway.bridgeUrl) {
+    process.stdout.write(`Loopback dashboard bridge ready: ${gateway.bridgeUrl}\n`);
+  }
 
+  let exiting = false;
   const stop = async () => {
+    if (exiting) return;
+    exiting = true;
     await gateway.close();
     process.exit(0);
   };
   process.once('SIGINT', () => void stop());
   process.once('SIGTERM', () => void stop());
+
+  gateway.failed.catch(async (err) => {
+    console.error(err instanceof Error ? err.message : String(err));
+    await gateway.close().catch(() => undefined);
+    process.exit(1);
+  });
 }
 
 main().catch((err) => {
