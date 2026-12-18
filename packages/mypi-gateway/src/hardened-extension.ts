@@ -1,12 +1,35 @@
+import { JOBPILOT_TOOL_SPECS, invokeJobPilotBackendTool } from './jobpilot-tools.js';
 import { assertNoForbiddenTools } from './tool-policy.js';
 
 export interface PiToolInfoLike {
   name: string;
 }
 
+export interface PiRegisteredToolDef {
+  name: string;
+  label: string;
+  description: string;
+  parameters: {
+    type: 'object';
+    properties: Record<string, unknown>;
+    required?: string[];
+  };
+  execute(
+    toolCallId: string,
+    params: Record<string, unknown>,
+    signal?: AbortSignal,
+    onUpdate?: unknown,
+    ctx?: unknown,
+  ): Promise<{
+    content: Array<{ type: 'text'; text: string }>;
+    details: unknown;
+  }>;
+}
+
 export interface PiExtensionApiLike {
   getAllTools(): PiToolInfoLike[];
   getActiveTools(): string[];
+  registerTool?(tool: PiRegisteredToolDef): void;
   on(
     event: 'session_start',
     handler: (event: unknown, ctx: { shutdown?: () => void }) => void | Promise<void>,
@@ -29,7 +52,12 @@ export interface PiExtensionApiLike {
 
 interface HardenedTurnPayload {
   context: string;
+  skillText: string;
   allowedToolNames: string[];
+  jobpilotApiUrl: string;
+  jobpilotToken: string;
+  maxToolCalls: number;
+  untrustedTrigger: boolean;
 }
 
 export const HARDENED_SELF_CHECK_PREFIX = '__MYPI_SELF_CHECK__';
@@ -41,29 +69,78 @@ function readTurnPayload(): HardenedTurnPayload {
     throw new Error('This hardened extension may only be started by @jobpilot/mypi-gateway.');
   }
   delete process.env.INKBOX_PI_HARDENED_TURN;
+  delete process.env.JOBPILOT_AGENT_TOKEN;
   if (!raw) {
-    return { context: '', allowedToolNames: [] };
+    return {
+      context: '',
+      skillText: '',
+      allowedToolNames: [],
+      jobpilotApiUrl: '',
+      jobpilotToken: '',
+      maxToolCalls: 12,
+      untrustedTrigger: false,
+    };
   }
   const parsed = JSON.parse(raw) as Partial<HardenedTurnPayload>;
+  const rawMax = typeof parsed.maxToolCalls === 'number' ? parsed.maxToolCalls : 12;
   return {
     context: typeof parsed.context === 'string' ? parsed.context : '',
+    skillText: typeof parsed.skillText === 'string' ? parsed.skillText : '',
     allowedToolNames: Array.isArray(parsed.allowedToolNames)
       ? parsed.allowedToolNames.filter((x): x is string => typeof x === 'string')
       : [],
+    jobpilotApiUrl: typeof parsed.jobpilotApiUrl === 'string' ? parsed.jobpilotApiUrl : '',
+    jobpilotToken: typeof parsed.jobpilotToken === 'string' ? parsed.jobpilotToken : '',
+    maxToolCalls: Math.max(1, Math.min(50, Math.floor(rawMax))),
+    untrustedTrigger: Boolean(parsed.untrustedTrigger),
   };
 }
 
 /**
  * Repo-owned Pi extension for iMessage-facing MyPiAgent turns.
- * - Never registers shell, filesystem, or outbound inkbox_* tools.
+ * - Registers only allowlisted JobPilot backend API tools (no bash, fs, or inkbox_* tools).
  * - Validates pi.getAllTools() and pi.getActiveTools() at session_start and
  *   terminates immediately if any forbidden tool is registered.
- * - Blocks any unexpected tool call as defense-in-depth.
+ * - Enforces per-turn tool-call allowlist and maxToolCalls budget on every tool_call.
  */
-export default function hardenedMyPiExtension(pi: PiExtensionApiLike): void {
+export function hardenedMyPiExtension(pi: PiExtensionApiLike): void {
   const turn = readTurnPayload();
   const allowedSet = new Set(turn.allowedToolNames);
   const isSelfCheck = process.env.INKBOX_PI_SELF_CHECK === '1';
+  let toolCallCount = 0;
+
+  if (typeof pi.registerTool === 'function' && allowedSet.size > 0) {
+    for (const spec of JOBPILOT_TOOL_SPECS) {
+      if (!allowedSet.has(spec.name)) continue;
+      pi.registerTool({
+        name: spec.name,
+        label: spec.label,
+        description: spec.description,
+        parameters: spec.parameters,
+        execute: async (_toolCallId, params) => {
+          try {
+            const res = await invokeJobPilotBackendTool({
+              spec,
+              rawArgs: params,
+              apiBaseUrl: turn.jobpilotApiUrl,
+              serviceToken: turn.jobpilotToken,
+              untrustedTrigger: turn.untrustedTrigger,
+            });
+            return {
+              content: [{ type: 'text', text: res.text }],
+              details: { ok: res.ok, status: res.status },
+            };
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            return {
+              content: [{ type: 'text', text: `Invalid arguments for ${spec.name}: ${msg}` }],
+              details: { ok: false, status: 400 },
+            };
+          }
+        },
+      });
+    }
+  }
 
   pi.on('session_start', (_event, ctx) => {
     const registeredTools = pi.getAllTools().map((t) => t.name);
@@ -110,6 +187,13 @@ export default function hardenedMyPiExtension(pi: PiExtensionApiLike): void {
         reason: `Tool "${event.toolName}" is blocked in the hardened MyPiAgent profile.`,
       };
     }
+    toolCallCount += 1;
+    if (toolCallCount > turn.maxToolCalls) {
+      return {
+        block: true,
+        reason: `Turn tool-call budget exhausted (${turn.maxToolCalls} tool calls). Stop calling tools and summarize what you found and what remains.`,
+      };
+    }
     return undefined;
   });
 
@@ -118,10 +202,12 @@ export default function hardenedMyPiExtension(pi: PiExtensionApiLike): void {
       ctx.model?.provider && ctx.model?.id
         ? `\nCurrent model: ${ctx.model.provider}/${ctx.model.id}`
         : '';
-    const extra = [turn.context, modelLine].filter(Boolean).join('\n');
+    const extra = [turn.skillText, turn.context, modelLine].filter(Boolean).join('\n\n');
     if (!extra) return undefined;
     return {
       systemPrompt: `${event.systemPrompt}\n\n${extra}`,
     };
   });
 }
+
+export default hardenedMyPiExtension;

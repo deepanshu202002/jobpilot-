@@ -11,6 +11,8 @@ async function main() {
       workspaceDir: config.workspaceDir,
       piBin: config.piBin,
       allowedTools: config.allowedTools ?? [],
+      jobpilotApiUrl: config.jobpilotApiUrl,
+      jobpilotToken: config.jobpilotToken,
     });
     process.stdout.write(
       `${JSON.stringify({

@@ -61,6 +61,9 @@ importers:
       '@jobpilot/matching':
         specifier: workspace:*
         version: link:../../packages/matching
+      '@jobpilot/mypi-gateway':
+        specifier: workspace:*
+        version: link:../../packages/mypi-gateway
       '@jobpilot/server':
         specifier: workspace:*
         version: link:../server
@@ -471,6 +474,28 @@ importers:
       zod:
         specifier: ^3.24.1
         version: 3.25.76
+
+  packages/mypi-gateway:
+    dependencies:
+      '@inkbox/sdk':
+        specifier: ^0.7.47
+        version: 0.7.47
+      '@jobpilot/core':
+        specifier: workspace:*
+        version: link:../core
+      '@jobpilot/shared':
+        specifier: workspace:*
+        version: link:../shared
+      better-sqlite3:
+        specifier: ^12.11.1
+        version: 12.11.1
+      zod:
+        specifier: ^3.24.1
+        version: 3.25.76
+    devDependencies:
+      '@types/better-sqlite3':
+        specifier: ^7.6.12
+        version: 7.6.13
 
   packages/plugins:
     dependencies:

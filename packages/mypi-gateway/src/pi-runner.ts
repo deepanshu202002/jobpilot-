@@ -57,12 +57,14 @@ export function buildHardenedPiArgs(options: {
   extensionPath: string;
   sessionFile?: string;
   noSession?: boolean;
+  allowedTools?: readonly string[];
   extraArgs?: readonly string[];
 }): string[] {
+  const allowed = [...(options.allowedTools ?? [])].filter(Boolean);
   const args = [
     '--mode',
     'rpc',
-    '--no-tools',
+    ...(allowed.length > 0 ? ['--no-builtin-tools', '--tools', allowed.join(',')] : ['--no-tools']),
     '--no-extensions',
     '--no-skills',
     '--no-mcp',
@@ -99,6 +101,8 @@ export async function runHardenedStartupSelfCheck(options: {
   workspaceDir: string;
   piBin?: string;
   allowedTools?: readonly string[];
+  jobpilotApiUrl?: string;
+  jobpilotToken?: string;
   extensionPath?: string;
   extraArgs?: readonly string[];
   timeoutMs?: number;
@@ -110,6 +114,7 @@ export async function runHardenedStartupSelfCheck(options: {
   const args = buildHardenedPiArgs({
     extensionPath,
     noSession: true,
+    allowedTools,
     extraArgs: options.extraArgs,
   });
   const spec = buildSpawnSpec(piBin, args);
@@ -120,9 +125,15 @@ export async function runHardenedStartupSelfCheck(options: {
       INKBOX_PI_SELF_CHECK: '1',
       INKBOX_PI_HARDENED_TURN: JSON.stringify({
         context: '',
+        skillText: '',
         allowedToolNames: allowedTools,
+        jobpilotApiUrl: options.jobpilotApiUrl ?? '',
+        jobpilotToken: options.jobpilotToken ?? '',
       }),
     };
+    delete env.INKBOX_API_KEY;
+    delete env.INKBOX_SIGNING_KEY;
+    delete env.JOBPILOT_AGENT_TOKEN;
     const child = spawn(spec.command, spec.argv, {
       cwd: safeWorkspace,
       env,
@@ -255,7 +266,13 @@ export interface HardenedTurnOptions {
   sessionFile: string;
   message: string;
   systemContext: string;
+  skillText?: string;
   allowedTools?: readonly string[];
+  jobpilotApiUrl?: string;
+  jobpilotToken?: string;
+  maxToolCalls?: number;
+  maxTokensPerTurn?: number;
+  untrustedTrigger?: boolean;
   piBin?: string;
   extensionPath?: string;
   signal?: AbortSignal;
@@ -267,9 +284,12 @@ export async function runHardenedPiTurn(options: HardenedTurnOptions): Promise<s
   const piBin = resolvePiCliPath(options.piBin);
   const extensionPath = options.extensionPath ?? resolveHardenedExtensionPath();
   const allowedTools = [...(options.allowedTools ?? [])];
+  const maxToolCalls = Math.max(1, Math.min(50, Math.floor(options.maxToolCalls ?? 12)));
+  const maxTokensPerTurn = Math.max(1000, Math.floor(options.maxTokensPerTurn ?? 60_000));
   const args = buildHardenedPiArgs({
     extensionPath,
     sessionFile: options.sessionFile,
+    allowedTools,
   });
   const spec = buildSpawnSpec(piBin, args);
 
@@ -278,10 +298,18 @@ export async function runHardenedPiTurn(options: HardenedTurnOptions): Promise<s
       ...process.env,
       INKBOX_PI_HARDENED_TURN: JSON.stringify({
         context: options.systemContext,
+        skillText: options.skillText ?? '',
         allowedToolNames: allowedTools,
+        jobpilotApiUrl: options.jobpilotApiUrl ?? '',
+        jobpilotToken: options.jobpilotToken ?? '',
+        maxToolCalls,
+        untrustedTrigger: Boolean(options.untrustedTrigger),
       }),
     };
     delete env.INKBOX_PI_SELF_CHECK;
+    delete env.INKBOX_API_KEY;
+    delete env.INKBOX_SIGNING_KEY;
+    delete env.JOBPILOT_AGENT_TOKEN;
 
     const child = spawn(spec.command, spec.argv, {
       cwd: safeWorkspace,
@@ -304,8 +332,12 @@ export async function runHardenedPiTurn(options: HardenedTurnOptions): Promise<s
       role?: string;
       stopReason?: string;
       errorMessage?: string;
+      usage?: { input?: number; output?: number; totalTokens?: number };
       content?: Array<{ type?: string; text?: string }>;
     } | null = null;
+    let totalTokensUsed = 0;
+    const toolCallsExecuted: string[] = [];
+    let budgetStopReason: string | null = null;
     let turnFailure: Error | null = null;
     let killer: ReturnType<typeof setTimeout> | undefined;
 
@@ -314,10 +346,15 @@ export async function runHardenedPiTurn(options: HardenedTurnOptions): Promise<s
       killer ??= setTimeout(() => child.kill('SIGKILL'), 3_000);
     };
 
+    const timeoutMs = options.timeoutMs ?? DEFAULT_TURN_TIMEOUT_MS;
     const timer = setTimeout(() => {
-      turnFailure = new Error('MyPiAgent turn timed out.');
+      if (toolCallsExecuted.length > 0) {
+        budgetStopReason = `turn time budget reached (${Math.round(timeoutMs / 1000)}s)`;
+      } else {
+        turnFailure = new Error('MyPiAgent turn timed out.');
+      }
       stopChild();
-    }, options.timeoutMs ?? DEFAULT_TURN_TIMEOUT_MS);
+    }, timeoutMs);
 
     const onAbort = () => {
       turnFailure = new Error('MyPiAgent turn aborted by /stop.');
@@ -358,6 +395,7 @@ export async function runHardenedPiTurn(options: HardenedTurnOptions): Promise<s
         id?: string;
         command?: string;
         success?: boolean;
+        toolName?: string;
         data?: { disposition?: string };
         error?: string;
         message?: typeof finalAssistant;
@@ -377,10 +415,28 @@ export async function runHardenedPiTurn(options: HardenedTurnOptions): Promise<s
           return;
         }
         accepted = true;
+      } else if (event.type === 'tool_execution_start' && typeof event.toolName === 'string') {
+        toolCallsExecuted.push(event.toolName);
       } else if (event.type === 'agent_settled') {
         settled = true;
-      } else if (event.type === 'message_end' && event.message?.role === 'assistant') {
-        finalAssistant = event.message;
+      } else if (event.type === 'message_end' && event.message) {
+        const usage = event.message.usage;
+        const msgTokens =
+          typeof usage?.totalTokens === 'number'
+            ? usage.totalTokens
+            : (typeof usage?.input === 'number' ? usage.input : 0) +
+              (typeof usage?.output === 'number' ? usage.output : 0);
+        if (Number.isFinite(msgTokens) && msgTokens > 0) {
+          totalTokensUsed += msgTokens;
+        }
+        if (event.message.role === 'assistant') {
+          finalAssistant = event.message;
+        }
+        if (totalTokensUsed > maxTokensPerTurn && !budgetStopReason) {
+          budgetStopReason = `token budget reached (${totalTokensUsed}/${maxTokensPerTurn} tokens)`;
+          stopChild();
+          return;
+        }
       }
 
       if (accepted && settled && !child.stdin.writableEnded) {
@@ -420,6 +476,25 @@ export async function runHardenedPiTurn(options: HardenedTurnOptions): Promise<s
       try {
         if (turnFailure) throw turnFailure;
         handleLine(stdoutBuf + decoder.end());
+        const extractAssistantText = () =>
+          (finalAssistant?.content ?? [])
+            .filter((b) => b.type === 'text' && typeof b.text === 'string')
+            .map((b) => b.text!)
+            .join('')
+            .trim();
+        if (budgetStopReason) {
+          const partial = extractAssistantText();
+          const stepsDone = toolCallsExecuted.length > 0 ? toolCallsExecuted.join(', ') : 'none';
+          const summary = [
+            `Stopped cleanly: ${budgetStopReason}.`,
+            `Tools completed (${toolCallsExecuted.length}): ${stepsDone}.`,
+            partial || 'Remaining work can be continued in your next message.',
+          ]
+            .filter(Boolean)
+            .join('\n');
+          resolve(summary);
+          return;
+        }
         if (!accepted || !settled) {
           throw new Error(
             `Pi turn ended incomplete (exit=${String(code)}, stderr=${stderrBuf.trim()})`,
@@ -433,11 +508,7 @@ export async function runHardenedPiTurn(options: HardenedTurnOptions): Promise<s
             `Pi turn failed (exit=${String(code)}, stopReason=${finalAssistant?.stopReason})`,
           );
         }
-        const reply = (finalAssistant.content ?? [])
-          .filter((b) => b.type === 'text' && typeof b.text === 'string')
-          .map((b) => b.text!)
-          .join('')
-          .trim();
+        const reply = extractAssistantText();
         resolve(reply || 'Done.');
       } catch (err) {
         reject(err instanceof Error ? err : new Error(String(err)));

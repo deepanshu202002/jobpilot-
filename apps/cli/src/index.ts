@@ -19,6 +19,7 @@ import {
   startServer,
 } from '@jobpilot/server';
 import { runEvalSuite } from '@jobpilot/tailor';
+import { runAgentDoctorChecks } from './agent-doctor.js';
 
 export function buildCli(): Command {
   const program = new Command();
@@ -93,7 +94,11 @@ export function buildCli(): Command {
       '--llm',
       'Run DNS, TCP, TLS, and authenticated diagnostics for every enabled LLM provider',
     )
-    .action(async (opts: { sources?: boolean; llm?: boolean }) => {
+    .option(
+      '--agent',
+      'Check MyPiAgent hardened self-check, backend service token, and planner multi-tool calling capability',
+    )
+    .action(async (opts: { sources?: boolean; llm?: boolean; agent?: boolean }) => {
       const config = loadConfig();
       const checks: Array<{ name: string; ok: boolean; fail?: boolean; detail: string }> = [];
 
@@ -305,6 +310,18 @@ export function buildCli(): Command {
               });
             }
           }
+        }
+
+        if (opts.agent) {
+          const allProviders = ctx.repos.providers.list();
+          const hasConfiguredLlmKey = allProviders.some(
+            (p) => p.enabled && Boolean(resolveProviderApiKey(p, ctx.vault, ctx.repos.settings)),
+          );
+          const agentChecks = await runAgentDoctorChecks({
+            llm: ctx.llm,
+            hasConfiguredLlmKey,
+          });
+          checks.push(...agentChecks);
         }
       } finally {
         ctx.dbHandle.close();
