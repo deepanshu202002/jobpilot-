@@ -165,6 +165,7 @@ export const MAX_DAILY_PROACTIVE_CAP = 24;
 export const APPROVAL_KINDS = [
   'application',
   'outreach',
+  'tailor_documents',
   'fact_confirm',
   'resume_update',
   'settings_change',

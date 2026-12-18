@@ -80,10 +80,31 @@ export class ApprovalRepository {
       actionPayload: Record<string, unknown>;
       renderedSummary: string;
       ttlSeconds?: number;
+      codeFormat?: 'jp_hex' | 'short_numeric';
     },
   ): { approval: Approval; code: string; actionHash: string } {
     const actionHash = stableJsonHash(params.actionPayload);
-    const rawCode = `JP-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+    let rawCode: string;
+    if (params.codeFormat === 'short_numeric') {
+      // Pick a 4-digit numeric code not colliding with any currently pending confirmation hash
+      const pendingHashes = new Set(
+        this.db
+          .select({ confirmationCodeHash: approvals.confirmationCodeHash })
+          .from(approvals)
+          .where(eq(approvals.status, 'pending'))
+          .all()
+          .map((r) => r.confirmationCodeHash)
+          .filter((h): h is string => Boolean(h)),
+      );
+      let candidate = String(crypto.randomInt(1000, 10_000));
+      for (let i = 0; i < 20; i++) {
+        if (!pendingHashes.has(hashAgentSecret(candidate))) break;
+        candidate = String(crypto.randomInt(1000, 10_000));
+      }
+      rawCode = candidate;
+    } else {
+      rawCode = `JP-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+    }
     const confirmationCodeHash = hashAgentSecret(rawCode);
     const codeExpiresAt = new Date(Date.now() + (params.ttlSeconds ?? 900) * 1000).toISOString();
 

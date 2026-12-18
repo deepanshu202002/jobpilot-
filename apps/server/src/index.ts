@@ -6,6 +6,7 @@ import { createApp } from './app.js';
 import { createServerContext } from './context.js';
 
 export * from './app.js';
+export * from './agent-auth.js';
 export * from './auth.js';
 export * from './context.js';
 export * from './middleware.js';

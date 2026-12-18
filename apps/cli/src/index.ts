@@ -15,6 +15,7 @@ import { runScoringEvalSuite } from '@jobpilot/matching';
 import {
   createServerContext,
   ensurePasscodeInitialized,
+  provisionHumanDecisionCredential,
   resetPasscode,
   startServer,
 } from '@jobpilot/server';
@@ -381,6 +382,7 @@ export function buildCli(): Command {
         const apiUrl = opts.apiUrl || `http://${config.host}:${config.port}`;
         const linked = linkMyPiAgentConfig({
           createToken: (input) => ctx.repos.agent.createToken(input),
+          createHumanCredential: () => provisionHumanDecisionCredential(ctx.repos.settings),
           apiUrl,
           label: opts.label,
           scopes,

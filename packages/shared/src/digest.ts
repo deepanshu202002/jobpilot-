@@ -1,5 +1,9 @@
 import { z } from 'zod';
-import { cleanJobFieldText, formatFriendlyPostedDate } from './job-normalization.js';
+import {
+  canonicalizeJobUrl,
+  cleanJobFieldText,
+  formatFriendlyPostedDate,
+} from './job-normalization.js';
 
 export const RAW_UUID_RE = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
 
@@ -271,4 +275,207 @@ export function computeFriendlyDigestPostedLabel(
   nowMs?: number,
 ): string {
   return formatFriendlyPostedDate(postedAt, sourcePostedText, timeZone, nowMs);
+}
+
+export interface JobDetailCardData {
+  itemNumber?: number | null;
+  title: string;
+  company: string;
+  location: string;
+  workType: string;
+  postedFriendly: string;
+  source: string;
+  score: number | null;
+  band?: string | null;
+  reasons: readonly string[];
+  matchesLine: string;
+  missingLine: string;
+  resumeName: string;
+  url: string;
+}
+
+/**
+ * Renders a concise plain-text Details card for a single job (one message per job).
+ */
+export function renderJobDetailCard(card: JobDetailCardData): string {
+  const cleanTitle = cleanJobFieldText(card.title, 'title') || card.title;
+  const cleanCompany = cleanJobFieldText(card.company, 'company') || card.company;
+  const cleanLocation = cleanJobFieldText(card.location, 'location') || 'See posting';
+  const refPrefix = card.itemNumber ? `${card.itemNumber}. ` : '';
+  const scoreStr =
+    card.score !== null
+      ? `${Math.round(card.score)}/100${card.band ? ` (${card.band})` : ''}`
+      : 'unscored';
+  const topReasons = card.reasons
+    .map((r) => cleanJobFieldText(r, 'snippet'))
+    .filter(Boolean)
+    .slice(0, 3);
+  const nextStepHint = card.itemNumber
+    ? `Next: "apply to ${card.itemNumber}", "tailor ${card.itemNumber}", or "skip ${card.itemNumber}"`
+    : 'Next: Open Dashboard Approvals or ask to tailor/apply.';
+
+  const lines = [
+    `${refPrefix}${cleanTitle} - ${cleanCompany}`,
+    `${cleanLocation} (${card.workType}) | ${card.postedFriendly} | ${card.source}`,
+    `Score: ${scoreStr}`,
+    topReasons.length > 0 ? `Why: ${truncateClean(topReasons.join('; '), 220)}` : '',
+    `Matches: ${truncateClean(card.matchesLine || 'Relevant role alignment', 180)}`,
+    `Missing: ${truncateClean(card.missingLine || 'None noted', 180)}`,
+    `Resume: ${truncateClean(card.resumeName || 'Default Resume', 80)}`,
+    `Link: ${card.url}`,
+    nextStepHint,
+  ].filter(Boolean);
+
+  return sanitizePlainPhoneText(lines.join('\n'));
+}
+
+export interface GroundingContext {
+  allowedUrls: readonly string[];
+  allowedNumbers: readonly string[];
+  allowedTitles?: readonly string[];
+}
+
+export interface OutgoingVerificationResult {
+  ok: boolean;
+  violations: string[];
+  foundUrls: string[];
+  unverifiedUrls: string[];
+  unverifiedNumbers: string[];
+}
+
+const EXTRACT_URL_RE = /https?:\/\/[^\s<>()]+/gi;
+const EXTRACT_NUMBER_RE = /\b\d+(?:\.\d+)?\b/g;
+
+/**
+ * Extracts grounded numbers, canonical URLs, and cleaned titles from arbitrary backend JSON payloads
+ * so post-generation verification proves the agent did not invent counts, scores, or links.
+ */
+export function collectGroundingFromBackendPayloads(
+  payloads: readonly unknown[],
+): GroundingContext {
+  const urls = new Set<string>();
+  const numbers = new Set<string>(['1', '2', '3', '4', '5', '15']);
+  const titles = new Set<string>();
+
+  const walk = (node: unknown, keyHint?: string): void => {
+    if (node === null || node === undefined) return;
+    if (typeof node === 'number' && Number.isFinite(node)) {
+      numbers.add(String(node));
+      numbers.add(String(Math.round(node)));
+      return;
+    }
+    if (typeof node === 'string') {
+      const urlMatches = node.match(EXTRACT_URL_RE);
+      if (urlMatches) {
+        for (const raw of urlMatches) {
+          const cleaned = raw.replace(/[.,;:!?)\]]+$/, '');
+          urls.add(canonicalizeJobUrl(cleaned).toLowerCase());
+          urls.add(cleaned.toLowerCase());
+        }
+      }
+      const numMatches = node.match(EXTRACT_NUMBER_RE);
+      if (numMatches) {
+        for (const n of numMatches) numbers.add(n);
+      }
+      if (keyHint && /title/i.test(keyHint)) {
+        const cleanTitle = cleanJobFieldText(node, 'title');
+        if (cleanTitle) titles.add(cleanTitle.toLowerCase());
+      }
+      return;
+    }
+    if (Array.isArray(node)) {
+      for (const item of node) walk(item, keyHint);
+      return;
+    }
+    if (typeof node === 'object') {
+      for (const [k, v] of Object.entries(node as Record<string, unknown>)) {
+        walk(v, k);
+      }
+    }
+  };
+
+  for (const p of payloads) {
+    walk(p);
+  }
+
+  return {
+    allowedUrls: Array.from(urls),
+    allowedNumbers: Array.from(numbers),
+    allowedTitles: Array.from(titles),
+  };
+}
+
+/**
+ * Post-generation verifier: proves every URL, multi-digit/metric number, and lack of raw UUIDs
+ * matches the backend tool results that produced the message.
+ */
+export function verifyOutgoingReply(
+  text: string,
+  grounding: GroundingContext,
+): OutgoingVerificationResult {
+  const violations: string[] = [];
+  if (containsRawUuid(text)) {
+    violations.push('raw_uuid_leaked');
+  }
+
+  const allowedUrlSet = new Set(
+    grounding.allowedUrls.flatMap((u) => [u.toLowerCase(), canonicalizeJobUrl(u).toLowerCase()]),
+  );
+  const foundUrls: string[] = [];
+  const unverifiedUrls: string[] = [];
+  for (const rawMatch of text.match(EXTRACT_URL_RE) ?? []) {
+    const cleaned = rawMatch.replace(/[.,;:!?)\]]+$/, '');
+    foundUrls.push(cleaned);
+    const norm = canonicalizeJobUrl(cleaned).toLowerCase();
+    if (!allowedUrlSet.has(cleaned.toLowerCase()) && !allowedUrlSet.has(norm)) {
+      unverifiedUrls.push(cleaned);
+      violations.push(`unverified_url:${cleaned}`);
+    }
+  }
+
+  const allowedNumSet = new Set(grounding.allowedNumbers);
+  const unverifiedNumbers: string[] = [];
+  // Strip verified URLs before checking numeric tokens so query/path IDs inside verified URLs don't trigger false positives
+  let textWithoutUrls = text;
+  for (const u of foundUrls) {
+    textWithoutUrls = textWithoutUrls.split(u).join(' ');
+  }
+  const numMatches = textWithoutUrls.match(EXTRACT_NUMBER_RE) ?? [];
+  for (const num of numMatches) {
+    const numeric = Number(num);
+    // Allow tiny conversational list ordinals 1..10 cleanly; verify all scores, counts, years, codes
+    if (numeric <= 10 && !num.includes('.')) continue;
+    if (!allowedNumSet.has(num)) {
+      unverifiedNumbers.push(num);
+      violations.push(`unverified_number:${num}`);
+    }
+  }
+
+  if (grounding.allowedTitles && grounding.allowedTitles.length > 0) {
+    const allowedSet = new Set(grounding.allowedTitles.map((t) => t.toLowerCase()));
+    const titleLineRe = /^\d+\.\s+(.+?)\s+-\s+/gm;
+    let m: RegExpExecArray | null;
+    while ((m = titleLineRe.exec(text)) !== null) {
+      const mentioned = cleanJobFieldText(m[1] ?? '', 'title')
+        .replace(/\.\.\.$/, '')
+        .trim()
+        .toLowerCase();
+      if (
+        mentioned.length >= 3 &&
+        !Array.from(allowedSet).some(
+          (t) => t === mentioned || t.startsWith(mentioned) || mentioned.startsWith(t),
+        )
+      ) {
+        violations.push(`unverified_title:${mentioned}`);
+      }
+    }
+  }
+
+  return {
+    ok: violations.length === 0,
+    violations,
+    foundUrls,
+    unverifiedUrls,
+    unverifiedNumbers,
+  };
 }

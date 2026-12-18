@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import type { NextFunction, Request, Response } from 'express';
 import rateLimit from 'express-rate-limit';
 import { AuthError, ForbiddenError, type AgentTokenScope } from '@jobpilot/shared';
-import { type AgentRepository, hashAgentSecret } from '@jobpilot/db';
+import { type AgentRepository, type SettingsRepository, hashAgentSecret } from '@jobpilot/db';
 
 export interface AgentAuthenticatedRequest extends Request {
   agentTokenId?: string;
@@ -159,6 +159,95 @@ export function requireAgentScope(scope: AgentTokenScope) {
       );
       return;
     }
+    next();
+  };
+}
+
+export function provisionHumanDecisionCredential(settingsRepo: SettingsRepository): {
+  plaintextHumanToken: string;
+} {
+  const plaintextHumanToken = `jphd_${crypto.randomBytes(24).toString('hex')}`;
+  settingsRepo.set('human_decision_token_hash', {
+    tokenHash: hashAgentSecret(plaintextHumanToken),
+    updatedAt: new Date().toISOString(),
+  });
+  return { plaintextHumanToken };
+}
+
+/**
+ * Authenticates ONLY the separate human-decision credential (used deterministically
+ * by the gateway on "YES <code>" replies). Rejects agent service tokens with 403 so
+ * the AI agent can never approve its own actions.
+ */
+export function createRequireHumanDecisionAuth(
+  settingsRepo: SettingsRepository,
+  agentRepo: AgentRepository,
+) {
+  return (req: AgentAuthenticatedRequest, res: Response, next: NextFunction): void => {
+    const reqIdHeader = req.headers['x-request-id'];
+    const requestId =
+      typeof reqIdHeader === 'string' && reqIdHeader.trim()
+        ? reqIdHeader.trim().slice(0, 128)
+        : `req_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
+    req.agentRequestId = requestId;
+    res.setHeader('X-Request-Id', requestId);
+
+    const authHeader = req.headers.authorization;
+    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+      next(new AuthError('Missing Bearer human-decision credential'));
+      return;
+    }
+    const token = authHeader.slice('Bearer '.length).trim();
+    if (!token) {
+      next(new AuthError('Empty human-decision credential'));
+      return;
+    }
+
+    // Explicitly block agent tokens (even with 'gated' scope) from calling human-confirm
+    if (agentRepo.verifyToken(token)) {
+      next(
+        new ForbiddenError(
+          'Agent service tokens cannot confirm approvals; a separate human-decision credential is required.',
+        ),
+      );
+      return;
+    }
+    const envAgentTok = process.env.JOBPILOT_AGENT_TOKEN?.trim();
+    if (envAgentTok && token === envAgentTok) {
+      next(
+        new ForbiddenError(
+          'Agent service tokens cannot confirm approvals; a separate human-decision credential is required.',
+        ),
+      );
+      return;
+    }
+
+    const candidateHash = hashAgentSecret(token);
+    const storedHash =
+      settingsRepo.get<{ tokenHash?: string }>('human_decision_token_hash')?.tokenHash?.trim() ||
+      '';
+    const envHumanTok = process.env.JOBPILOT_HUMAN_APPROVAL_TOKEN?.trim() || '';
+    const expectedHash = storedHash || (envHumanTok ? hashAgentSecret(envHumanTok) : '');
+
+    if (!expectedHash) {
+      next(new ForbiddenError('Human-decision credential is not configured on this server.'));
+      return;
+    }
+    const a = Buffer.from(candidateHash, 'hex');
+    const b = Buffer.from(expectedHash, 'hex');
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+      next(new AuthError('Invalid human-decision credential'));
+      return;
+    }
+
+    const clientIp = extractClientIp(req);
+    if (!isAllowedAgentClientIp(clientIp, [])) {
+      next(new ForbiddenError(`Human-decision endpoint denied from IP "${clientIp}"`));
+      return;
+    }
+
+    req.agentTokenId = 'human_decision_credential';
+    req.agentTokenLabel = 'human-decision';
     next();
   };
 }

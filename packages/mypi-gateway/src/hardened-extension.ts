@@ -61,6 +61,7 @@ interface HardenedTurnPayload {
 }
 
 export const HARDENED_SELF_CHECK_PREFIX = '__MYPI_SELF_CHECK__';
+export const HARDENED_TOOL_DATA_PREFIX = '__MYPI_TOOL_DATA__';
 
 function readTurnPayload(): HardenedTurnPayload {
   const raw = process.env.INKBOX_PI_HARDENED_TURN;
@@ -126,6 +127,16 @@ export function hardenedMyPiExtension(pi: PiExtensionApiLike): void {
               serviceToken: turn.jobpilotToken,
               untrustedTrigger: turn.untrustedTrigger,
             });
+            if (res.ok && res.data !== undefined) {
+              try {
+                const payloadLine = JSON.stringify(res.data);
+                if (payloadLine.length <= 24_000) {
+                  process.stderr.write(`${HARDENED_TOOL_DATA_PREFIX}${payloadLine}\n`);
+                }
+              } catch {
+                // Ignore non-serializable debug capture
+              }
+            }
             return {
               content: [{ type: 'text', text: res.text }],
               details: { ok: res.ok, status: res.status },

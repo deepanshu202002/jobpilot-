@@ -220,6 +220,7 @@ export function linkMyPiAgentConfig(params: {
     record: { id: string; label: string; scopes: string[] };
     plaintextToken: string;
   };
+  createHumanCredential?: () => { plaintextHumanToken: string };
   apiUrl: string;
   scopes?: Array<'read' | 'write' | 'gated'>;
   label?: string;
@@ -230,6 +231,7 @@ export function linkMyPiAgentConfig(params: {
   label: string;
   scopes: string[];
   apiUrl: string;
+  hasHumanCredential: boolean;
 } {
   const scopes = params.scopes ?? ['read', 'write', 'gated'];
   const label = params.label?.trim() || 'mypiagent';
@@ -249,10 +251,14 @@ export function linkMyPiAgentConfig(params: {
   }
 
   const { record, plaintextToken } = params.createToken({ label, scopes });
+  const human = params.createHumanCredential?.();
   const next = {
     ...existing,
     jobpilotApiUrl: apiUrl,
     jobpilotToken: plaintextToken,
+    ...(human?.plaintextHumanToken
+      ? { jobpilotHumanApprovalToken: human.plaintextHumanToken }
+      : {}),
   };
   fs.writeFileSync(configPath, `${JSON.stringify(next, null, 2)}\n`, {
     encoding: 'utf8',
@@ -265,5 +271,6 @@ export function linkMyPiAgentConfig(params: {
     label: record.label,
     scopes: record.scopes,
     apiUrl,
+    hasHumanCredential: Boolean(human?.plaintextHumanToken || existing.jobpilotHumanApprovalToken),
   };
 }

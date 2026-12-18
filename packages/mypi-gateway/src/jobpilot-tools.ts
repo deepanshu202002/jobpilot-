@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { z } from 'zod';
 
 export const JOBPILOT_READ_TOOLS = [
+  'get_digest_items',
   'search_jobs',
   'get_jobs',
   'get_job',
@@ -21,6 +22,9 @@ export const JOBPILOT_WRITE_TOOLS = [
   'stop_scraping',
   'match_jobs_with_cv',
   'save_job',
+  'skip_job',
+  'update_search_filter',
+  'tailor_documents',
   'prepare_application',
   'prepare_outreach_email',
   'track_application',
@@ -116,6 +120,59 @@ function toQueryStrings(input: Record<string, unknown>): Record<string, string> 
 }
 
 export const JOBPILOT_TOOL_SPECS: readonly JobPilotToolSpec[] = [
+  {
+    name: 'get_digest_items',
+    label: 'Get Digest Items & Details Cards',
+    description:
+      'Read numbered items (1, 2, 3...) from the latest digest, filter by remote/role/company, show more pages (offset), view match explanations (view="why"), or render backend-grounded plain-text Details cards (view="cards", max 3 per reply unless allowMore=true).',
+    scope: 'read',
+    timeoutMs: 10_000,
+    parameters: {
+      type: 'object',
+      properties: {
+        itemNumbers: {
+          type: 'string',
+          description: 'Comma-separated item numbers like "1,2" or "3"',
+        },
+        onlyRemote: { type: 'boolean', description: 'Filter remote jobs only' },
+        role: { type: 'string', description: 'Filter by role title or family (e.g. AI Engineer)' },
+        company: { type: 'string', description: 'Filter by company name' },
+        offset: { type: 'number', description: 'Pagination offset (e.g. 5 for "show more")' },
+        limit: { type: 'number', description: 'Max items (default 5, max 10)' },
+        view: {
+          type: 'string',
+          enum: ['list', 'cards', 'why'],
+          description:
+            'list for compact picks, cards for full Details cards, why for match explanation',
+        },
+        allowMore: {
+          type: 'boolean',
+          description: 'Set true only if user explicitly asked for >3 Details cards',
+        },
+      },
+    },
+    inputSchema: z.object({
+      itemNumbers: z.union([z.string(), z.array(z.number())]).optional(),
+      onlyRemote: z.boolean().optional(),
+      role: z.string().optional(),
+      company: z.string().optional(),
+      offset: z.number().int().min(0).optional(),
+      limit: z.number().int().min(1).max(10).optional(),
+      view: z.enum(['list', 'cards', 'why']).optional(),
+      allowMore: z.boolean().optional(),
+    }),
+    buildRequest: (input) => {
+      const q = { ...input };
+      if (Array.isArray(q.itemNumbers)) {
+        q.itemNumbers = q.itemNumbers.join(',');
+      }
+      return {
+        method: 'GET',
+        path: '/api/agent/digest/items',
+        query: toQueryStrings(q),
+      };
+    },
+  },
   {
     name: 'search_jobs',
     label: 'Search Jobs',
@@ -394,26 +451,111 @@ export const JOBPILOT_TOOL_SPECS: readonly JobPilotToolSpec[] = [
     }),
   },
   {
+    name: 'skip_job',
+    label: 'Skip or Undo Skip Job',
+    description: 'Skip a digest item number ("4") or jobRef (or pass undo=true to restore it).',
+    scope: 'write',
+    timeoutMs: 10_000,
+    parameters: {
+      type: 'object',
+      properties: {
+        ref: { type: 'string', description: 'Digest item number like "4" or job shortRef' },
+        undo: { type: 'boolean', description: 'Set true to restore a previously skipped job' },
+      },
+      required: ['ref'],
+    },
+    inputSchema: z.object({
+      ref: z.union([z.string().min(1), z.number().int().positive()]),
+      undo: z.boolean().optional(),
+    }),
+    buildRequest: (input) => ({
+      method: 'POST',
+      path: `/api/agent/jobs/${encodeURIComponent(String(input.ref))}/skip`,
+      body: { undo: Boolean(input.undo) },
+    }),
+  },
+  {
+    name: 'update_search_filter',
+    label: 'Update or Undo Search Filter',
+    description:
+      'Update low-risk search filters (remotePreference, locations, maxJobAgeDays) with read-back, or pass undo=true to revert.',
+    scope: 'write',
+    timeoutMs: 10_000,
+    parameters: {
+      type: 'object',
+      properties: {
+        remotePreference: { type: 'string', enum: ['any', 'remote_only', 'hybrid', 'onsite'] },
+        locations: { type: 'array', items: { type: 'string' } },
+        maxJobAgeDays: { type: 'number' },
+        undo: { type: 'boolean' },
+      },
+    },
+    inputSchema: z.object({
+      remotePreference: z.enum(['any', 'remote_only', 'hybrid', 'onsite']).optional(),
+      locations: z.array(z.string()).optional(),
+      maxJobAgeDays: z.number().int().min(1).max(365).nullable().optional(),
+      undo: z.boolean().optional(),
+    }),
+    buildRequest: (input) => ({
+      method: 'POST',
+      path: '/api/agent/preferences/filter',
+      body: input,
+    }),
+  },
+  {
+    name: 'tailor_documents',
+    label: 'Prepare Resume Tailoring (Confirmation)',
+    description:
+      'Queue tailored resume generation for specific digest itemNumbers (e.g. [1, 2]) and send a short YES confirmation code to the user.',
+    scope: 'write',
+    timeoutMs: 15_000,
+    parameters: {
+      type: 'object',
+      properties: {
+        itemNumbers: {
+          type: 'array',
+          items: { type: 'number' },
+          description: 'Digest numbers like [1, 2]',
+        },
+        jobRef: { type: 'string', description: 'Optional job shortRef' },
+      },
+    },
+    inputSchema: z.object({
+      itemNumbers: z.array(z.number().int().positive()).max(5).optional(),
+      jobRef: z.string().min(1).optional(),
+    }),
+    buildRequest: (input) => ({
+      method: 'POST',
+      path: '/api/agent/tailor/prepare',
+      body: input,
+    }),
+  },
+  {
     name: 'prepare_application',
     label: 'Prepare Application',
     description:
-      'Tailor CV with fact validator and queue a single-use approval code delivered directly to the user.',
+      'Tailor CV with fact validator for itemNumber (e.g. 1 from latest digest) or jobRef and send a short YES 4-digit confirmation prompt directly to the user.',
     scope: 'write',
     timeoutMs: 30_000,
     parameters: {
       type: 'object',
       properties: {
-        jobRef: { type: 'string', description: 'Job shortRef or UUID' },
+        itemNumber: { type: 'number', description: 'Item number from the latest digest (e.g. 1)' },
+        jobRef: { type: 'string', description: 'Optional job shortRef or UUID' },
         resumeId: { type: 'string', description: 'Optional resume ID' },
         idempotencyKey: { type: 'string', description: 'Unique idempotency key' },
       },
-      required: ['jobRef'],
     },
-    inputSchema: z.object({
-      jobRef: z.string().min(4),
-      resumeId: z.string().optional(),
-      idempotencyKey: z.string().min(4).optional(),
-    }),
+    inputSchema: z
+      .object({
+        itemNumber: z.number().int().positive().optional(),
+        jobRef: z.string().min(1).optional(),
+        resumeId: z.string().optional(),
+        idempotencyKey: z.string().min(4).optional(),
+      })
+      .refine((v) => v.itemNumber !== undefined || Boolean(v.jobRef), {
+        message: 'Provide itemNumber or jobRef',
+      }),
     buildRequest: (input) => ({
       method: 'POST',
       path: '/api/agent/applications/prepare',
@@ -424,13 +566,14 @@ export const JOBPILOT_TOOL_SPECS: readonly JobPilotToolSpec[] = [
     name: 'prepare_outreach_email',
     label: 'Prepare Outreach Email',
     description:
-      'Draft a fact-grounded outreach email and queue a single-use approval code delivered directly to the user.',
+      'Draft a fact-grounded outreach email for itemNumber or jobRef and send a short YES confirmation prompt directly to the user.',
     scope: 'write',
     timeoutMs: 30_000,
     parameters: {
       type: 'object',
       properties: {
-        jobRef: { type: 'string', description: 'Job shortRef or UUID' },
+        itemNumber: { type: 'number', description: 'Item number from the latest digest (e.g. 1)' },
+        jobRef: { type: 'string', description: 'Optional job shortRef or UUID' },
         contactId: { type: 'string' },
         toEmail: { type: 'string' },
         tone: { type: 'string', enum: ['formal', 'friendly', 'concise'] },
@@ -438,17 +581,21 @@ export const JOBPILOT_TOOL_SPECS: readonly JobPilotToolSpec[] = [
         attachCoverLetter: { type: 'boolean' },
         idempotencyKey: { type: 'string' },
       },
-      required: ['jobRef'],
     },
-    inputSchema: z.object({
-      jobRef: z.string().min(4),
-      contactId: z.string().optional(),
-      toEmail: z.string().email().optional(),
-      tone: z.enum(['formal', 'friendly', 'concise']).optional(),
-      attachResume: z.boolean().optional(),
-      attachCoverLetter: z.boolean().optional(),
-      idempotencyKey: z.string().min(4).optional(),
-    }),
+    inputSchema: z
+      .object({
+        itemNumber: z.number().int().positive().optional(),
+        jobRef: z.string().min(1).optional(),
+        contactId: z.string().optional(),
+        toEmail: z.string().email().optional(),
+        tone: z.enum(['formal', 'friendly', 'concise']).optional(),
+        attachResume: z.boolean().optional(),
+        attachCoverLetter: z.boolean().optional(),
+        idempotencyKey: z.string().min(4).optional(),
+      })
+      .refine((v) => v.itemNumber !== undefined || Boolean(v.jobRef), {
+        message: 'Provide itemNumber or jobRef',
+      }),
     buildRequest: (input) => ({
       method: 'POST',
       path: '/api/agent/outreach/prepare',

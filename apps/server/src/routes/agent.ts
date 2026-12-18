@@ -9,9 +9,13 @@ import {
   ValidationError,
   applicationStatusSchema,
   candidateProfileInsightSchema,
+  collectGroundingFromBackendPayloads,
   compactJobSummarySchema,
+  formatFriendlyPostedDate,
   jobQuerySchema,
+  renderJobDetailCard,
   resolveMatchingThresholds,
+  sanitizePlainPhoneText,
 } from '@jobpilot/shared';
 import { wrapUntrustedData } from '@jobpilot/core';
 import { stableJsonHash } from '@jobpilot/db';
@@ -20,6 +24,8 @@ import { buildIntelligentCandidateProfile } from '@jobpilot/rag';
 import {
   agentApiRateLimiter,
   createRequireAgentAuth,
+  createRequireHumanDecisionAuth,
+  provisionHumanDecisionCredential,
   requireAgentScope,
   type AgentAuthenticatedRequest,
 } from '../agent-auth.js';
@@ -133,17 +139,6 @@ function buildCanonicalApplicationAction(job: Job, tailoredDocId: string | null)
   };
 }
 
-function renderApplicationSummary(
-  action: ReturnType<typeof buildCanonicalApplicationAction>,
-): string {
-  return [
-    `[Approval Needed: Submit Application]`,
-    `Job: ${action.shortRef} — ${action.title} at ${action.company}`,
-    `URL: ${action.url}`,
-    `Tailored Resume Doc: ${action.tailoredDocumentId ?? 'default'}`,
-  ].join('\n');
-}
-
 function buildCanonicalOutreachAction(params: {
   outreachId: string;
   job: Job;
@@ -161,24 +156,6 @@ function buildCanonicalOutreachAction(params: {
     bodyHash: stableJsonHash(params.body),
     attachments: [...params.attachments].sort(),
   };
-}
-
-function renderOutreachSummary(params: {
-  job: Job;
-  toEmail: string;
-  subject: string;
-  body: string;
-  attachments: string[];
-}): string {
-  const excerpt = params.body.replace(/\s+/g, ' ').trim().slice(0, 220);
-  return [
-    `[Approval Needed: Send Email]`,
-    `Job: ${formatShortJobRef(params.job.id)} — ${params.job.title} at ${params.job.company}`,
-    `To: ${params.toEmail}`,
-    `Subject: ${params.subject}`,
-    `Attachments: ${params.attachments.length > 0 ? params.attachments.join(', ') : 'none'}`,
-    `Excerpt: ${excerpt}${params.body.length > 220 ? '...' : ''}`,
-  ].join('\n');
 }
 
 /**
@@ -236,7 +213,159 @@ export function createAgentTokenAdminRouter(ctx: ServerContext): Router {
     res.json({ revoked: true, id });
   });
 
+  router.post('/agent-tokens/human-decision', async (req, res) => {
+    const { plaintextHumanToken } = provisionHumanDecisionCredential(ctx.repos.settings);
+    ctx.auditLogger.registerSecretForRedaction(plaintextHumanToken);
+    await ctx.auditLogger.log({
+      actor: 'user',
+      action: 'human_decision_credential.rotated',
+      target: 'human_decision_token_hash',
+      payload: { source: req.path },
+    });
+    res.status(201).json({
+      plaintextHumanToken,
+      warning: 'Store in gateway config as jobpilotHumanApprovalToken; never give to AI prompts.',
+    });
+  });
+
   return router;
+}
+
+function buildDetailCardForJob(
+  ctx: ServerContext,
+  job: Job,
+  itemNumber?: number | null,
+  postedFriendlyOverride?: string | null,
+): string {
+  const score = ctx.repos.jobs.getLatestScore(job.id);
+  const resumes = ctx.repos.profile.listResumes();
+  const chosenResume =
+    (score?.resumeId ? resumes.find((r) => r.id === score.resumeId) : null) ??
+    resumes.find((r) => r.isDefault) ??
+    resumes[0] ??
+    null;
+
+  const expl = score?.matchExplanation;
+  const reqTable = score?.requirementTable ?? [];
+  const directSkills = expl?.directMatchedSkills?.slice(0, 4) ?? [];
+  const matchedReqs = reqTable
+    .filter((r) => r.status === 'matched')
+    .map((r) => r.requirement)
+    .slice(0, 3);
+  const matchesLine =
+    directSkills.length > 0
+      ? directSkills.join(', ')
+      : matchedReqs.length > 0
+        ? matchedReqs.join(', ')
+        : 'Role alignment noted';
+
+  const missingList =
+    expl?.missingRequirements && expl.missingRequirements.length > 0
+      ? expl.missingRequirements.slice(0, 3)
+      : reqTable
+          .filter((r) => r.status === 'missing')
+          .map((r) => r.requirement)
+          .slice(0, 3);
+  const missingLine = missingList.length > 0 ? missingList.join(', ') : 'None noted';
+
+  const workType = job.remote
+    ? 'Remote'
+    : score?.requirements?.remote === 'hybrid'
+      ? 'Hybrid'
+      : 'On-site';
+
+  const friendlyDate =
+    postedFriendlyOverride || formatFriendlyPostedDate(job.postedAt, job.sourcePostedText);
+
+  return renderJobDetailCard({
+    itemNumber,
+    title: job.title,
+    company: job.company,
+    location: job.location,
+    workType,
+    postedFriendly: friendlyDate,
+    source: job.source,
+    score: score?.score ?? null,
+    band: score?.subScores?.decision ?? null,
+    reasons: score?.reasons ?? [],
+    matchesLine,
+    missingLine,
+    resumeName: chosenResume?.label ?? chosenResume?.filename ?? 'Default Resume',
+    url: job.url,
+  });
+}
+
+function resolveDigestOrJobRef(
+  ctx: ServerContext,
+  ref: { itemNumber?: number; jobRef?: string; digestId?: string },
+):
+  | { ok: true; job: Job; itemNumber: number | null; postedFriendly: string | null }
+  | {
+      ok: false;
+      status: 'no_digest' | 'expired' | 'item_not_found' | 'not_found';
+      clarification: string;
+    } {
+  const numCandidate =
+    ref.itemNumber !== undefined
+      ? ref.itemNumber
+      : ref.jobRef && /^\s*#?(\d{1,3})\s*$/.test(ref.jobRef)
+        ? Number(ref.jobRef.replace(/[^\d]/g, ''))
+        : undefined;
+
+  if (numCandidate !== undefined && Number.isInteger(numCandidate) && numCandidate > 0) {
+    const looked = ctx.repos.digests.resolveItemNumber(numCandidate, { digestId: ref.digestId });
+    if (looked.status === 'no_digest') {
+      return {
+        ok: false,
+        status: 'no_digest',
+        clarification:
+          'You do not have an active job digest yet. Want me to run a quick search or list your recent top matches?',
+      };
+    }
+    if (looked.status === 'expired') {
+      return {
+        ok: false,
+        status: 'expired',
+        clarification:
+          'That digest has expired. Want me to fetch a fresh summary of your latest matches?',
+      };
+    }
+    if (looked.status === 'item_not_found') {
+      return {
+        ok: false,
+        status: 'item_not_found',
+        clarification: `That digest only has ${looked.digest.items.length} numbered items. Which number between 1 and ${looked.digest.items.length} did you mean?`,
+      };
+    }
+    const job = ctx.repos.jobs.getById(looked.item.jobId);
+    if (!job) {
+      return {
+        ok: false,
+        status: 'not_found',
+        clarification:
+          'That job is no longer in your list. Want me to show your current top picks?',
+      };
+    }
+    return {
+      ok: true,
+      job,
+      itemNumber: looked.item.itemNumber,
+      postedFriendly: looked.item.postedFriendly,
+    };
+  }
+
+  if (ref.jobRef) {
+    const job = ctx.repos.jobs.resolveRef(ref.jobRef);
+    if (job) {
+      return { ok: true, job, itemNumber: null, postedFriendly: null };
+    }
+  }
+  return {
+    ok: false,
+    status: 'not_found',
+    clarification:
+      'I could not match that job reference. Which number from the latest digest (e.g. 1 or 2) did you mean?',
+  };
 }
 
 /**
@@ -248,12 +377,358 @@ export function createAgentTokenAdminRouter(ctx: ServerContext): Router {
 export function createAgentApiRouter(ctx: ServerContext): Router {
   const router = Router();
   router.use(agentApiRateLimiter);
+
+  // Separate human-decision confirmation endpoint (REJECTS agent tokens with 403).
+  // Mounted BEFORE createRequireAgentAuth so only JOBPILOT_HUMAN_APPROVAL_TOKEN /
+  // human_decision_token_hash may confirm YES <code> actions.
+  router.post(
+    '/human-confirm',
+    createRequireHumanDecisionAuth(ctx.repos.settings, ctx.repos.agent),
+    async (req: AgentAuthenticatedRequest, res) => {
+      const body = parseBody(
+        z.object({
+          confirmationCode: z.string().min(4).max(32),
+          sender: z.string().optional(),
+          channel: z.string().optional(),
+        }),
+        req.body ?? {},
+      );
+      const check = ctx.repos.approvals.verifyAndConsumeCode({
+        code: body.confirmationCode,
+      });
+      if (!check.ok) {
+        throw new PolicyViolationError(check.message, { reason: check.reason });
+      }
+
+      const approval = check.approval;
+      const payload = check.actionPayload;
+      const kind = approval.kind ?? 'application';
+
+      if (kind === 'application') {
+        const jobId = String(payload.jobId ?? approval.jobId ?? '');
+        const job = ctx.repos.jobs.getById(jobId);
+        if (!job) throw new NotFoundError('Job not found for confirmation');
+        const expectedPayload = buildCanonicalApplicationAction(
+          job,
+          (payload.tailoredDocumentId as string | null | undefined) ?? null,
+        );
+        if (stableJsonHash(expectedPayload) !== approval.actionHash) {
+          throw new PolicyViolationError(
+            'Application details changed after confirmation was requested; approval is void.',
+            { reason: 'hash_mismatch' },
+          );
+        }
+        const existingApp = ctx.repos.applications.getByJobId(job.id);
+        if (existingApp && existingApp.status === 'submitted') {
+          const replyText = sanitizePlainPhoneText(
+            `Already submitted to ${job.company} for ${job.title}.`,
+          );
+          res.json({ ok: true, kind, alreadySubmitted: true, replyText });
+          return;
+        }
+        ctx.repos.jobs.updateStatus(job.id, 'approved');
+        const application = await ctx.applicationRunner.applyToJob(job.id);
+        await ctx.auditLogger.log({
+          actor: 'user',
+          action: 'human_confirm.application',
+          target: job.id,
+          payload: { approvalId: approval.id, status: application.status, mode: application.mode },
+        });
+        const replyText = sanitizePlainPhoneText(
+          application.mode === 'dry_run'
+            ? `Dry-run preview saved for ${job.title} at ${job.company} (not submitted because Live Mode is OFF).`
+            : application.status === 'submitted'
+              ? `Submitted application to ${job.company} for ${job.title}.`
+              : `Application ${application.status} for ${job.title} at ${job.company}: ${application.error ?? 'Check Dashboard Applications.'}`,
+        );
+        res.json({
+          ok: true,
+          kind,
+          status: application.status,
+          mode: application.mode,
+          replyText,
+          groundedData: collectGroundingFromBackendPayloads([job, application]),
+        });
+        return;
+      }
+
+      if (kind === 'outreach') {
+        const outreachId = String(payload.outreachId ?? approval.targetId ?? '');
+        const outreach = ctx.repos.mail.getOutreach(outreachId);
+        if (!outreach) throw new NotFoundError('Outreach draft not found');
+        const job = ctx.repos.jobs.getById(outreach.jobId);
+        if (!job) throw new NotFoundError('Job not found');
+        const expectedPayload = buildCanonicalOutreachAction({
+          outreachId: outreach.id,
+          job,
+          toEmail: outreach.toEmail,
+          subject: outreach.subject,
+          body: outreach.body,
+          attachments: outreach.attachments.map((a) => a.filename),
+        });
+        if (stableJsonHash(expectedPayload) !== approval.actionHash) {
+          throw new PolicyViolationError(
+            'Email draft changed after confirmation was requested; approval is void.',
+            { reason: 'hash_mismatch' },
+          );
+        }
+        await ctx.outreachService.decideOutreach(outreach.id, 'approved');
+        const sent = await ctx.outreachService.sendOutreach(outreach.id);
+        await ctx.auditLogger.log({
+          actor: 'user',
+          action: 'human_confirm.outreach',
+          target: outreach.id,
+          payload: { approvalId: approval.id, status: sent.status },
+        });
+        const replyText = sanitizePlainPhoneText(
+          sent.status === 'sent'
+            ? `Email sent to ${outreach.toEmail} for ${job.title} at ${job.company}.`
+            : `Email ready (${sent.status}) for ${outreach.toEmail} (${job.title} at ${job.company}).`,
+        );
+        res.json({ ok: true, kind, status: sent.status, replyText });
+        return;
+      }
+
+      if (kind === 'tailor_documents') {
+        const jobIds = Array.isArray(payload.jobIds)
+          ? (payload.jobIds as unknown[]).filter((x): x is string => typeof x === 'string')
+          : [];
+        const resumes = ctx.repos.profile.listResumes();
+        const facts = ctx.repos.profile
+          .listFacts(undefined, { confirmedOnly: true })
+          .map(({ embedding: _e, ...rest }) => rest);
+        const profile = ctx.repos.profile.getProfile();
+        let doneCount = 0;
+        const tailoredTitles: string[] = [];
+        for (const jobId of jobIds) {
+          const job = ctx.repos.jobs.getById(jobId);
+          if (!job) continue;
+          const score = ctx.repos.jobs.getLatestScore(job.id);
+          const resume =
+            (score?.resumeId ? resumes.find((r) => r.id === score.resumeId) : null) ??
+            resumes.find((r) => r.isDefault) ??
+            resumes[0];
+          if (!resume) continue;
+          await ctx.tailorService.tailorForJob({ job, resume, profile, allFacts: facts });
+          doneCount += 1;
+          tailoredTitles.push(`${job.title} (${job.company})`);
+        }
+        await ctx.auditLogger.log({
+          actor: 'user',
+          action: 'human_confirm.tailor_documents',
+          target: approval.id,
+          payload: { tailoredCount: doneCount },
+        });
+        const replyText = sanitizePlainPhoneText(
+          `Tailored ${doneCount} resume${doneCount === 1 ? '' : 's'}${tailoredTitles.length > 0 ? `: ${tailoredTitles.join(', ')}` : ''}.`,
+        );
+        res.json({ ok: true, kind, tailoredCount: doneCount, replyText });
+        return;
+      }
+
+      if (kind === 'settings_change') {
+        const patch = (payload.patch ?? {}) as {
+          dryRunDefault?: boolean;
+          autoApplyEnabled?: boolean;
+          linkedinEnabled?: boolean;
+          naukriEnabled?: boolean;
+        };
+        if (patch.linkedinEnabled !== undefined) {
+          ctx.repos.settings.set('linkedin_enabled', { enabled: patch.linkedinEnabled });
+        }
+        if (patch.naukriEnabled !== undefined) {
+          ctx.repos.settings.set('naukri_enabled', { enabled: patch.naukriEnabled });
+        }
+        if (patch.dryRunDefault !== undefined) {
+          ctx.repos.settings.set('dry_run_default', { enabled: patch.dryRunDefault });
+        }
+        if (patch.autoApplyEnabled !== undefined) {
+          ctx.repos.settings.set('auto_apply_enabled', { enabled: patch.autoApplyEnabled });
+        }
+        const replyText = sanitizePlainPhoneText('Updated the requested settings.');
+        res.json({ ok: true, kind, patch, replyText });
+        return;
+      }
+
+      res.json({ ok: true, kind, replyText: sanitizePlainPhoneText('Confirmed action.') });
+    },
+  );
+
   router.use(createRequireAgentAuth(ctx.repos.agent));
   router.use((req, res, next) =>
     req.method === 'GET' ? requireAgentScope('read')(req, res, next) : next(),
   );
 
   // -------------------- READ TOOLS --------------------
+
+  router.get('/digest/items', async (req: AgentAuthenticatedRequest, res) => {
+    const q = parseQuery(
+      z.object({
+        digestId: z.string().optional(),
+        itemNumbers: z.string().optional(),
+        onlyRemote: z.coerce.boolean().optional(),
+        role: z.string().optional(),
+        company: z.string().optional(),
+        offset: z.coerce.number().int().min(0).default(0),
+        limit: z.coerce.number().int().min(1).max(10).default(5),
+        view: z.enum(['cards', 'list', 'why']).default('list'),
+        allowMore: z.coerce.boolean().default(false),
+      }),
+      req.query,
+    );
+
+    const digest = q.digestId
+      ? ctx.repos.digests.getById(q.digestId)
+      : ctx.repos.digests.getLatest({ includeExpired: true });
+
+    if (!digest) {
+      res.json({
+        status: 'no_digest',
+        clarification: 'No digest found yet. Ask me to run a job check or daily summary.',
+        cardsText: [],
+        listText: '',
+        items: [],
+      });
+      return;
+    }
+
+    if (Date.parse(digest.expiresAt) <= Date.now()) {
+      res.json({
+        status: 'expired',
+        digestId: digest.id,
+        clarification:
+          'That digest has expired. Want me to build a fresh digest of your latest matches?',
+        cardsText: [],
+        listText: '',
+        items: [],
+      });
+      return;
+    }
+
+    let items = [...digest.items];
+    if (q.itemNumbers) {
+      const requested = q.itemNumbers
+        .split(/[,\s]+/)
+        .map((s) => Number(s.trim()))
+        .filter((n) => Number.isInteger(n) && n > 0);
+      if (requested.length > 0) {
+        const missingNums = requested.filter((n) => !items.some((i) => i.itemNumber === n));
+        items = requested
+          .map((n) => items.find((i) => i.itemNumber === n))
+          .filter((x): x is NonNullable<typeof x> => Boolean(x));
+        if (items.length === 0) {
+          res.json({
+            status: 'item_not_found',
+            digestId: digest.id,
+            clarification: `That digest only has numbers 1-${digest.items.length}. Which number (${missingNums.join(', ')} unknown) did you want?`,
+            cardsText: [],
+            listText: '',
+            items: [],
+          });
+          return;
+        }
+      }
+    }
+    if (q.onlyRemote) {
+      items = items.filter((i) => i.remote || /\bremote\b/i.test(i.location));
+    }
+    if (q.role && q.role.trim()) {
+      const rolePattern = q.role.trim().toLowerCase();
+      items = items.filter(
+        (i) =>
+          i.title.toLowerCase().includes(rolePattern) ||
+          i.roleFamily.toLowerCase().includes(rolePattern),
+      );
+    }
+    if (q.company && q.company.trim()) {
+      const compPattern = q.company.trim().toLowerCase();
+      items = items.filter((i) => i.company.toLowerCase().includes(compPattern));
+    }
+
+    const totalMatching = items.length;
+    const maxSlice = q.view === 'cards' ? (q.allowMore ? q.limit : Math.min(3, q.limit)) : q.limit;
+    const sliced = items.slice(q.offset, q.offset + maxSlice);
+
+    const cardsText: string[] = [];
+    const whyLines: string[] = [];
+    const listLines: string[] = [];
+    const urls: string[] = [];
+    const titles: string[] = [];
+    const numbers = new Set<string>(['100']);
+
+    for (const item of sliced) {
+      const job = ctx.repos.jobs.getById(item.jobId);
+      if (!job) continue;
+      urls.push(job.url);
+      titles.push(job.title);
+      numbers.add(String(item.itemNumber));
+      if (item.score !== null) numbers.add(String(Math.round(item.score)));
+
+      if (q.view === 'cards') {
+        cardsText.push(buildDetailCardForJob(ctx, job, item.itemNumber, item.postedFriendly));
+      } else if (q.view === 'why') {
+        const sc = ctx.repos.jobs.getLatestScore(job.id);
+        const matched = (sc?.requirementTable ?? [])
+          .filter((r) => r.status === 'matched')
+          .map((r) => r.requirement)
+          .slice(0, 4);
+        const missing = (sc?.requirementTable ?? [])
+          .filter((r) => r.status === 'missing')
+          .map((r) => r.requirement)
+          .slice(0, 3);
+        const caps = sc?.subScores?.capsApplied?.slice(0, 2) ?? [];
+        whyLines.push(
+          sanitizePlainPhoneText(
+            [
+              `${item.itemNumber}. ${job.title} at ${job.company} (Score ${sc?.score ?? 'n/a'}/100)`,
+              matched.length > 0 ? `Matched: ${matched.join(', ')}` : '',
+              missing.length > 0 ? `Missing: ${missing.join(', ')}` : 'Missing: none noted',
+              caps.length > 0 ? `Note: ${caps.join('; ')}` : '',
+            ]
+              .filter(Boolean)
+              .join('\n'),
+          ),
+        );
+      } else {
+        listLines.push(
+          `${item.itemNumber}. ${item.title} - ${item.company}, ${item.remote ? 'Remote' : item.location}, ${item.score ?? 'n/a'}, ${item.postedFriendly}`,
+        );
+      }
+    }
+
+    await auditAgentCall(ctx, req, 'agent_tool.get_digest_items', digest.id, {
+      view: q.view,
+      returned: sliced.length,
+    });
+
+    res.json({
+      status: sliced.length > 0 ? 'ok' : 'empty',
+      digestId: digest.id,
+      totalMatching,
+      returnedCount: sliced.length,
+      truncatedTo3Cards: q.view === 'cards' && !q.allowMore && items.length > 3,
+      items: sliced.map((i) => ({
+        itemNumber: i.itemNumber,
+        title: i.title,
+        company: i.company,
+        location: i.location,
+        remote: i.remote,
+        source: i.source,
+        score: i.score,
+        band: i.band,
+        postedFriendly: i.postedFriendly,
+        url: i.url,
+      })),
+      cardsText,
+      listText: sanitizePlainPhoneText(listLines.join('\n')),
+      whyText: sanitizePlainPhoneText(whyLines.join('\n\n')),
+      groundedData: {
+        urls,
+        titles,
+        numbers: Array.from(numbers),
+      },
+    });
+  });
 
   router.get('/status', async (req: AgentAuthenticatedRequest, res) => {
     const dbOk = ctx.dbHandle.checkIntegrity();
@@ -839,6 +1314,220 @@ export function createAgentApiRouter(ctx: ServerContext): Router {
   );
 
   router.post(
+    '/jobs/:ref/skip',
+    requireAgentScope('write'),
+    async (req: AgentAuthenticatedRequest, res) => {
+      const body = parseBody(
+        z.object({
+          undo: z.boolean().default(false),
+          digestId: z.string().optional(),
+          idempotencyKey: z.string().min(4).optional(),
+        }),
+        req.body ?? {},
+      );
+      const refStr = String(req.params.ref);
+      const resolved = resolveDigestOrJobRef(ctx, { jobRef: refStr, digestId: body.digestId });
+      if (!resolved.ok) {
+        res.status(409).json({ status: resolved.status, clarification: resolved.clarification });
+        return;
+      }
+      const { job, itemNumber } = resolved;
+      const undoKey = `undo_skip:${job.id}`;
+
+      if (body.undo) {
+        const snap = ctx.repos.settings.get<{ previousStatus?: string }>(undoKey);
+        const restoredStatus = (snap?.previousStatus ?? 'scored') as Job['status'];
+        ctx.repos.jobs.updateStatus(job.id, restoredStatus);
+        await auditAgentCall(ctx, req, 'agent_tool.undo_skip_job', job.id, { restoredStatus });
+        res.json({
+          undone: true,
+          itemNumber,
+          restoredStatus,
+          replyText: sanitizePlainPhoneText(
+            `Restored ${itemNumber ? `#${itemNumber}: ` : ''}${job.title} at ${job.company}.`,
+          ),
+        });
+        return;
+      }
+
+      ctx.repos.settings.set(undoKey, {
+        previousStatus: job.status,
+        skippedAt: new Date().toISOString(),
+      });
+      ctx.repos.jobs.updateStatus(job.id, 'skipped');
+      await auditAgentCall(ctx, req, 'agent_tool.skip_job', job.id, { previousStatus: job.status });
+      res.json({
+        skipped: true,
+        itemNumber,
+        previousStatus: job.status,
+        replyText: sanitizePlainPhoneText(
+          `Skipped ${itemNumber ? `#${itemNumber}: ` : ''}${job.title} at ${job.company}. Reply "undo skip ${itemNumber ?? formatShortJobRef(job.id)}" to restore.`,
+        ),
+      });
+    },
+  );
+
+  router.post(
+    '/preferences/filter',
+    requireAgentScope('write'),
+    async (req: AgentAuthenticatedRequest, res) => {
+      const body = parseBody(
+        z.object({
+          remotePreference: z.enum(['any', 'remote_only', 'hybrid', 'onsite']).optional(),
+          locations: z.array(z.string()).optional(),
+          maxJobAgeDays: z.number().int().min(1).max(365).nullable().optional(),
+          undo: z.boolean().default(false),
+        }),
+        req.body ?? {},
+      );
+      const profile = ctx.repos.profile.getProfile();
+      if (!profile) {
+        throw new ValidationError('Create a profile first before updating search filters');
+      }
+      const undoKey = 'undo_search_filter';
+
+      if (body.undo) {
+        const snap = ctx.repos.settings.get<{
+          remotePreference: 'any' | 'remote_only' | 'hybrid' | 'onsite';
+          locations: string[];
+          maxJobAgeDays: number | null;
+        }>(undoKey);
+        if (!snap) {
+          res.json({
+            undone: false,
+            replyText: 'No recent filter change to undo.',
+          });
+          return;
+        }
+        ctx.repos.profile.upsertProfile({
+          ...profile,
+          preferences: {
+            ...profile.preferences,
+            remotePreference: snap.remotePreference,
+            locations: snap.locations,
+            maxJobAgeDays: snap.maxJobAgeDays,
+          },
+        });
+        await auditAgentCall(ctx, req, 'agent_tool.undo_search_filter', 'profile');
+        res.json({
+          undone: true,
+          replyText: sanitizePlainPhoneText(
+            `Reverted search filter (work mode: ${snap.remotePreference}, locations: ${snap.locations.join(', ') || 'any'}).`,
+          ),
+        });
+        return;
+      }
+
+      ctx.repos.settings.set(undoKey, {
+        remotePreference: profile.preferences.remotePreference,
+        locations: profile.preferences.locations,
+        maxJobAgeDays: profile.preferences.maxJobAgeDays,
+      });
+
+      const nextPrefs = {
+        ...profile.preferences,
+        ...(body.remotePreference !== undefined ? { remotePreference: body.remotePreference } : {}),
+        ...(body.locations !== undefined ? { locations: body.locations } : {}),
+        ...(body.maxJobAgeDays !== undefined ? { maxJobAgeDays: body.maxJobAgeDays } : {}),
+      };
+      ctx.repos.profile.upsertProfile({
+        ...profile,
+        preferences: nextPrefs,
+      });
+      await auditAgentCall(ctx, req, 'agent_tool.update_search_filter', 'profile', body);
+      res.json({
+        updated: true,
+        remotePreference: nextPrefs.remotePreference,
+        locations: nextPrefs.locations,
+        maxJobAgeDays: nextPrefs.maxJobAgeDays,
+        replyText: sanitizePlainPhoneText(
+          `Updated filter: work mode=${nextPrefs.remotePreference}, locations=${nextPrefs.locations.join(', ') || 'any'}. Reply "undo filter" to revert.`,
+        ),
+      });
+    },
+  );
+
+  router.post(
+    '/tailor/prepare',
+    requireAgentScope('write'),
+    async (req: AgentAuthenticatedRequest, res) => {
+      const body = parseBody(
+        z.object({
+          itemNumbers: z.array(z.number().int().positive()).max(5).optional(),
+          jobRef: z.string().optional(),
+          digestId: z.string().optional(),
+        }),
+        req.body ?? {},
+      );
+      const targets: Array<{ job: Job; itemNumber: number | null }> = [];
+      if (body.itemNumbers && body.itemNumbers.length > 0) {
+        for (const num of body.itemNumbers) {
+          const r = resolveDigestOrJobRef(ctx, { itemNumber: num, digestId: body.digestId });
+          if (!r.ok) {
+            res.status(409).json({ status: r.status, clarification: r.clarification });
+            return;
+          }
+          targets.push({ job: r.job, itemNumber: r.itemNumber });
+        }
+      } else if (body.jobRef) {
+        const r = resolveDigestOrJobRef(ctx, { jobRef: body.jobRef, digestId: body.digestId });
+        if (!r.ok) {
+          res.status(409).json({ status: r.status, clarification: r.clarification });
+          return;
+        }
+        targets.push({ job: r.job, itemNumber: r.itemNumber });
+      }
+      if (targets.length === 0) {
+        res.status(409).json({
+          status: 'item_not_found',
+          clarification:
+            'Which job numbers from the latest digest would you like tailored (for example "tailor 1 and 2")?',
+        });
+        return;
+      }
+
+      const labelList = targets
+        .map((t) => `${t.itemNumber ? `#${t.itemNumber} ` : ''}${t.job.title} at ${t.job.company}`)
+        .join(', ');
+      const actionPayload = {
+        kind: 'tailor_documents' as const,
+        jobIds: targets.map((t) => t.job.id),
+      };
+      const renderedSummary = sanitizePlainPhoneText(`Tailor tailored resumes for ${labelList}?`);
+      const approval = ctx.repos.approvals.create({
+        jobId: targets[0]!.job.id,
+        kind: 'tailor_documents',
+        targetId: targets.map((t) => t.job.id).join(','),
+        channel: 'agent',
+        actionPayload,
+        renderedSummary,
+      });
+      const issued = ctx.repos.approvals.issueSingleUseCode(approval.id, {
+        actionPayload,
+        renderedSummary,
+        ttlSeconds: 900,
+        codeFormat: 'short_numeric',
+      });
+      const verbatimOutbound = `${renderedSummary} Reply YES ${issued.code} within 15 minutes.`;
+      ctx.repos.agent.enqueueNotification({
+        eventType: 'approval_needed',
+        dedupeKey: `approval_needed:tailor:${issued.approval.id}:${issued.actionHash}`,
+        verbatimText: verbatimOutbound,
+        metadata: { approvalId: issued.approval.id, kind: 'tailor_documents', confirmCode: true },
+      });
+      await auditAgentCall(ctx, req, 'agent_tool.tailor_documents', approval.id, {
+        count: targets.length,
+      });
+      res.json({
+        status: 'pending_confirmation',
+        count: targets.length,
+        renderedSummary,
+        expiresInMinutes: 15,
+      });
+    },
+  );
+
+  router.post(
     '/contacts/discover',
     requireAgentScope('write'),
     async (req: AgentAuthenticatedRequest, res) => {
@@ -873,15 +1562,25 @@ export function createAgentApiRouter(ctx: ServerContext): Router {
     async (req: AgentAuthenticatedRequest, res) => {
       const body = parseBody(
         z.object({
-          jobRef: z.string().min(1),
+          jobRef: z.string().min(1).optional(),
+          itemNumber: z.number().int().positive().optional(),
+          digestId: z.string().optional(),
           resumeId: z.string().optional(),
           idempotencyKey: z.string().min(4).optional(),
         }),
         req.body,
       );
       const key = extractIdempotencyKey(req, body);
-      const job = ctx.repos.jobs.resolveRef(body.jobRef);
-      if (!job) throw new NotFoundError('Job not found');
+      const resolved = resolveDigestOrJobRef(ctx, {
+        itemNumber: body.itemNumber,
+        jobRef: body.jobRef,
+        digestId: body.digestId,
+      });
+      if (!resolved.ok) {
+        res.status(409).json({ status: resolved.status, clarification: resolved.clarification });
+        return;
+      }
+      const { job, itemNumber } = resolved;
 
       const { result, replayed } = await runIdempotent(
         ctx,
@@ -917,21 +1616,30 @@ export function createAgentApiRouter(ctx: ServerContext): Router {
             job,
             score: latestScore,
             resume,
+            notifyChannel: false,
           });
           const actionPayload = buildCanonicalApplicationAction(job, tailored.document.id);
-          const renderedSummary = renderApplicationSummary(actionPayload);
+          const renderedSummary = sanitizePlainPhoneText(
+            `Submit to ${job.company} for ${job.title} with ${resume.label || resume.filename}?`,
+          );
           const issued = ctx.repos.approvals.issueSingleUseCode(approval.id, {
             actionPayload,
             renderedSummary,
+            ttlSeconds: 900,
+            codeFormat: 'short_numeric',
           });
 
-          const verbatimOutbound = `${renderedSummary}\nReply with code ${issued.code} (or approve in Dashboard) to submit.`;
-          await ctx.approvalManager.notify(verbatimOutbound);
+          const verbatimOutbound = `${renderedSummary} Reply YES ${issued.code} within 15 minutes.`;
           ctx.repos.agent.enqueueNotification({
             eventType: 'approval_needed',
             dedupeKey: `approval_needed:${issued.approval.id}:${issued.actionHash}`,
             verbatimText: verbatimOutbound,
-            metadata: { approvalId: issued.approval.id, kind: 'application', jobId: job.id },
+            metadata: {
+              approvalId: issued.approval.id,
+              kind: 'application',
+              jobId: job.id,
+              confirmCode: true,
+            },
           });
 
           await auditAgentCall(ctx, req, 'agent_tool.prepare_application', job.id, {
@@ -940,11 +1648,12 @@ export function createAgentApiRouter(ctx: ServerContext): Router {
 
           // Never return the plaintext confirmation code in the agent tool response!
           return {
-            approvalId: issued.approval.id,
+            itemNumber,
             shortRef: formatShortJobRef(job.id),
             tailoredDocumentId: tailored.document.id,
-            status: 'pending_approval',
+            status: 'pending_confirmation',
             renderedSummary,
+            expiresInMinutes: 15,
             actionHash: issued.actionHash,
           };
         },
@@ -960,7 +1669,9 @@ export function createAgentApiRouter(ctx: ServerContext): Router {
     async (req: AgentAuthenticatedRequest, res) => {
       const body = parseBody(
         z.object({
-          jobRef: z.string().min(1),
+          jobRef: z.string().min(1).optional(),
+          itemNumber: z.number().int().positive().optional(),
+          digestId: z.string().optional(),
           contactId: z.string().optional(),
           toEmail: z.string().email().optional(),
           tone: z.enum(['formal', 'friendly', 'concise']).optional(),
@@ -973,8 +1684,16 @@ export function createAgentApiRouter(ctx: ServerContext): Router {
         req.body,
       );
       const key = extractIdempotencyKey(req, body);
-      const job = ctx.repos.jobs.resolveRef(body.jobRef);
-      if (!job) throw new NotFoundError('Job not found');
+      const resolved = resolveDigestOrJobRef(ctx, {
+        itemNumber: body.itemNumber,
+        jobRef: body.jobRef,
+        digestId: body.digestId,
+      });
+      if (!resolved.ok) {
+        res.status(409).json({ status: resolved.status, clarification: resolved.clarification });
+        return;
+      }
+      const { job } = resolved;
 
       const { result, replayed } = await runIdempotent(
         ctx,
@@ -1012,13 +1731,9 @@ export function createAgentApiRouter(ctx: ServerContext): Router {
             body: pending.body,
             attachments,
           });
-          const renderedSummary = renderOutreachSummary({
-            job,
-            toEmail: pending.toEmail,
-            subject: pending.subject,
-            body: pending.body,
-            attachments,
-          });
+          const renderedSummary = sanitizePlainPhoneText(
+            `Send email to ${pending.toEmail} for ${job.title} at ${job.company} (Subject: ${pending.subject})?`,
+          );
           const approval = ctx.repos.approvals.create({
             jobId: job.id,
             kind: 'outreach',
@@ -1030,15 +1745,21 @@ export function createAgentApiRouter(ctx: ServerContext): Router {
           const issued = ctx.repos.approvals.issueSingleUseCode(approval.id, {
             actionPayload,
             renderedSummary,
+            ttlSeconds: 900,
+            codeFormat: 'short_numeric',
           });
 
-          const verbatimOutbound = `${renderedSummary}\nReply with code ${issued.code} (or approve in Dashboard) to send.`;
-          await ctx.approvalManager.notify(verbatimOutbound);
+          const verbatimOutbound = `${renderedSummary} Reply YES ${issued.code} within 15 minutes.`;
           ctx.repos.agent.enqueueNotification({
             eventType: 'approval_needed',
             dedupeKey: `approval_needed:outreach:${pending.id}:${issued.actionHash}`,
             verbatimText: verbatimOutbound,
-            metadata: { approvalId: issued.approval.id, kind: 'outreach', outreachId: pending.id },
+            metadata: {
+              approvalId: issued.approval.id,
+              kind: 'outreach',
+              outreachId: pending.id,
+              confirmCode: true,
+            },
           });
 
           await auditAgentCall(ctx, req, 'agent_tool.prepare_outreach_email', pending.id, {
@@ -1046,14 +1767,13 @@ export function createAgentApiRouter(ctx: ServerContext): Router {
           });
 
           return {
-            approvalId: issued.approval.id,
-            outreachId: pending.id,
             shortRef: formatShortJobRef(job.id),
             toEmail: pending.toEmail,
             subject: pending.subject,
             attachments,
             validationStatus: pending.validationStatus,
             renderedSummary,
+            expiresInMinutes: 15,
             actionHash: issued.actionHash,
           };
         },

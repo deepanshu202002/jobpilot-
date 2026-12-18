@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { fileURLToPath } from 'node:url';
-import { HARDENED_SELF_CHECK_PREFIX } from './hardened-extension.js';
+import { HARDENED_SELF_CHECK_PREFIX, HARDENED_TOOL_DATA_PREFIX } from './hardened-extension.js';
 import {
   ForbiddenToolError,
   assertDedicatedWorkspace,
@@ -283,6 +283,7 @@ export interface HardenedTurnOptions {
   extensionPath?: string;
   signal?: AbortSignal;
   timeoutMs?: number;
+  onToolResult?: (data: unknown) => void;
 }
 
 export function formatPiModelError(raw: string): string {
@@ -422,9 +423,25 @@ export async function runHardenedPiTurn(options: HardenedTurnOptions): Promise<s
       reject(new Error(`Failed to run hardened Pi turn: ${err.message}`));
     });
 
+    let toolErrLineBuf = '';
     child.stderr.setEncoding('utf8');
-    child.stderr.on('data', (chunk) => {
-      stderrBuf = (stderrBuf + chunk).slice(-2000);
+    child.stderr.on('data', (chunk: string) => {
+      toolErrLineBuf += chunk;
+      let idx: number;
+      while ((idx = toolErrLineBuf.indexOf('\n')) >= 0) {
+        const errLine = toolErrLineBuf.slice(0, idx);
+        toolErrLineBuf = toolErrLineBuf.slice(idx + 1);
+        if (errLine.startsWith(HARDENED_TOOL_DATA_PREFIX)) {
+          try {
+            const parsed = JSON.parse(errLine.slice(HARDENED_TOOL_DATA_PREFIX.length)) as unknown;
+            options.onToolResult?.(parsed);
+          } catch {
+            // Ignore malformed tool payload
+          }
+        } else {
+          stderrBuf = (stderrBuf + errLine + '\n').slice(-2000);
+        }
+      }
     });
 
     const handleLine = (line: string) => {
