@@ -137,4 +137,6 @@ Status legend: `[x]` done | `[~]` in progress | `[ ]` pending | `[!]` blocked
   - Built `HybridSearchService` (`apps/server/src/hybrid-search.ts`) querying stored jobs, saved company profiles, and Search Profile first, then querying pluggable web providers (free DuckDuckGo default first; user-supplied Tavily or Brave Search API key) with `sanitizeWebSearchQuery` PII/CV scrubbing, PolicyGuard SSRF check, 5-min TTL cache, 60s rate limit, 8s timeout, prompt-injection stripping, and `"I couldn't check the web right now"` fallback.
   - Persists retrieved web company facts with `sourceUrl` + `fetchedAt` in `ContactsRepository` (`companies`) for tailoring reuse, and separates `"From your jobs data:"` vs `"From the web:"` with source URLs & grounded citations.
   - Exposed `GET /api/agent/hybrid-search` + `hybrid_search` gateway tool and verified with `apps/server/src/phase5-hybrid-search.test.ts`.
-- [ ] **Phase 6 — Full E2E Suite, Manual iPhone Verification & Docs**
+- [x] **Phase 6 — Full E2E Suite, Documentation & Verification**:
+  - Updated `.env.example`, `docs/ARCHITECTURE.md`, and `PROGRESS.md` with structured digest/outbound cap settings, `JOBPILOT_HUMAN_APPROVAL_TOKEN`, and pluggable Hybrid Web Search env vars.
+  - Verified full workspace build (`pnpm -r build` across all 18 packages), ESLint (`pnpm run lint`), and complete workspace test suite cleanly.

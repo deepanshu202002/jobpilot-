@@ -68,8 +68,8 @@ describe('Stage 3: MyPiAgent JobPilot Tools & Budgets', () => {
   }, 30_000);
 
   it('validates tool schemas, sends scoped auth headers, truncates huge bodies, and handles unreachable backend without leaking token', async () => {
-    expect(JOBPILOT_READ_TOOLS).toHaveLength(12);
-    expect(JOBPILOT_WRITE_TOOLS).toHaveLength(12);
+    expect(JOBPILOT_READ_TOOLS).toHaveLength(14);
+    expect(JOBPILOT_WRITE_TOOLS).toHaveLength(15);
     expect(JOBPILOT_GATED_TOOLS).toHaveLength(6);
 
     const captured: Array<{
