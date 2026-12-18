@@ -35,6 +35,7 @@ import { GmailAlertsSource, GmailClient, OutreachService, ReplyTracker } from '@
 import { JobScorer } from '@jobpilot/matching';
 import { EmbeddingService, FactRetriever } from '@jobpilot/rag';
 import { buildAndPersistRunDigest } from './digest-service.js';
+import { HybridSearchService } from './hybrid-search.js';
 import { PipelineOrchestrator } from '@jobpilot/agents';
 import {
   AnswerBankResolver,
@@ -86,6 +87,7 @@ export interface ServerContext {
   replyTracker: ReplyTracker;
   outreachService: OutreachService;
   orchestrator: PipelineOrchestrator;
+  hybridSearch: HybridSearchService;
   repos: {
     agent: AgentRepository;
     settings: SettingsRepository;
@@ -474,6 +476,14 @@ export async function createServerContext(
 
   // Persist durable agent_notifications for key background lifecycle events so MyPiAgent
   // picks them up proactively without per-job approval flooding.
+  const hybridSearch = new HybridSearchService({
+    jobs: repos.jobs,
+    profile: repos.profile,
+    contacts: repos.contacts,
+    settings: repos.settings,
+    policyGuard,
+  });
+
   const longRunProgressTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
   eventBus.subscribe((ev) => {
@@ -620,6 +630,7 @@ export async function createServerContext(
     replyTracker,
     outreachService,
     orchestrator,
+    hybridSearch,
     repos,
     startRun,
     stopRun: (runId?: string) => orchestrator.requestStop(runId),

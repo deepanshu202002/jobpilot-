@@ -35,6 +35,7 @@ const DEFAULT_JOBPILOT_SKILL_TEXT = [
   '- Item numbers ("1", "2", "3") refer to the latest digest via get_digest_items, skip_job, prepare_application, prepare_outreach_email, and tailor_documents.',
   '- For "details 1 and 2", call get_digest_items(view="cards", itemNumbers="1,2") and return its cards verbatim (max 3 per reply unless user asks for more).',
   '- For "show more", call get_digest_items(offset=5, view="list"); for "only remote", set onlyRemote=true; for "why is 2 a match?", call get_digest_items(view="why", itemNumbers="2").',
+  '- For company background, hiring trends, salary norms, or role questions, call hybrid_search(question, scope) and keep "From your jobs data" separate from "From the web" with source URLs.',
   '- If a digest expired or a reference is ambiguous, ask one short clarifying question.',
   '- Never invent a number, job title, or URL; never handle "YES <code>" manually (gateway processes confirmations deterministically).',
 ].join('\n');
@@ -296,6 +297,9 @@ function buildVerifiedFallbackFromPayloads(payloads: readonly unknown[]): string
     }
     if (typeof obj.digestText === 'string' && obj.digestText.trim()) {
       return sanitizePlainPhoneText(obj.digestText);
+    }
+    if (typeof obj.formattedText === 'string' && obj.formattedText.trim()) {
+      return sanitizePlainPhoneText(obj.formattedText);
     }
     if (typeof obj.replyText === 'string' && obj.replyText.trim()) {
       return sanitizePlainPhoneText(obj.replyText);

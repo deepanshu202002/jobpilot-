@@ -3,6 +3,7 @@ import { z } from 'zod';
 
 export const JOBPILOT_READ_TOOLS = [
   'get_digest_items',
+  'hybrid_search',
   'search_jobs',
   'get_jobs',
   'get_job',
@@ -172,6 +173,41 @@ export const JOBPILOT_TOOL_SPECS: readonly JobPilotToolSpec[] = [
         query: toQueryStrings(q),
       };
     },
+  },
+  {
+    name: 'hybrid_search',
+    label: 'Hybrid JobPilot + Web Search',
+    description:
+      'Answer questions needing both stored JobPilot data (jobs, company notes, profile) and live web info (company reputation, current hiring, salary ranges, trends). Separates "From your jobs data" and "From the web" with source URLs.',
+    scope: 'read',
+    timeoutMs: 15_000,
+    parameters: {
+      type: 'object',
+      properties: {
+        question: { type: 'string', description: 'Non-PII question to research' },
+        scope: {
+          type: 'string',
+          enum: ['auto', 'internal', 'company', 'role', 'market'],
+          description: 'Search focus',
+        },
+        company: { type: 'string', description: 'Optional company name' },
+        itemNumber: { type: 'number', description: 'Optional item number from latest digest' },
+        jobRef: { type: 'string', description: 'Optional job shortRef' },
+      },
+      required: ['question'],
+    },
+    inputSchema: z.object({
+      question: z.string().min(2).max(500),
+      scope: z.enum(['auto', 'internal', 'company', 'role', 'market']).optional(),
+      company: z.string().max(120).optional(),
+      itemNumber: z.number().int().positive().optional(),
+      jobRef: z.string().optional(),
+    }),
+    buildRequest: (input) => ({
+      method: 'GET',
+      path: '/api/agent/hybrid-search',
+      query: toQueryStrings(input),
+    }),
   },
   {
     name: 'search_jobs',

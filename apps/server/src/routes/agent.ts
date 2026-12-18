@@ -972,6 +972,44 @@ export function createAgentApiRouter(ctx: ServerContext): Router {
     });
   });
 
+  router.get('/hybrid-search', async (req: AgentAuthenticatedRequest, res) => {
+    const q = parseQuery(
+      z.object({
+        question: z.string().min(2).max(500),
+        scope: z.enum(['auto', 'internal', 'company', 'role', 'market']).default('auto'),
+        company: z.string().max(120).optional(),
+        itemNumber: z.coerce.number().int().positive().optional(),
+        jobRef: z.string().optional(),
+      }),
+      req.query,
+    );
+
+    let resolvedJobId: string | undefined;
+    let resolvedCompany = q.company;
+    if (q.itemNumber !== undefined || q.jobRef) {
+      const r = resolveDigestOrJobRef(ctx, { itemNumber: q.itemNumber, jobRef: q.jobRef });
+      if (r.ok) {
+        resolvedJobId = r.job.id;
+        resolvedCompany = resolvedCompany ?? r.job.company;
+      }
+    }
+
+    const out = await ctx.hybridSearch.search({
+      question: q.question,
+      scope: q.scope,
+      company: resolvedCompany,
+      jobId: resolvedJobId,
+    });
+
+    await auditAgentCall(ctx, req, 'agent_tool.hybrid_search', q.scope, {
+      webStatus: out.webStatus,
+      webProviderId: out.webProviderId,
+      webHits: out.fromWeb.length,
+      companySaved: out.companySaved ?? null,
+    });
+    res.json(out);
+  });
+
   router.get('/notifications', async (req: AgentAuthenticatedRequest, res) => {
     const limit = Math.min(20, Math.max(1, Number(req.query.limit ?? 10) || 10));
     const prefs = ctx.repos.profile.getProfile()?.preferences;
