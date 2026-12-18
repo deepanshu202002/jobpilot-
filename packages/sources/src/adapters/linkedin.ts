@@ -1,7 +1,13 @@
 import { PolicyViolationError } from '@jobpilot/shared';
 import { type PolicyGuard } from '@jobpilot/core';
 import { ListCollector, type SourceRunStats } from '../browser/list-collector.js';
-import { canonicalizeUrl, computeDedupeHash, parseRelativePostedAt } from '../normalize.js';
+import {
+  canonicalizeUrl,
+  cleanJobFieldText,
+  computeDedupeHash,
+  parseSourcePostedDate,
+  validateJobForMessage,
+} from '../normalize.js';
 import { LINKEDIN_CONFIG } from '../sources/linkedin/config.js';
 import type { JobSource, NormalizedJob, SourceFetchOptions } from '../types.js';
 import { type BrowserJobScraper, pickRotatedKeyword, randomHumanDelayMs } from './browser-types.js';
@@ -121,18 +127,31 @@ export class LinkedInJobsSource implements JobSource {
         if (cards.length === 1 && err instanceof PolicyViolationError) throw err;
         continue;
       }
+      const cleanTitle = cleanJobFieldText(c.title, 'title');
+      const cleanCompany = cleanJobFieldText(c.company, 'company');
+      const cleanLoc = cleanJobFieldText(c.location, 'location') || 'See posting';
+      const cleanDesc = cleanJobFieldText(c.snippet, 'snippet');
+      const dateInfo = parseSourcePostedDate(c.snippet);
+      const validity = validateJobForMessage({
+        title: cleanTitle,
+        company: cleanCompany,
+        url: cleanUrl,
+        postedAt: dateInfo.postedAt,
+      });
       results.push({
         source: this.id,
         externalId: `li-${i}-${cleanUrl.slice(-20)}`,
         url: cleanUrl,
-        company: c.company || 'LinkedIn Employer',
-        title: c.title,
-        location: c.location || 'Unspecified',
-        remote: /remote/i.test(c.location) || /remote/i.test(c.title),
-        description: c.snippet,
+        company: cleanCompany,
+        title: cleanTitle,
+        location: cleanLoc,
+        remote: /remote/i.test(cleanLoc) || /remote/i.test(cleanTitle),
+        description: cleanDesc,
         salaryText: null,
-        postedAt: parseRelativePostedAt(c.snippet),
-        dedupeHash: computeDedupeHash(c.company || 'LinkedIn', c.title, c.location, cleanUrl),
+        postedAt: dateInfo.postedAt,
+        sourcePostedText: dateInfo.sourcePostedText,
+        dedupeHash: computeDedupeHash(cleanCompany, cleanTitle, cleanLoc, cleanUrl),
+        status: validity.valid ? 'new' : 'incomplete',
       });
     }
     this.lastStats = {

@@ -615,6 +615,7 @@ export const jobSchema = z.object({
   description: z.string(),
   salaryText: z.string().nullable(),
   postedAt: z.string().nullable(),
+  sourcePostedText: z.string().nullable().optional(),
   fetchedAt: z.string(),
   dedupeHash: z.string(),
   status: jobStatusSchema,

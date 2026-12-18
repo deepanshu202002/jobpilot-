@@ -9,6 +9,7 @@ export const JOB_STATUSES = [
   'applied',
   'failed',
   'expired',
+  'incomplete',
 ] as const;
 
 export const SENIORITY_LEVELS = [

@@ -108,3 +108,16 @@ Status legend: `[x]` done | `[~]` in progress | `[ ]` pending | `[!]` blocked
 - [x] Discovery role-synonym queries, negative terms, live LinkedIn/Naukri experience params, and query precision stats (`query-planner.ts`)
 - [x] Code-computed rubric scorer (`scorer.ts`: 30/30/25/15, caps, chunked JDs, retrieved facts, `temperature: 0`, borderline 2-pass average) & `skills/matcher.md` anchored examples
 - [x] 44-case scoring eval dataset (`fixtures/eval/scoring-cases.json`), `jobpilot eval scoring`, UI feedback labels, JobDetail/Jobs/Overview dashboards, `docs/MATCHING.md`
+
+## Phase 12: Structured iMessage Digest, Clean Job Data & Hybrid Web Search
+
+- [x] **Phase 1 — Clean Job Data, Normalizer, Date Validation & Migration (`v7_clean_job_fields`)**:
+  - Fixed LinkedIn/browser extraction paired accessibility span duplication (`"Applied Scientist IIApplied Scientist II"`) and badge text pollution (`"(Verified job)AWS Cloud Engineer"`, `"Easy Apply"`, `"Promoted"`, `"Actively recruiting"`, `"Be an early applicant"`) in `ListCollector`, `SourceRegistry`, adapters, and `packages/apply/src/scraper.ts`.
+  - Added browser-safe `@jobpilot/shared` normalizer (`cleanJobFieldText`, `collapseDuplicatedHalf`, `stripBadgePhrases`, `canonicalizeJobUrl`, `computeCleanDedupeHash`), strict `parsePostedDateWithText`, friendly timezone formatter `formatFriendlyPostedDate`, and `validateJobForMessage` (`incomplete` status for missing/implausible fields).
+  - Added `jobs.source_posted_text` column and SQLite migration `v7_clean_job_fields` reconciling existing rows, demoting invalid rows to `incomplete`, and merging polluted duplicate hashes without unique-index failures.
+  - Verified with `pnpm -r build`, `pnpm run lint`, `packages/sources/src/phase1-normalization.test.ts`, `packages/db/src/db.test.ts`, and Playwright DOM fixture tests in `apps/server/src/collector.e2e.test.ts`.
+- [ ] **Phase 2 — Outbound Policy, Thresholds & Proactive Caps**
+- [ ] **Phase 3 — Backend Digest Builder & Expiring Per-Digest Reference Map**
+- [ ] **Phase 4 — Natural-Language Replies, Detail Cards, `YES <code>` Confirmation & Verifier**
+- [ ] **Phase 5 — Hybrid Web Search Tool**
+- [ ] **Phase 6 — Full E2E Suite, Manual iPhone Verification & Docs**

@@ -124,6 +124,7 @@ export const jobs = sqliteTable(
     description: text('description').notNull(),
     salaryText: text('salary_text'),
     postedAt: text('posted_at'),
+    sourcePostedText: text('source_posted_text'),
     fetchedAt: text('fetched_at').notNull(),
     dedupeHash: text('dedupe_hash').notNull(),
     status: text('status').notNull().default('new'),

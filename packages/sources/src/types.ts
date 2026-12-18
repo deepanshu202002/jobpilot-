@@ -12,7 +12,9 @@ export interface NormalizedJob {
   description: string;
   salaryText: string | null;
   postedAt: string | null;
+  sourcePostedText?: string | null;
   dedupeHash: string;
+  status?: 'new' | 'incomplete';
   searchQuery?: string | null;
 }
 

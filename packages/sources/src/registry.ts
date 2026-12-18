@@ -9,7 +9,13 @@ import { LeverSource } from './adapters/lever.js';
 import { RemoteOkSource } from './adapters/remoteok.js';
 import { RemotiveSource } from './adapters/remotive.js';
 import { SelectorDriftError, type SourceRunStats } from './browser/list-collector.js';
-import { computeRoleSignature } from './normalize.js';
+import {
+  cleanJobFieldText,
+  computeDedupeHash,
+  computeRoleSignature,
+  parseSourcePostedDate,
+  validateJobForMessage,
+} from './normalize.js';
 import type { JobSource, NormalizedJob, SourceFetchOptions } from './types.js';
 
 export class SourceRegistry {
@@ -56,7 +62,34 @@ export class SourceRegistry {
         counts[id] = fetched.length;
         let newCount = 0;
         let dupCount = 0;
-        for (const job of fetched) {
+        for (const rawJob of fetched) {
+          const cleanTitle = cleanJobFieldText(rawJob.title, 'title');
+          const cleanCompany = cleanJobFieldText(rawJob.company, 'company');
+          const cleanLocation = cleanJobFieldText(rawJob.location, 'location') || 'See posting';
+          const cleanDescription = cleanJobFieldText(rawJob.description, 'snippet');
+          const dateInfo = rawJob.postedAt
+            ? {
+                postedAt: rawJob.postedAt,
+                sourcePostedText: rawJob.sourcePostedText ?? rawJob.postedAt.slice(0, 10),
+              }
+            : parseSourcePostedDate(rawJob.sourcePostedText ?? rawJob.description);
+          const validity = validateJobForMessage({
+            title: cleanTitle,
+            company: cleanCompany,
+            url: rawJob.url,
+            postedAt: dateInfo.postedAt,
+          });
+          const job: NormalizedJob = {
+            ...rawJob,
+            title: cleanTitle,
+            company: cleanCompany,
+            location: cleanLocation,
+            description: cleanDescription,
+            postedAt: dateInfo.postedAt,
+            sourcePostedText: dateInfo.sourcePostedText ?? rawJob.sourcePostedText ?? null,
+            dedupeHash: computeDedupeHash(cleanCompany, cleanTitle, cleanLocation, rawJob.url),
+            status: rawJob.status === 'incomplete' || !validity.valid ? 'incomplete' : 'new',
+          };
           const sig = computeRoleSignature(job.company, job.title);
           if (!seenHashes.has(job.dedupeHash) && !seenSignatures.has(sig)) {
             seenHashes.add(job.dedupeHash);

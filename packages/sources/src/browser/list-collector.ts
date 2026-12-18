@@ -1,7 +1,13 @@
 import { type PacingLimits, PolicyGuard } from '@jobpilot/core';
 import type { SettingsRepository } from '@jobpilot/db';
 import { PolicyViolationError } from '@jobpilot/shared';
-import { canonicalizeUrl, computeDedupeHash, parseRelativePostedAt } from '../normalize.js';
+import {
+  canonicalizeUrl,
+  cleanJobFieldText,
+  computeDedupeHash,
+  parseSourcePostedDate,
+  validateJobForMessage,
+} from '../normalize.js';
 import type { NormalizedJob } from '../types.js';
 import { Pacer, type StopReason } from './pacing.js';
 import type { BoundingBox, BrowserPageLike } from './types.js';
@@ -129,6 +135,8 @@ export function extractCardsFromDomSpec(spec: {
     querySelectorAll(sel: string): ArrayLike<DomEl>;
     getAttribute(name: string): string | null;
     closest(sel: string): DomEl | null;
+    cloneNode?(deep?: boolean): DomEl;
+    remove?(): void;
   }
   interface DomDoc {
     querySelectorAll(sel: string): ArrayLike<DomEl>;
@@ -145,14 +153,42 @@ export function extractCardsFromDomSpec(spec: {
     rawEls = Array.from(doc.querySelectorAll(selectors.cardFallback));
   }
 
+  const readVisibleText = (el: DomEl | null): string => {
+    if (!el) return '';
+    // LinkedIn SDUI pairs a visually-hidden accessibility span (.k3ia2y / .visually-hidden) with <span aria-hidden="true">.
+    const ariaTextEl = el.querySelector('span[aria-hidden="true"]');
+    const hasHiddenSibling = Boolean(
+      el.querySelector('.visually-hidden, .sr-only, [class*="k3ia2y"]'),
+    );
+    const target = ariaTextEl && hasHiddenSibling ? ariaTextEl : el;
+    if (typeof target.cloneNode === 'function') {
+      const clone = target.cloneNode(true);
+      const hidden = Array.from(
+        clone.querySelectorAll('.visually-hidden, .sr-only, .k3ia2y, svg, [role="img"]'),
+      );
+      for (const h of hidden) {
+        h.remove?.();
+      }
+      const txt = clone.textContent?.replace(/\s+/g, ' ').trim() ?? '';
+      if (txt) return txt;
+    }
+    return target.textContent?.replace(/\s+/g, ' ').trim() ?? '';
+  };
+
   const pickText = (root: DomEl, primary: string, fallback?: string): string => {
-    const pEl = primary ? root.querySelector(primary) : null;
-    const pTxt = pEl?.textContent?.replace(/\s+/g, ' ').trim() ?? '';
-    if (pTxt) return pTxt;
+    if (primary) {
+      const matches = Array.from(root.querySelectorAll(primary));
+      for (const m of matches) {
+        const txt = readVisibleText(m);
+        if (txt) return txt;
+      }
+    }
     if (fallback) {
-      const fEl = root.querySelector(fallback);
-      const fTxt = fEl?.textContent?.replace(/\s+/g, ' ').trim() ?? '';
-      if (fTxt) return fTxt;
+      const fMatches = Array.from(root.querySelectorAll(fallback));
+      for (const m of fMatches) {
+        const txt = readVisibleText(m);
+        if (txt) return txt;
+      }
     }
     return '';
   };
@@ -199,9 +235,9 @@ export function extractCardsFromDomSpec(spec: {
     // Site-specific resilient parsing for LinkedIn SDUI & Cutshort text layouts verified in Step 1
     if (siteId === 'linkedin' && (!title || !company)) {
       const pLines = Array.from(el.querySelectorAll('p'))
-        .map((p) => p.textContent?.replace(/\s+/g, ' ').trim() ?? '')
+        .map((p) => readVisibleText(p))
         .filter((t) => t.length > 0 && !/connection works here|be an early applicant/i.test(t));
-      if (!title && pLines[0]) title = pLines[0].replace(/\s*\(Verified job\)\s*$/i, '').trim();
+      if (!title && pLines[0]) title = pLines[0];
       if (!company && pLines[1]) company = pLines[1];
       if (!location && pLines[2]) location = pLines[2];
       if (!postedText) {
@@ -525,18 +561,31 @@ export class ListCollector {
     searchQuery?: string,
   ): NormalizedJob {
     const cleanUrl = canonicalizeUrl(c.url);
+    const normalizedLocation = cleanJobFieldText(c.location, 'location') || 'See posting';
+    const cleanTitle = cleanJobFieldText(c.title, 'title');
+    const cleanCompany = cleanJobFieldText(c.company, 'company');
+    const cleanSnippet = cleanJobFieldText(c.snippet, 'snippet');
+    const parsedDate = parseSourcePostedDate(c.postedText);
+    const validity = validateJobForMessage({
+      title: cleanTitle,
+      company: cleanCompany,
+      url: cleanUrl,
+      postedAt: parsedDate.postedAt,
+    });
     return {
       source: config.id,
       externalId: `${config.id}-${c.stableId}`.slice(0, 80),
       url: cleanUrl,
-      company: c.company,
-      title: c.title,
-      location: c.location || 'See posting',
-      remote: /remote/i.test(`${c.location} ${c.title} ${c.snippet}`),
-      description: c.snippet || `${c.title} at ${c.company}`,
+      company: cleanCompany,
+      title: cleanTitle,
+      location: normalizedLocation,
+      remote: /remote/i.test(`${normalizedLocation} ${cleanTitle} ${cleanSnippet}`),
+      description: cleanSnippet || `${cleanTitle} at ${cleanCompany}`,
       salaryText: null,
-      postedAt: parseRelativePostedAt(c.postedText),
-      dedupeHash: computeDedupeHash(c.company, c.title, c.location || 'See posting', cleanUrl),
+      postedAt: parsedDate.postedAt,
+      sourcePostedText: parsedDate.sourcePostedText,
+      dedupeHash: computeDedupeHash(cleanCompany, cleanTitle, normalizedLocation, cleanUrl),
+      status: validity.valid ? 'new' : 'incomplete',
       searchQuery: searchQuery ?? null,
     };
   }

@@ -1,6 +1,12 @@
 import { type PolicyGuard } from '@jobpilot/core';
 import { ListCollector, type SourceRunStats } from '../browser/list-collector.js';
-import { canonicalizeUrl, computeDedupeHash, parseRelativePostedAt } from '../normalize.js';
+import {
+  canonicalizeUrl,
+  cleanJobFieldText,
+  computeDedupeHash,
+  parseSourcePostedDate,
+  validateJobForMessage,
+} from '../normalize.js';
 import { NAUKRI_CONFIG } from '../sources/naukri/config.js';
 import type { JobSource, NormalizedJob, SourceFetchOptions } from '../types.js';
 import { type BrowserJobScraper, pickRotatedKeyword, randomHumanDelayMs } from './browser-types.js';
@@ -107,23 +113,31 @@ export class NaukriSource implements JobSource {
 
     const jobs = cards.map((c, idx) => {
       const cleanUrl = canonicalizeUrl(c.url);
+      const cleanTitle = cleanJobFieldText(c.title, 'title');
+      const cleanCompany = cleanJobFieldText(c.company, 'company');
+      const cleanLoc = cleanJobFieldText(c.location, 'location') || 'India';
+      const cleanDesc = cleanJobFieldText(c.snippet, 'snippet');
+      const dateInfo = parseSourcePostedDate(c.snippet);
+      const validity = validateJobForMessage({
+        title: cleanTitle,
+        company: cleanCompany,
+        url: cleanUrl,
+        postedAt: dateInfo.postedAt,
+      });
       return {
         source: this.id,
         externalId: `naukri-${idx}-${cleanUrl.slice(-24)}`,
         url: cleanUrl,
-        company: c.company || 'Naukri Employer',
-        title: c.title,
-        location: c.location || 'India',
-        remote: /remote/i.test(c.location) || /remote/i.test(c.title),
-        description: c.snippet,
+        company: cleanCompany,
+        title: cleanTitle,
+        location: cleanLoc,
+        remote: /remote/i.test(cleanLoc) || /remote/i.test(cleanTitle),
+        description: cleanDesc,
         salaryText: null,
-        postedAt: parseRelativePostedAt(c.snippet),
-        dedupeHash: computeDedupeHash(
-          c.company || 'Naukri',
-          c.title,
-          c.location || 'India',
-          cleanUrl,
-        ),
+        postedAt: dateInfo.postedAt,
+        sourcePostedText: dateInfo.sourcePostedText,
+        dedupeHash: computeDedupeHash(cleanCompany, cleanTitle, cleanLoc, cleanUrl),
+        status: validity.valid ? ('new' as const) : ('incomplete' as const),
       };
     });
     this.lastStats = {

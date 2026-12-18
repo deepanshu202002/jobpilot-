@@ -361,4 +361,133 @@ describe('@jobpilot/db', () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it('v7_clean_job_fields migration cleans polluted titles, merges colliding dedupe hashes cleanly, and marks incomplete rows', async () => {
+    const { SQLITE_MIGRATIONS } = await import('./migrations.js');
+    const preV7 = SQLITE_MIGRATIONS.filter((m) => m.id !== 'v7_clean_job_fields');
+    const Database = (await import('better-sqlite3')).default;
+    const rawDb = new Database(':memory:');
+    try {
+      rawDb.exec(
+        'CREATE TABLE IF NOT EXISTS _jobpilot_migrations (id TEXT PRIMARY KEY NOT NULL, applied_at TEXT NOT NULL);',
+      );
+      for (const m of preV7) {
+        rawDb.exec(m.sql);
+        rawDb
+          .prepare('INSERT INTO _jobpilot_migrations (id, applied_at) VALUES (?, ?)')
+          .run(m.id, new Date().toISOString());
+      }
+
+      const now = new Date().toISOString();
+      rawDb
+        .prepare(
+          `INSERT INTO jobs (id, source, external_id, url, company, title, location, remote, description, salary_text, posted_at, fetched_at, dedupe_hash, status)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          'job_clean_keep',
+          'linkedin',
+          'li-1',
+          'https://www.linkedin.com/jobs/view/1001',
+          'Lakshya Software',
+          '(Verified job)AWS Cloud Engineer',
+          'Remote',
+          1,
+          'AWS infra',
+          null,
+          now,
+          '2026-12-18T10:00:00.000Z',
+          'old-hash-1',
+          'scored',
+        );
+      // Duplicate with clean title & slightly older fetched_at -> must merge into survivor without unique crash
+      rawDb
+        .prepare(
+          `INSERT INTO jobs (id, source, external_id, url, company, title, location, remote, description, salary_text, posted_at, fetched_at, dedupe_hash, status)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          'job_dup_drop',
+          'naukri',
+          'nk-1',
+          'https://www.naukri.com/job-1001',
+          'Lakshya Software',
+          'AWS Cloud Engineer',
+          'Remote',
+          1,
+          'AWS infra',
+          null,
+          now,
+          '2026-12-18T09:00:00.000Z',
+          'old-hash-2',
+          'new',
+        );
+      // Duplicated XYXY title
+      rawDb
+        .prepare(
+          `INSERT INTO jobs (id, source, external_id, url, company, title, location, remote, description, salary_text, posted_at, fetched_at, dedupe_hash, status)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          'job_xyxy',
+          'linkedin',
+          'li-2',
+          'https://www.linkedin.com/jobs/view/1002',
+          'Swiggy',
+          'Applied Scientist IIApplied Scientist II',
+          'Bengaluru',
+          0,
+          'ML science',
+          null,
+          now,
+          '2026-12-18T10:00:00.000Z',
+          'old-hash-3',
+          'new',
+        );
+      // Incomplete row missing posted_at
+      rawDb
+        .prepare(
+          `INSERT INTO jobs (id, source, external_id, url, company, title, location, remote, description, salary_text, posted_at, fetched_at, dedupe_hash, status)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          'job_no_date',
+          'cuttshort',
+          'cs-1',
+          'https://cutshort.io/job/123',
+          'StartupX',
+          'Backend Engineer',
+          'Remote',
+          1,
+          'No date',
+          null,
+          null,
+          '2026-12-18T10:00:00.000Z',
+          'old-hash-4',
+          'new',
+        );
+
+      const { runSqliteMigrations } = await import('./migrations.js');
+      const applied = runSqliteMigrations(rawDb);
+      expect(applied).toEqual(['v7_clean_job_fields']);
+
+      const rows = rawDb
+        .prepare('SELECT id, title, status, alternate_links_json, dedupe_hash FROM jobs')
+        .all() as Array<{
+        id: string;
+        title: string;
+        status: string;
+        alternate_links_json: string;
+        dedupe_hash: string;
+      }>;
+      expect(rows).toHaveLength(3);
+      const aws = rows.find((r) => r.id === 'job_clean_keep');
+      expect(aws?.title).toBe('AWS Cloud Engineer');
+      expect(aws?.alternate_links_json).toContain('naukri');
+      expect(rows.find((r) => r.id === 'job_xyxy')?.title).toBe('Applied Scientist II');
+      expect(rows.find((r) => r.id === 'job_no_date')?.status).toBe('incomplete');
+    } finally {
+      rawDb.close();
+    }
+  });
 });

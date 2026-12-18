@@ -1,6 +1,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type Database from 'better-sqlite3';
+import {
+  canonicalizeJobUrl,
+  cleanJobFieldText,
+  computeCleanDedupeHash,
+  parsePostedDateWithText,
+  validateJobForMessage,
+} from '@jobpilot/shared';
 
 export interface Migration {
   id: string;
@@ -463,7 +470,160 @@ export const SQLITE_MIGRATIONS: readonly Migration[] = [
         ON agent_notifications(status, next_attempt_at);
     `,
   },
+  {
+    id: 'v7_clean_job_fields',
+    sql: `
+      ALTER TABLE jobs ADD COLUMN source_posted_text TEXT;
+      CREATE INDEX IF NOT EXISTS jobs_fetched_at_idx ON jobs(fetched_at);
+    `,
+  },
 ];
+
+function reconcileAndNormalizeStoredJobs(sqlite: Database.Database): void {
+  const rows = sqlite
+    .prepare(
+      `SELECT id, source, url, company, title, location, posted_at, source_posted_text, fetched_at, dedupe_hash, status, alternate_links_json
+       FROM jobs
+       ORDER BY fetched_at DESC, id ASC`,
+    )
+    .all() as Array<{
+    id: string;
+    source: string;
+    url: string;
+    company: string;
+    title: string;
+    location: string;
+    posted_at: string | null;
+    source_posted_text: string | null;
+    fetched_at: string;
+    dedupe_hash: string;
+    status: string;
+    alternate_links_json: string;
+  }>;
+
+  if (rows.length === 0) return;
+
+  // Stage 1: park dedupe_hash values to avoid transient unique collisions while collapsing duplicates.
+  const parkStmt = sqlite.prepare('UPDATE jobs SET dedupe_hash = ? WHERE id = ?');
+  for (const r of rows) {
+    parkStmt.run(`__reconcile_${r.id}`, r.id);
+  }
+
+  const updateSurvivorStmt = sqlite.prepare(
+    `UPDATE jobs
+     SET url = ?, company = ?, title = ?, location = ?, posted_at = ?, source_posted_text = ?, dedupe_hash = ?, status = ?, alternate_links_json = ?
+     WHERE id = ?`,
+  );
+  const updateAltStmt = sqlite.prepare('UPDATE jobs SET alternate_links_json = ? WHERE id = ?');
+  const deleteDupStmt = sqlite.prepare('DELETE FROM jobs WHERE id = ?');
+  const repointTables = [
+    'UPDATE job_scores SET job_id = ? WHERE job_id = ?',
+    'UPDATE tailored_documents SET job_id = ? WHERE job_id = ?',
+    'UPDATE approvals SET job_id = ? WHERE job_id = ?',
+    'UPDATE applications SET job_id = ? WHERE job_id = ?',
+    'UPDATE outreach SET job_id = ? WHERE job_id = ?',
+    'UPDATE contacts SET job_id = ? WHERE job_id = ?',
+    'UPDATE agent_tasks SET job_id = ? WHERE job_id = ?',
+  ].map((sql) => sqlite.prepare(sql));
+
+  const survivors = new Map<
+    string,
+    { id: string; altLinks: Array<{ source: string; url: string; fetchedAt?: string }> }
+  >();
+  const survivorsByRole = new Map<
+    string,
+    { id: string; altLinks: Array<{ source: string; url: string; fetchedAt?: string }> }
+  >();
+
+  for (const r of rows) {
+    const cleanUrl = canonicalizeJobUrl(r.url);
+    const cleanCompany = cleanJobFieldText(r.company, 'company') || r.company.trim();
+    const cleanTitle = cleanJobFieldText(r.title, 'title') || r.title.trim();
+    const cleanLocation = cleanJobFieldText(r.location, 'location');
+    const parsedDate = r.posted_at
+      ? {
+          postedAt: r.posted_at,
+          sourcePostedText: r.source_posted_text ?? r.posted_at.slice(0, 10),
+        }
+      : parsePostedDateWithText(r.source_posted_text);
+    const validity = validateJobForMessage({
+      title: cleanTitle,
+      company: cleanCompany,
+      url: cleanUrl,
+      postedAt: parsedDate.postedAt,
+    });
+    const demotable =
+      r.status === 'new' ||
+      r.status === 'scored' ||
+      r.status === 'below_threshold' ||
+      r.status === 'rejected_gate';
+    const nextStatus = !validity.valid && demotable ? 'incomplete' : r.status;
+    const cleanHash = computeCleanDedupeHash(
+      cleanCompany,
+      cleanTitle,
+      cleanLocation || 'See posting',
+      cleanUrl,
+    );
+    const roleKey =
+      cleanCompany && cleanTitle && cleanLocation
+        ? `${cleanCompany
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, ' ')
+            .trim()}|${cleanTitle
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, ' ')
+            .trim()}|${cleanLocation
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, ' ')
+            .trim()}`
+        : null;
+
+    let rowAlt: Array<{ source: string; url: string; fetchedAt?: string }> = [];
+    try {
+      rowAlt = JSON.parse(r.alternate_links_json || '[]') as typeof rowAlt;
+    } catch {
+      rowAlt = [];
+    }
+
+    const existing =
+      survivors.get(cleanHash) ?? (roleKey ? survivorsByRole.get(roleKey) : undefined);
+    if (existing) {
+      const merged = [...existing.altLinks];
+      const candidates = [{ source: r.source, url: cleanUrl, fetchedAt: r.fetched_at }, ...rowAlt];
+      for (const c of candidates) {
+        if (!merged.some((m) => m.url === c.url)) {
+          merged.push(c);
+        }
+      }
+      existing.altLinks = merged;
+      updateAltStmt.run(JSON.stringify(merged), existing.id);
+      for (const stmt of repointTables) {
+        try {
+          stmt.run(existing.id, r.id);
+        } catch {
+          // Ignore optional FK/unique edge cases cleanly before cascade delete
+        }
+      }
+      deleteDupStmt.run(r.id);
+    } else {
+      const entry = { id: r.id, altLinks: rowAlt };
+      survivors.set(cleanHash, entry);
+      if (roleKey) survivorsByRole.set(roleKey, entry);
+      updateSurvivorStmt.run(
+        cleanUrl,
+        cleanCompany,
+        cleanTitle,
+        cleanLocation,
+        parsedDate.postedAt,
+        parsedDate.sourcePostedText,
+        cleanHash,
+        nextStatus,
+        JSON.stringify(rowAlt),
+        r.id,
+      );
+    }
+  }
+}
 
 export function runSqliteMigrations(
   sqlite: Database.Database,
@@ -506,6 +666,9 @@ export function runSqliteMigrations(
     );
     for (const migration of migrations) {
       sqlite.exec(migration.sql);
+      if (migration.id === 'v7_clean_job_fields') {
+        reconcileAndNormalizeStoredJobs(sqlite);
+      }
       insertStmt.run(migration.id, new Date().toISOString());
       newlyApplied.push(migration.id);
     }

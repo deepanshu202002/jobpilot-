@@ -16,10 +16,14 @@ import {
   type TailoredContent,
   type TailoredDocument,
   type ValidationStatus,
+  canonicalizeJobUrl,
+  cleanJobFieldText,
+  computeCleanDedupeHash,
   inferJobExperienceMeta,
   isLocationRejectedJob,
   matchesExperienceFilter,
   matchesLocationFilter,
+  parsePostedDateWithText,
 } from '@jobpilot/shared';
 import type { JobpilotDb } from '../client.js';
 import { jobRequirementsCache, jobScores, jobs, tailoredDocuments } from '../schema.js';
@@ -45,6 +49,7 @@ export interface CreateJobInput {
   description: string;
   salaryText?: string | null;
   postedAt?: string | null;
+  sourcePostedText?: string | null;
   fetchedAt?: string;
   dedupeHash: string;
   status?: JobStatus;
@@ -120,11 +125,35 @@ export class JobRepository {
     return this.mapJob(existing);
   }
 
-  upsertByDedupeHash(input: CreateJobInput): {
+  upsertByDedupeHash(rawInput: CreateJobInput): {
     job: Job;
     inserted: boolean;
     dedupeReason?: string;
   } {
+    const cleanUrl = canonicalizeJobUrl(rawInput.url);
+    const cleanCompany = cleanJobFieldText(rawInput.company, 'company') || rawInput.company.trim();
+    const cleanTitle = cleanJobFieldText(rawInput.title, 'title') || rawInput.title.trim();
+    const cleanLocation = cleanJobFieldText(rawInput.location, 'location');
+    const cleanDescription = cleanJobFieldText(rawInput.description, 'snippet');
+    const cleanHash = computeCleanDedupeHash(cleanCompany, cleanTitle, cleanLocation, cleanUrl);
+    const parsedDate = rawInput.postedAt
+      ? {
+          postedAt: rawInput.postedAt,
+          sourcePostedText: rawInput.sourcePostedText ?? rawInput.postedAt.slice(0, 10),
+        }
+      : parsePostedDateWithText(rawInput.sourcePostedText);
+    const input: CreateJobInput = {
+      ...rawInput,
+      url: cleanUrl,
+      company: cleanCompany,
+      title: cleanTitle,
+      location: cleanLocation,
+      description: cleanDescription,
+      postedAt: parsedDate.postedAt,
+      sourcePostedText: parsedDate.sourcePostedText,
+      dedupeHash: cleanHash,
+      status: rawInput.status ?? 'new',
+    };
     const existingHash = this.db
       .select()
       .from(jobs)
@@ -218,6 +247,7 @@ export class JobRepository {
         description: input.description,
         salaryText: input.salaryText ?? null,
         postedAt: input.postedAt ?? null,
+        sourcePostedText: input.sourcePostedText ?? null,
         fetchedAt,
         dedupeHash: input.dedupeHash,
         status: input.status ?? 'new',
@@ -865,6 +895,7 @@ export class JobRepository {
       description: row.description,
       salaryText: row.salaryText ?? null,
       postedAt: row.postedAt ?? null,
+      sourcePostedText: row.sourcePostedText ?? null,
       fetchedAt: row.fetchedAt,
       dedupeHash: row.dedupeHash,
       status: row.status as JobStatus,
