@@ -508,3 +508,43 @@ export const agentNotifications = sqliteTable(
     index('agent_notifications_status_idx').on(table.status, table.nextAttemptAt),
   ],
 );
+
+export const agentDigests = sqliteTable(
+  'agent_digests',
+  {
+    id: text('id').primaryKey(),
+    runId: text('run_id'),
+    kind: text('kind').notNull().default('run'),
+    summaryJson: text('summary_json').notNull(),
+    messagesJson: text('messages_json').notNull(),
+    expiresAt: text('expires_at').notNull(),
+    createdAt: text('created_at').notNull(),
+  },
+  (table) => [
+    index('agent_digests_created_at_idx').on(table.createdAt),
+    index('agent_digests_run_id_idx').on(table.runId),
+  ],
+);
+
+export const agentDigestItems = sqliteTable(
+  'agent_digest_items',
+  {
+    id: text('id').primaryKey(),
+    digestId: text('digest_id')
+      .notNull()
+      .references(() => agentDigests.id, { onDelete: 'cascade' }),
+    itemNumber: integer('item_number').notNull(),
+    jobId: text('job_id')
+      .notNull()
+      .references(() => jobs.id, { onDelete: 'cascade' }),
+    score: integer('score'),
+    band: text('band').notNull().default('apply'),
+    postedFriendly: text('posted_friendly').notNull(),
+    snapshotJson: text('snapshot_json').notNull(),
+    expiresAt: text('expires_at').notNull(),
+  },
+  (table) => [
+    uniqueIndex('agent_digest_items_num_unique_idx').on(table.digestId, table.itemNumber),
+    index('agent_digest_items_job_id_idx').on(table.jobId),
+  ],
+);

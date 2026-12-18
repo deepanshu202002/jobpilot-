@@ -7,6 +7,7 @@ export * from './repositories/applications.repo.js';
 export * from './repositories/approvals.repo.js';
 export * from './repositories/contacts.repo.js';
 export * from './repositories/data-lifecycle.js';
+export * from './repositories/digest.repo.js';
 export * from './repositories/jobs.repo.js';
 export * from './repositories/mail.repo.js';
 export * from './repositories/profile.repo.js';

@@ -358,4 +358,65 @@ describe('Stage 4: Proactive Notification Outbox, Batching & Offline Queueing', 
       await new Promise<void>((resolve) => apiServer.close(() => resolve()));
     }
   });
+
+  it('dispatches ordered 2-part digestParts separately so neither iMessage exceeds 700 chars', async () => {
+    const part1 = 'Found 1,015 jobs from 9 sources (212 new: 84 today, 128 earlier).';
+    const part2 = 'Top picks:\n1. AWS Cloud Engineer - Lakshya Software, Remote, 82, posted today';
+    const store: AgentNotificationRecord[] = [
+      {
+        id: 'dg_ntf_1',
+        eventType: 'task_completed',
+        dedupeKey: 'dg_k1',
+        verbatimText: `${part1}\n\n${part2}`,
+        metadata: { digestParts: [part1, part2] },
+        status: 'pending',
+        attempts: 0,
+        nextAttemptAt: new Date(Date.now() - 1000).toISOString(),
+        deliveredAt: null,
+        createdAt: new Date(Date.now() - 1000).toISOString(),
+      },
+    ];
+    const apiServer = createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (c) => chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c)));
+      req.on('end', () => {
+        if (req.url?.startsWith('/api/agent/notifications/ack')) {
+          const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+            deliveredIds: string[];
+          };
+          for (const id of body.deliveredIds) {
+            const item = store.find((s) => s.id === id);
+            if (item) item.status = 'delivered';
+          }
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ delivered: body.deliveredIds.length }));
+          return;
+        }
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ notifications: store.filter((s) => s.status !== 'delivered') }));
+      });
+    });
+    apiServer.listen(0, '127.0.0.1');
+    await new Promise<void>((resolve) => apiServer.once('listening', () => resolve()));
+    const addr = apiServer.address() as { port: number };
+    const sent: string[] = [];
+    const poller = new NotificationPoller({
+      jobpilotApiUrl: `http://127.0.0.1:${addr.port}`,
+      jobpilotToken: 'tok',
+      resolveTarget: () => 'conv_1',
+      replySender: async ({ text }) => {
+        sent.push(text);
+      },
+      logger: createRedactedLogger(() => undefined),
+    });
+    try {
+      const res = await poller.flushOnce();
+      expect(res.delivered).toBe(1);
+      expect(sent).toEqual([part1, part2]);
+    } finally {
+      await poller.stop();
+      apiServer.closeAllConnections();
+      await new Promise<void>((resolve) => apiServer.close(() => resolve()));
+    }
+  });
 });

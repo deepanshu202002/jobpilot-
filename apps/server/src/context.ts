@@ -18,6 +18,7 @@ import {
   ApprovalRepository,
   ContactsRepository,
   type DatabaseHandle,
+  DigestRepository,
   JobRepository,
   MailRepository,
   ProfileRepository,
@@ -33,6 +34,7 @@ import { LlmService, seedDefaultProviders } from '@jobpilot/llm';
 import { GmailAlertsSource, GmailClient, OutreachService, ReplyTracker } from '@jobpilot/mail';
 import { JobScorer } from '@jobpilot/matching';
 import { EmbeddingService, FactRetriever } from '@jobpilot/rag';
+import { buildAndPersistRunDigest } from './digest-service.js';
 import { PipelineOrchestrator } from '@jobpilot/agents';
 import {
   AnswerBankResolver,
@@ -94,6 +96,7 @@ export interface ServerContext {
     applications: ApplicationRepository;
     answers: AnswerBankRepository;
     contacts: ContactsRepository;
+    digests: DigestRepository;
     mail: MailRepository;
     runs: RunRepository;
     sessions: SessionRepository;
@@ -164,6 +167,7 @@ export async function createServerContext(
     applications: new ApplicationRepository(dbHandle.db),
     answers: new AnswerBankRepository(dbHandle.db),
     contacts: new ContactsRepository(dbHandle.db),
+    digests: new DigestRepository(dbHandle.db),
     mail: new MailRepository(dbHandle.db),
     runs: new RunRepository(dbHandle.db),
     sessions: new SessionRepository(dbHandle.db),
@@ -499,28 +503,38 @@ export async function createServerContext(
           .filter(([, s]) => s?.stopReason === 'session_expired' || s?.stopReason === 'challenge')
           .map(([name]) => name);
 
-        if (sessionNeeded.length > 0) {
-          repos.agent.enqueueNotification({
-            eventType: 'session_needed',
-            dedupeKey: `session_needed:${ev.runId}`,
-            verbatimText: `Browser login/session needed for: ${sessionNeeded.join(', ')}. Open Settings -> Connections -> Open Browser Login on desktop.`,
-            metadata: { runId: ev.runId, sources: sessionNeeded },
-          });
-        } else if (ev.status === 'failed') {
+        if (ev.status === 'failed') {
           repos.agent.enqueueNotification({
             eventType: 'task_failed',
             dedupeKey: `run_failed:${ev.runId}`,
             verbatimText: `Job search run failed: ${String(stats.error ?? 'Unknown error')}`,
             metadata: { runId: ev.runId },
           });
+        } else if (sessionNeeded.length > 0 && Number(stats.discovered ?? 0) === 0) {
+          repos.agent.enqueueNotification({
+            eventType: 'session_needed',
+            dedupeKey: `session_needed:${ev.runId}`,
+            verbatimText: `Browser login/session needed for: ${sessionNeeded.join(', ')}. Open Settings -> Connections -> Open Browser Login on desktop.`,
+            metadata: { runId: ev.runId, sources: sessionNeeded },
+          });
         } else if (ev.status === 'completed') {
-          const discovered = Number(stats.discovered ?? 0);
-          const aboveThreshold = Number(stats.aboveThreshold ?? 0);
+          const { digest, messages } = buildAndPersistRunDigest({
+            repos,
+            runId: ev.runId,
+            kind: 'run',
+            stats,
+          });
           repos.agent.enqueueNotification({
             eventType: 'task_completed',
             dedupeKey: `run_completed:${ev.runId}`,
-            verbatimText: `Job search finished (${discovered} discovered, ${aboveThreshold} matched). Check Dashboard Approvals or reply for top picks.`,
-            metadata: { runId: ev.runId, discovered, aboveThreshold },
+            verbatimText: messages.join('\n\n'),
+            metadata: {
+              runId: ev.runId,
+              digestId: digest.id,
+              digestParts: messages,
+              discovered: digest.summary.found,
+              aboveThreshold: digest.summary.aboveThreshold,
+            },
           });
         }
       } else if (ev.type === 'outreach.updated' && ev.status === 'replied') {

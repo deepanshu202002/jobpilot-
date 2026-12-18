@@ -23,6 +23,7 @@ import {
   requireAgentScope,
   type AgentAuthenticatedRequest,
 } from '../agent-auth.js';
+import { buildAndPersistRunDigest } from '../digest-service.js';
 import type { ServerContext } from '../context.js';
 import { parseBody, parseQuery } from '../middleware.js';
 
@@ -475,12 +476,22 @@ export function createAgentApiRouter(ctx: ServerContext): Router {
   });
 
   router.get('/reports/daily', async (req: AgentAuthenticatedRequest, res) => {
-    const summary = ctx.replyTracker.buildDailySummary();
+    const { digest, messages } = buildAndPersistRunDigest({
+      repos: ctx.repos,
+      kind: 'daily',
+    });
     const pendingApprovals = ctx.repos.approvals.list('pending').length;
     const totalApplications = ctx.repos.applications.list().length;
-    await auditAgentCall(ctx, req, 'agent_tool.generate_daily_report', 'report');
+    await auditAgentCall(ctx, req, 'agent_tool.generate_daily_report', 'report', {
+      digestId: digest.id,
+    });
     res.json({
-      summary: boundText(summary, 3000),
+      digestId: digest.id,
+      digestText: messages.join('\n\n'),
+      digestMessages: messages,
+      summary: boundText(messages.join('\n\n'), 3000),
+      digestSummary: digest.summary,
+      topPicks: digest.items.slice(0, 5),
       pendingApprovals,
       totalApplications,
     });
@@ -621,7 +632,7 @@ export function createAgentApiRouter(ctx: ServerContext): Router {
                 finishedAt: new Date().toISOString(),
               });
 
-              if (sessionNeeded.length > 0) {
+              if (sessionNeeded.length > 0 && Number(stats.discovered ?? 0) === 0) {
                 ctx.repos.agent.enqueueNotification({
                   eventType: 'session_needed',
                   dedupeKey: `session_needed:${runId}`,
@@ -629,13 +640,24 @@ export function createAgentApiRouter(ctx: ServerContext): Router {
                   metadata: { runId, taskId: task.id, sources: sessionNeeded },
                 });
               } else {
-                const discovered = Number(stats.discovered ?? 0);
-                const aboveThreshold = Number(stats.aboveThreshold ?? 0);
+                const { digest, messages } = buildAndPersistRunDigest({
+                  repos: ctx.repos,
+                  runId,
+                  kind: 'run',
+                  stats,
+                });
                 ctx.repos.agent.enqueueNotification({
                   eventType: 'task_completed',
                   dedupeKey: `run_completed:${runId}`,
-                  verbatimText: `Job search finished (${discovered} discovered, ${aboveThreshold} matched).`,
-                  metadata: { runId, taskId: task.id, discovered, aboveThreshold },
+                  verbatimText: messages.join('\n\n'),
+                  metadata: {
+                    runId,
+                    taskId: task.id,
+                    digestId: digest.id,
+                    digestParts: messages,
+                    discovered: digest.summary.found,
+                    aboveThreshold: digest.summary.aboveThreshold,
+                  },
                 });
               }
             })

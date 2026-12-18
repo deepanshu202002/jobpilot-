@@ -364,7 +364,8 @@ describe('@jobpilot/db', () => {
 
   it('v7_clean_job_fields migration cleans polluted titles, merges colliding dedupe hashes cleanly, and marks incomplete rows', async () => {
     const { SQLITE_MIGRATIONS } = await import('./migrations.js');
-    const preV7 = SQLITE_MIGRATIONS.filter((m) => m.id !== 'v7_clean_job_fields');
+    const v7Index = SQLITE_MIGRATIONS.findIndex((m) => m.id === 'v7_clean_job_fields');
+    const preV7 = SQLITE_MIGRATIONS.slice(0, v7Index);
     const Database = (await import('better-sqlite3')).default;
     const rawDb = new Database(':memory:');
     try {
@@ -469,7 +470,7 @@ describe('@jobpilot/db', () => {
 
       const { runSqliteMigrations } = await import('./migrations.js');
       const applied = runSqliteMigrations(rawDb);
-      expect(applied).toEqual(['v7_clean_job_fields']);
+      expect(applied).toContain('v7_clean_job_fields');
 
       const rows = rawDb
         .prepare('SELECT id, title, status, alternate_links_json, dedupe_hash FROM jobs')

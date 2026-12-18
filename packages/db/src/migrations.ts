@@ -477,6 +477,38 @@ export const SQLITE_MIGRATIONS: readonly Migration[] = [
       CREATE INDEX IF NOT EXISTS jobs_fetched_at_idx ON jobs(fetched_at);
     `,
   },
+  {
+    id: 'v8_agent_digests',
+    sql: `
+      CREATE TABLE IF NOT EXISTS agent_digests (
+        id TEXT PRIMARY KEY NOT NULL,
+        run_id TEXT,
+        kind TEXT NOT NULL DEFAULT 'run',
+        summary_json TEXT NOT NULL,
+        messages_json TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS agent_digests_created_at_idx ON agent_digests(created_at);
+      CREATE INDEX IF NOT EXISTS agent_digests_run_id_idx ON agent_digests(run_id);
+
+      CREATE TABLE IF NOT EXISTS agent_digest_items (
+        id TEXT PRIMARY KEY NOT NULL,
+        digest_id TEXT NOT NULL REFERENCES agent_digests(id) ON DELETE CASCADE,
+        item_number INTEGER NOT NULL,
+        job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+        score INTEGER,
+        band TEXT NOT NULL DEFAULT 'apply',
+        posted_friendly TEXT NOT NULL,
+        snapshot_json TEXT NOT NULL,
+        expires_at TEXT NOT NULL
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS agent_digest_items_num_unique_idx
+        ON agent_digest_items(digest_id, item_number);
+      CREATE INDEX IF NOT EXISTS agent_digest_items_job_id_idx
+        ON agent_digest_items(job_id);
+    `,
+  },
 ];
 
 function reconcileAndNormalizeStoredJobs(sqlite: Database.Database): void {

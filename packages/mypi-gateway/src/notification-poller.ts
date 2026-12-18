@@ -239,15 +239,26 @@ export class NotificationPoller {
       };
     }
 
-    const text = formatNotificationBatchVerbatim(batch);
+    const rawParts =
+      batch.length === 1 && Array.isArray(batch[0]?.metadata?.digestParts)
+        ? (batch[0]!.metadata.digestParts as unknown[])
+            .filter((p): p is string => typeof p === 'string' && p.trim().length > 0)
+            .slice(0, 2)
+        : [];
+    const messagesToSend =
+      rawParts.length > 0
+        ? rawParts.map((p) => stripMarkdownSafe(p))
+        : [formatNotificationBatchVerbatim(batch)];
     const batchKey = sha256(`batch:${batch.map((b) => b.id).join(',')}`);
 
     try {
-      await this.opts.replySender({
-        conversationId,
-        text,
-        idempotencyKey: batchKey,
-      });
+      for (let i = 0; i < messagesToSend.length; i++) {
+        await this.opts.replySender({
+          conversationId,
+          text: messagesToSend[i]!,
+          idempotencyKey: i === 0 ? batchKey : sha256(`${batchKey}:${i}`),
+        });
+      }
     } catch (err) {
       const maxAttempts = batch.reduce((m, b) => Math.max(m, b.attempts), 0);
       const backoffMs = Math.min(900_000, 15_000 * 2 ** Math.min(maxAttempts, 6));

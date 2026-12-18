@@ -215,7 +215,7 @@ describe('Phase 2: Outbound Policy, Strict Apply Threshold & Proactive Daily Cap
     expect(due).toHaveLength(1);
     expect(due[0]!.eventType).toBe('task_completed');
     expect(due[0]!.verbatimText).not.toContain(runId);
-    expect(due[0]!.verbatimText).toContain('42 discovered');
+    expect(due[0]!.verbatimText).toContain('Found 42 jobs');
 
     // Configure dailyProactiveCap = 1 in profile preferences
     ctx.repos.profile.upsertProfile({

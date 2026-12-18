@@ -122,7 +122,11 @@ Status legend: `[x]` done | `[~]` in progress | `[ ]` pending | `[!]` blocked
   - Enforced per-run outbound cap (`<= 1` optional 90s progress note + `<= 1` completion/session summary without raw UUIDs) and configurable `dailyProactiveCap` (default `6`, clamped `1..24`) in `AgentRepository`, `GET /api/agent/notifications`, and `NotificationPoller` (`maxPerDay` + `MYPI_DAILY_PROACTIVE_CAP`).
   - Exposed Apply Threshold, Review Threshold, Borderline Band, and Daily Proactive Cap in both `ProfilePage` (Search Profile) and `SettingsPage` ("Matching Thresholds & Outbound Policy").
   - Verified with `pnpm -r build`, `pnpm run lint`, `apps/server/src/phase2-outbound-policy.test.ts`, and `packages/mypi-gateway/src/stage4-notifications.test.ts`.
-- [ ] **Phase 3 — Backend Digest Builder & Expiring Per-Digest Reference Map**
+- [x] **Phase 3 — Backend Digest Builder & Expiring Per-Digest Reference Map**:
+  - Added SQLite tables `agent_digests` and `agent_digest_items` (`v8_agent_digests` migration) and `DigestRepository` (`saveDigest`, `getByRunId`, `getLatest`, `resolveItemNumber`) mapping per-digest item numbers `1..N` cleanly with 48h expiry.
+  - Built `@jobpilot/shared/digest` (`renderDigestMessages`, `sanitizePlainPhoneText`, `containsRawUuid`) and `buildAndPersistRunDigest` (`apps/server/src/digest-service.ts`) generating <=2 plain-text messages (<=700 chars each, zero raw UUIDs) from real DB counts, local-timezone today vs earlier freshness, fit/review breakdown, top 2 rejection reasons, source warnings, normalized top 5 picks, and excluding `incomplete` rows.
+  - Updated `NotificationPoller` to send ordered `metadata.digestParts` sequentially as distinct <=700-char messages while still counting as 1 digest against daily caps, and wired `run.finished` / `/reports/daily`.
+  - Verified with `pnpm -r build`, `pnpm run lint`, `apps/server/src/phase3-digest.test.ts` (including 1,020-job run & expiry checks), and `packages/mypi-gateway/src/stage4-notifications.test.ts`.
 - [ ] **Phase 4 — Natural-Language Replies, Detail Cards, `YES <code>` Confirmation & Verifier**
 - [ ] **Phase 5 — Hybrid Web Search Tool**
 - [ ] **Phase 6 — Full E2E Suite, Manual iPhone Verification & Docs**
