@@ -33,7 +33,7 @@ import { LlmService, seedDefaultProviders } from '@jobpilot/llm';
 import { GmailAlertsSource, GmailClient, OutreachService, ReplyTracker } from '@jobpilot/mail';
 import { JobScorer } from '@jobpilot/matching';
 import { EmbeddingService, FactRetriever } from '@jobpilot/rag';
-import { ChatAssistant, PipelineOrchestrator } from '@jobpilot/agents';
+import { PipelineOrchestrator } from '@jobpilot/agents';
 import {
   AnswerBankResolver,
   ApplicationRunner,
@@ -84,7 +84,6 @@ export interface ServerContext {
   replyTracker: ReplyTracker;
   outreachService: OutreachService;
   orchestrator: PipelineOrchestrator;
-  chatAssistant?: ChatAssistant;
   repos: {
     agent: AgentRepository;
     settings: SettingsRepository;
@@ -216,7 +215,6 @@ export async function createServerContext(
   });
 
   const triggerRef: { fn?: () => Promise<string> } = {};
-  const chatAssistantRef: { instance?: ChatAssistant } = {};
   const getStatusText = () => {
     const pending = repos.approvals.list('pending').length;
     const totalJobs = repos.jobs.list({ page: 1, pageSize: 1 }).total;
@@ -430,11 +428,6 @@ export async function createServerContext(
             score: latestScore,
             resume,
           });
-          chatAssistantRef.instance?.recordShownJob(job.id, 'dashboard');
-          const tgChat = telegramChannel.getStatus().chatId;
-          if (tgChat) chatAssistantRef.instance?.recordShownJob(job.id, `telegram:${tgChat}`);
-          const ibPhone = inkboxChannel.getStatus().recipientPhone?.replace(/\D+/g, '').slice(-10);
-          if (ibPhone) chatAssistantRef.instance?.recordShownJob(job.id, `imessage:${ibPhone}`);
         }
       },
       onPostScoring: async () => {
@@ -601,163 +594,6 @@ export async function createServerContext(
   };
 
   triggerRef.fn = () => ctx.triggerRun!('manual');
-
-  if (process.env.USE_LEGACY_CHAT_ASSISTANT === 'true') {
-    const chatAssistant = new ChatAssistant({
-      llm,
-      approvalRepo: repos.approvals,
-      jobRepo: repos.jobs,
-      profileRepo: repos.profile,
-      answerRepo: repos.answers,
-      settingsRepo: repos.settings,
-      policyGuard,
-      auditLogger,
-      decideApproval: (approvalId, decision) =>
-        approvalManager.decideApproval(approvalId, decision),
-      requestApprovalForJob: async (jobId) => {
-        const job = repos.jobs.getById(jobId);
-        if (!job) throw new Error('Job not found');
-        const score = repos.jobs.getLatestScore(jobId);
-        const resume = score?.resumeId ? repos.profile.getResume(score.resumeId) : null;
-        return approvalManager.requestApproval({ job, score, resume });
-      },
-      triggerRun: async (opts) => {
-        const { runId } = await orchestrator.runOnce('manual', opts);
-        return runId;
-      },
-      stopRun: () => orchestrator.requestStop(),
-      getStatusSummary: getStatusText,
-      findCompanyContact: async ({ jobId, forceRefresh }) => {
-        const job = repos.jobs.getById(jobId);
-        if (!job) throw new Error('Job not found');
-        return contactDiscovery.discoverForJob(job, { forceRefresh });
-      },
-      writeApplicationEmail: async (params) => {
-        const job = repos.jobs.getById(params.jobId);
-        if (!job) throw new Error('Job not found');
-        let contactId = params.contactId;
-        let toEmail = params.toEmail;
-        if (!contactId && !toEmail) {
-          const discovered = await contactDiscovery.discoverForJob(job);
-          const top = discovered.eligibleContacts[0];
-          if (!top) {
-            throw new Error(discovered.message);
-          }
-          contactId = top.id;
-          toEmail = top.email;
-        }
-        return outreachService.composeOutreachEmail({
-          job,
-          contactId,
-          toEmail,
-          tone: params.tone,
-          customInstructions: params.customInstructions,
-          attachResume: params.attachResume ?? true,
-          attachCoverLetter: params.attachCoverLetter ?? false,
-          confirmedSensitiveContact: params.confirmedSensitiveContact,
-        });
-      },
-      writeCoverLetter: async ({ jobId, tone }) => {
-        const job = repos.jobs.getById(jobId);
-        if (!job) throw new Error('Job not found');
-        const profile = repos.profile.getProfile();
-        const score = repos.jobs.getLatestScore(jobId);
-        const resumes = repos.profile.listResumes();
-        const resume =
-          (score?.resumeId ? resumes.find((r) => r.id === score.resumeId) : null) ??
-          resumes.find((r) => r.isDefault) ??
-          resumes[0] ??
-          null;
-        const facts = repos.profile.listFacts().map(({ embedding: _e, ...rest }) => rest);
-        const companyFacts = repos.contacts.getCompanyByName(job.company)?.contextFacts ?? [];
-        return tailorService.generateCoverLetter({
-          job,
-          resume,
-          profile,
-          allFacts: facts,
-          requirements: score?.requirements,
-          companyContext: companyFacts,
-          tone,
-        });
-      },
-      requestEmailApproval: async ({ outreachId }) => {
-        const updated = await outreachService.requestApproval(outreachId, 'chat');
-        const job = repos.jobs.getById(updated.jobId);
-        if (!job) throw new Error('Job not found');
-        const contact = updated.contactId ? repos.contacts.getContactById(updated.contactId) : null;
-        await approvalManager.requestOutreachApproval({
-          outreachId: updated.id,
-          job,
-          toEmail: updated.toEmail,
-          contactType: contact?.type,
-          verifiedMx: contact?.verifiedMx,
-          subject: updated.subject,
-          bodyExcerpt: updated.body,
-          attachments: updated.attachments.map((a) => a.filename),
-          validationStatus: updated.validationStatus,
-          violations: updated.violations,
-          approvalHash: updated.approvalHash ?? '',
-          previewBaseUrl: process.env.JOBPILOT_PUBLIC_URL ?? null,
-        });
-        const attStr =
-          updated.attachments.length > 0
-            ? ` with ${updated.attachments.map((a) => a.filename).join(', ')}`
-            : '';
-        return {
-          outreach: updated,
-          readBackSummary: `Send this email to ${updated.toEmail}${attStr} (Subject: "${updated.subject}")?`,
-        };
-      },
-      decideOutreach: async (outreachId, decision) => {
-        const updated = await outreachService.decideOutreach(outreachId, decision);
-        if (
-          decision === 'approved' &&
-          resolveMailPreferences(repos.profile.getProfile()?.preferences).mailSendMode === 'send'
-        ) {
-          return outreachService.sendOutreach(updated.id);
-        }
-        return updated;
-      },
-      draftCompanyEmail: async ({ jobId, toEmail, customInstructions }) => {
-        const job = repos.jobs.getById(jobId);
-        if (!job) throw new Error('Job not found');
-        let resolvedEmail = toEmail;
-        let contactId: string | undefined;
-        if (!resolvedEmail) {
-          const discovered = await contactDiscovery.discoverForJob(job);
-          const top = discovered.eligibleContacts[0];
-          if (!top) {
-            throw new Error(discovered.message);
-          }
-          contactId = top.id;
-          resolvedEmail = top.email;
-        }
-        const draft = await outreachService.composeOutreachEmail({
-          job,
-          contactId,
-          toEmail: resolvedEmail,
-          customInstructions,
-        });
-        return {
-          subject: draft.subject,
-          body: draft.body,
-          savedToGmail: Boolean(draft.gmailDraftId),
-        };
-      },
-      embedText: async (q, localOnlyMode) => {
-        const res = await embeddings.embed(q, { localOnlyMode });
-        return res.vector;
-      },
-      embedAnswer: async (q) => {
-        const res = await embeddings.embed(q, {
-          localOnlyMode: repos.profile.getProfile()?.preferences.localOnlyMode,
-        });
-        return Buffer.from(new Float32Array(res.vector).buffer);
-      },
-    });
-    chatAssistantRef.instance = chatAssistant;
-    ctx.chatAssistant = chatAssistant;
-  }
 
   return ctx;
 }

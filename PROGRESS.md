@@ -42,6 +42,14 @@ Status legend: `[x]` done | `[~]` in progress | `[ ]` pending | `[!]` blocked
 - [x] Eval suite (`fixtures/` + CLI/CI eval runner)
 - [x] Phase 4 tests, lint, typecheck
 
+## Phase 12: Single MyPiAgent Architecture Consolidation
+
+- [x] `packages/mypi-gateway`: Hardened standalone MyPiAgent gateway (`--no-tools` / `--no-builtin-tools --tools <allowlist>`, startup self-check refusing `bash`/`fs`/`inkbox_*`, dedicated empty workspace, fail-closed sender allowlist)
+- [x] `apps/server/src/routes/agent.ts`: Scoped Bearer service API (`/api/agent/*`), idempotency table, async `agent_tasks`, durable `agent_notifications` outbox, single unified `approvals` queue with `actionHash`-bound single-use `JP-...` codes, fact provenance/versioning
+- [x] `packages/mypi-gateway/src/jobpilot-tools.ts`: 30 typed JobPilot backend API tools, turn budgets (`maxToolCalls`, `maxTokensPerTurn`, `maxTurnDurationMs`), `skills/jobpilot/SKILL.md`, `jobpilot doctor --agent` check
+- [x] Proactive notification outbox poller with batching, rate limits, offline persistence & reconnect drain, plus loopback-only `/api/chat` bridge and outbound-only Inkbox / non-agent Telegram channels
+- [x] Removed obsolete `ChatAssistant`, `PiAgentRuntime`, and unused `skills/{scout,tailor,applier,outreach,tracker}.md`; verified 20-prompt NL parity suite and full workspace test suite
+
 ## Phase 5: Channels and Approvals
 
 - [x] `packages/channels`: `Channel` interface, notification templates, approval flow with expiry

@@ -90,11 +90,17 @@ Persistence layer (`schema.ts`, `migrations.ts`, `client.ts`, `repositories/*`):
 
 ### `packages/agents`
 
-- `runtime.ts`: `AgentRuntime` interface + `PiAgentRuntime` wrapping `@earendil-works/pi-agent-core` with `PolicyGuard` `beforeToolCall` hooks and `skills/*.md` playbooks.
-- `orchestrator.ts`: `PipelineOrchestrator` coordinating Scout -> Matcher -> Tailor -> Approval -> Tracker.
+- `orchestrator.ts`: Deterministic `PipelineOrchestrator` coordinating Scout -> Matcher -> Tailor -> Approval -> Tracker (fixed-step LLM calls in `matching`, `tailor`, and `mail`, with zero competing autonomous planner loops).
+
+### `packages/mypi-gateway`
+
+- Hardened single autonomous AI agent (`MyPiAgent` running Pi RPC in an isolated empty workspace with built-in shell/fs tools and `inkbox_*` outbound tools disabled at startup and verified by `runHardenedStartupSelfCheck`).
+- `allowlist.ts`, `tool-policy.ts`, `hardened-extension.ts`: Fail-closed sender allowlist (`INKBOX_PI_ALLOWED_SENDERS`), allowlisted JobPilot API tools only (`jobpilot-tools.ts`), per-turn call/token/duration budgets.
+- `notification-poller.ts`: Polls `/api/agent/notifications` with backoff, rate-limiting, batching, and offline queue drain, forwarding verbatim backend notifications and single-use `JP-...` confirmation codes.
+- Optional loopback-only HTTP bridge (`createHardenedBridgeHandler` on `127.0.0.1`) so Dashboard `/api/chat` routes to the exact same hardened `MyPiAgent` session runtime.
 
 ## Apps
 
-- `apps/server`: Express 5 REST + SSE API, Helmet/CSP/CSRF/rate-limit, session auth, static UI serving.
+- `apps/server`: Express 5 REST + SSE API + `/api/agent/*` scoped Bearer service endpoints + unified `approvals` queue with `actionHash`-bound single-use codes, Helmet/CSP/CSRF/rate-limit, session auth, static UI serving.
 - `apps/web`: React 18 + Vite + Tailwind + Radix UI dashboard.
-- `apps/cli`: Commander CLI (`init`, `start`, `doctor`, `backup`, `reset-passcode`, `run-once`, `export-data`, `eval`).
+- `apps/cli`: Commander CLI (`init`, `start`, `doctor [--sources|--llm|--agent]`, `backup`, `reset-passcode`, `run-once`, `export-data`, `eval`).

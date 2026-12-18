@@ -528,8 +528,7 @@ export function createApp(
     });
   });
 
-  // Dashboard chat routes forward to the locked-down MyPiAgent bridge when configured.
-  // Legacy ChatAssistant stays OFF by default (USE_LEGACY_CHAT_ASSISTANT=true temporary rollback only).
+  // Dashboard chat routes forward exclusively to the locked-down MyPiAgent bridge.
   const dashboardChatHistory = new Map<
     string,
     Array<{ role: 'user' | 'assistant'; content: string; ts: string }>
@@ -537,16 +536,6 @@ export function createApp(
 
   api.get('/chat/history', (req, res) => {
     const sessionId = typeof req.query.sessionId === 'string' ? req.query.sessionId : 'dashboard';
-    const bridgeUrl = process.env.MYPI_LOCAL_BRIDGE_URL?.trim();
-    if (!bridgeUrl && ctx.chatAssistant && process.env.USE_LEGACY_CHAT_ASSISTANT === 'true') {
-      const session = ctx.chatAssistant.getSession(sessionId);
-      res.json({
-        sessionId,
-        history: session.history,
-        lastListedJobs: session.lastListedJobs,
-      });
-      return;
-    }
     res.json({
       sessionId,
       history: dashboardChatHistory.get(sessionId) ?? [],
@@ -604,17 +593,6 @@ export function createApp(
       return;
     }
 
-    if (ctx.chatAssistant && process.env.USE_LEGACY_CHAT_ASSISTANT === 'true') {
-      const reply = await ctx.chatAssistant.handleMessage(body.message, body.sessionId);
-      const session = ctx.chatAssistant.getSession(body.sessionId);
-      res.json({
-        reply,
-        history: session.history,
-        lastListedJobs: session.lastListedJobs,
-      });
-      return;
-    }
-
     throw new ExternalServiceError(
       'Dashboard chat routes through MyPiAgent. Configure MYPI_LOCAL_BRIDGE_URL and MYPI_LOCAL_BRIDGE_TOKEN (or chat with MyPiAgent directly on iMessage).',
     );
@@ -636,7 +614,6 @@ export function createApp(
         signal: AbortSignal.timeout(10_000),
       }).catch(() => undefined);
     }
-    ctx.chatAssistant?.clearSession(sessionId);
     res.json({ cleared: true });
   });
 
