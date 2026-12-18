@@ -69,6 +69,8 @@ export interface HardenedGatewayConfig {
   maxToolCalls?: number;
   maxTokensPerTurn?: number;
   maxTurnDurationMs?: number;
+  model?: string;
+  fallbackModels?: string[];
   bridgePort?: number;
   bridgeToken?: string;
 }
@@ -84,6 +86,7 @@ export type TurnRunnerFn = (params: {
   jobpilotToken?: string;
   maxToolCalls?: number;
   maxTokensPerTurn?: number;
+  model?: string;
   timeoutMs?: number;
   piBin?: string;
   signal?: AbortSignal;
@@ -184,6 +187,17 @@ export function loadHardenedGatewayConfig(
     5000,
     Math.floor(Number(env.MYPI_MAX_TURN_MS || 120_000) || 120_000),
   );
+  const model = String(env.MYPI_MODEL || saved.model || '').trim() || undefined;
+  const rawFallbacks = env.MYPI_FALLBACK_MODELS
+    ? String(env.MYPI_FALLBACK_MODELS)
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean)
+    : Array.isArray(saved.fallbackModels)
+      ? saved.fallbackModels.filter(
+          (s): s is string => typeof s === 'string' && s.trim().length > 0,
+        )
+      : [];
   const bridgeToken = String(env.MYPI_LOCAL_BRIDGE_TOKEN || saved.bridgeToken || '').trim();
   const bridgePort = Number(env.MYPI_LOCAL_BRIDGE_PORT || saved.bridgePort || 18794);
   if (bridgeToken && (!Number.isInteger(bridgePort) || bridgePort < 1 || bridgePort > 65535)) {
@@ -221,6 +235,8 @@ export function loadHardenedGatewayConfig(
     maxToolCalls,
     maxTokensPerTurn,
     maxTurnDurationMs,
+    model,
+    fallbackModels: rawFallbacks,
     bridgePort: bridgeToken ? bridgePort : undefined,
     bridgeToken: bridgeToken || undefined,
   };
@@ -259,6 +275,8 @@ export class HardenedGatewayRuntime {
       maxToolCalls?: number;
       maxTokensPerTurn?: number;
       maxTurnDurationMs?: number;
+      model?: string;
+      fallbackModels?: string[];
     },
     private readonly deps: {
       turnRunner?: TurnRunnerFn;
@@ -444,21 +462,52 @@ export class HardenedGatewayRuntime {
       'Keep replies concise, honest, and plain text.',
     ].join('\n');
 
-    return this.turnRunner({
-      workspaceDir: this.config.workspaceDir,
-      sessionFile,
-      message: text,
-      systemContext,
-      skillText,
-      allowedTools: this.config.allowedTools ?? [],
-      jobpilotApiUrl: this.config.jobpilotApiUrl,
-      jobpilotToken: this.config.jobpilotToken,
-      maxToolCalls: this.config.maxToolCalls,
-      maxTokensPerTurn: this.config.maxTokensPerTurn,
-      timeoutMs: this.config.maxTurnDurationMs,
-      piBin: this.config.piBin,
-      signal: controller.signal,
-    });
+    const runOnce = (modelOverride?: string) =>
+      this.turnRunner({
+        workspaceDir: this.config.workspaceDir,
+        sessionFile,
+        message: text,
+        systemContext,
+        skillText,
+        allowedTools: this.config.allowedTools ?? [],
+        jobpilotApiUrl: this.config.jobpilotApiUrl,
+        jobpilotToken: this.config.jobpilotToken,
+        maxToolCalls: this.config.maxToolCalls,
+        maxTokensPerTurn: this.config.maxTokensPerTurn,
+        model: modelOverride ?? this.config.model,
+        timeoutMs: this.config.maxTurnDurationMs,
+        piBin: this.config.piBin,
+        signal: controller.signal,
+      });
+
+    const modelsToTry: Array<string | undefined> = [
+      this.config.model,
+      ...(this.config.fallbackModels ?? []).filter((m) => m && m !== this.config.model),
+    ];
+
+    let lastErr: unknown;
+    for (let i = 0; i < modelsToTry.length; i += 1) {
+      if (controller.signal.aborted) break;
+      try {
+        return await runOnce(modelsToTry[i]);
+      } catch (err) {
+        lastErr = err;
+        const msg = err instanceof Error ? err.message : String(err);
+        const isTransientUpstream = /503|429|UNAVAILABLE|high demand|timed out|overloaded/i.test(
+          msg,
+        );
+        if (!isTransientUpstream || i + 1 >= modelsToTry.length) {
+          throw err;
+        }
+        this.logger.warn({
+          event: 'imessage_turn_model_fallback',
+          failedModel: modelsToTry[i] ?? 'default',
+          nextModel: modelsToTry[i + 1],
+          error: msg,
+        });
+      }
+    }
+    throw lastErr;
   }
 
   /**
@@ -558,12 +607,22 @@ export class HardenedGatewayRuntime {
       if (controller.signal.aborted) {
         return;
       }
+      const errText = err instanceof Error ? err.message : String(err);
       this.logger.error({
         event: 'imessage_turn_failed',
         senderMasked: maskPhone(inbound.sender),
         eventId: inbound.eventId,
-        error: err instanceof Error ? err.message : String(err),
+        error: errText,
       });
+      await this.deps
+        .replySender({
+          conversationId: inbound.conversationId,
+          text: stripMarkdownForIMessage(
+            `Sorry, I hit a problem handling that request: ${errText.slice(0, 320)}`,
+          ),
+          idempotencyKey: sha256(`reply_err:${inbound.eventId}`),
+        })
+        .catch(() => undefined);
     } finally {
       if (this.activeTurns.get(threadKey) === controller) {
         this.activeTurns.delete(threadKey);
@@ -773,6 +832,8 @@ export async function startHardenedGateway(
       maxToolCalls: config.maxToolCalls,
       maxTokensPerTurn: config.maxTokensPerTurn,
       maxTurnDurationMs: config.maxTurnDurationMs,
+      model: config.model,
+      fallbackModels: config.fallbackModels,
     },
     {
       logger,

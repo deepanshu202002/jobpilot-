@@ -318,4 +318,74 @@ describe('Stage 1: MyPiAgent Hardening', () => {
       await runtime.close();
     }
   });
+
+  it('tries fallbackModels on transient 503 and sends clean error reply to iMessage if all fail', async () => {
+    const homeDir = makeTempDir('mypi-fb-home-');
+    const wsDir = makeTempDir('mypi-fb-ws-');
+    const replies: string[] = [];
+    const triedModels: Array<string | undefined> = [];
+
+    const runtime = new HardenedGatewayRuntime(
+      {
+        homeDir,
+        workspaceDir: wsDir,
+        identity: 'testagent',
+        allowedSenders: ['+15551234567'],
+        model: 'google/gemini-4-hydrogen',
+        fallbackModels: ['google/gemini-flash-lite-latest'],
+      },
+      {
+        turnRunner: async ({ model, message }) => {
+          triedModels.push(model);
+          if (message === 'recover') {
+            if (model === 'google/gemini-4-hydrogen') {
+              throw new Error('Model error: High demand (HTTP 503)');
+            }
+            return 'Recovered on fallback model!';
+          }
+          throw new Error('Model error: UNAVAILABLE (HTTP 503)');
+        },
+        replySender: async ({ text }) => {
+          replies.push(text);
+        },
+        logger: createRedactedLogger(() => {}),
+      },
+    );
+
+    try {
+      await runtime.handleVerifiedEvent({
+        id: 'evt_fb_1',
+        event_type: 'imessage.received',
+        data: {
+          message: {
+            id: 'm_fb_1',
+            conversation_id: 'conv_fb',
+            sender_number: '+15551234567',
+            content: 'recover',
+          },
+        },
+      });
+      await runtime.waitIdle();
+      expect(triedModels).toEqual(['google/gemini-4-hydrogen', 'google/gemini-flash-lite-latest']);
+      expect(replies[0]).toBe('Recovered on fallback model!');
+
+      await runtime.handleVerifiedEvent({
+        id: 'evt_fb_2',
+        event_type: 'imessage.received',
+        data: {
+          message: {
+            id: 'm_fb_2',
+            conversation_id: 'conv_fb',
+            sender_number: '+15551234567',
+            content: 'fail-all',
+          },
+        },
+      });
+      await runtime.waitIdle();
+      expect(replies[1]).toContain('Sorry, I hit a problem handling that request:');
+      expect(replies[1]).toContain('HTTP 503');
+    } finally {
+      await runtime.close();
+    }
+  });
 });

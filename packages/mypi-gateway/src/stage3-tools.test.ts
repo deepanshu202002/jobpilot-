@@ -271,4 +271,48 @@ setTimeout(() => process.exit(0), 5000);
     expect(result).toContain('Tools completed (1): search_jobs.');
     expect(result).toContain('Partial search summary.');
   });
+
+  it('caps runaway auto_retry_start loops on 503 and surfaces extracted model error', async () => {
+    const ws = makeTempDir('mypi-retry-ws-');
+    const sessionDir = makeTempDir('mypi-retry-sess-');
+    const mockPi = path.join(sessionDir, 'mock-pi-503.mjs');
+
+    fs.writeFileSync(
+      mockPi,
+      `
+import readline from 'node:readline';
+const rl = readline.createInterface({ input: process.stdin });
+rl.on('line', (line) => {
+  const msg = JSON.parse(line);
+  if (msg.type === 'prompt') {
+    process.stdout.write(JSON.stringify({ type: 'response', id: msg.id, command: 'prompt', success: true, data: { disposition: 'started' } }) + '\\n');
+    process.stdout.write(JSON.stringify({
+      type: 'message_end',
+      message: {
+        role: 'assistant',
+        stopReason: 'error',
+        errorMessage: JSON.stringify({ error: { code: 503, message: 'High demand temporary spike' } }),
+        content: [],
+      },
+    }) + '\\n');
+    process.stdout.write(JSON.stringify({ type: 'auto_retry_start' }) + '\\n');
+    process.stdout.write(JSON.stringify({ type: 'auto_retry_start' }) + '\\n');
+  }
+});
+setTimeout(() => process.exit(0), 5000);
+`.trim(),
+    );
+
+    await expect(
+      runHardenedPiTurn({
+        workspaceDir: ws,
+        sessionFile: path.join(sessionDir, 'session.jsonl'),
+        message: 'run linkedin scrape',
+        systemContext: 'ctx',
+        allowedTools: ['start_job_scraping'],
+        maxAutoRetries: 1,
+        piBin: mockPi,
+      }),
+    ).rejects.toThrow(/Model error: High demand temporary spike \(HTTP 503\)/);
+  });
 });

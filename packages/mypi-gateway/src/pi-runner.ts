@@ -58,6 +58,7 @@ export function buildHardenedPiArgs(options: {
   sessionFile?: string;
   noSession?: boolean;
   allowedTools?: readonly string[];
+  model?: string;
   extraArgs?: readonly string[];
 }): string[] {
   const allowed = [...(options.allowedTools ?? [])].filter(Boolean);
@@ -75,6 +76,9 @@ export function buildHardenedPiArgs(options: {
     '-e',
     options.extensionPath,
   ];
+  if (options.model?.trim()) {
+    args.push('--model', options.model.trim());
+  }
   if (options.noSession) {
     args.push('--no-session');
   } else if (options.sessionFile) {
@@ -272,11 +276,53 @@ export interface HardenedTurnOptions {
   jobpilotToken?: string;
   maxToolCalls?: number;
   maxTokensPerTurn?: number;
+  maxAutoRetries?: number;
+  model?: string;
   untrustedTrigger?: boolean;
   piBin?: string;
   extensionPath?: string;
   signal?: AbortSignal;
   timeoutMs?: number;
+}
+
+export function formatPiModelError(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return 'Model returned an unknown error.';
+  try {
+    let cur: unknown = JSON.parse(trimmed);
+    for (let depth = 0; depth < 3; depth += 1) {
+      if (cur && typeof cur === 'object' && 'error' in cur) {
+        const inner = (cur as { error: unknown }).error;
+        if (typeof inner === 'string') {
+          try {
+            cur = JSON.parse(inner);
+            continue;
+          } catch {
+            return inner.slice(0, 300);
+          }
+        }
+        cur = inner;
+      } else if (cur && typeof cur === 'object' && 'message' in cur) {
+        const obj = cur as Record<string, unknown>;
+        const msg = String(obj.message);
+        if (msg.trim().startsWith('{')) {
+          try {
+            cur = JSON.parse(msg);
+            continue;
+          } catch {
+            // fall through
+          }
+        }
+        const code = obj.code ? ` (HTTP ${String(obj.code)})` : '';
+        return `${msg.slice(0, 260)}${code}`;
+      } else {
+        break;
+      }
+    }
+  } catch {
+    // plain text fallback
+  }
+  return trimmed.slice(0, 300);
 }
 
 export async function runHardenedPiTurn(options: HardenedTurnOptions): Promise<string> {
@@ -286,10 +332,12 @@ export async function runHardenedPiTurn(options: HardenedTurnOptions): Promise<s
   const allowedTools = [...(options.allowedTools ?? [])];
   const maxToolCalls = Math.max(1, Math.min(50, Math.floor(options.maxToolCalls ?? 12)));
   const maxTokensPerTurn = Math.max(1000, Math.floor(options.maxTokensPerTurn ?? 60_000));
+  const maxAutoRetries = Math.max(0, Math.min(3, Math.floor(options.maxAutoRetries ?? 1)));
   const args = buildHardenedPiArgs({
     extensionPath,
     sessionFile: options.sessionFile,
     allowedTools,
+    model: options.model,
   });
   const spec = buildSpawnSpec(piBin, args);
 
@@ -338,6 +386,8 @@ export async function runHardenedPiTurn(options: HardenedTurnOptions): Promise<s
     let totalTokensUsed = 0;
     const toolCallsExecuted: string[] = [];
     let budgetStopReason: string | null = null;
+    let lastModelError: string | null = null;
+    let autoRetryCount = 0;
     let turnFailure: Error | null = null;
     let killer: ReturnType<typeof setTimeout> | undefined;
 
@@ -348,10 +398,12 @@ export async function runHardenedPiTurn(options: HardenedTurnOptions): Promise<s
 
     const timeoutMs = options.timeoutMs ?? DEFAULT_TURN_TIMEOUT_MS;
     const timer = setTimeout(() => {
-      if (toolCallsExecuted.length > 0) {
+      if (lastModelError) {
+        turnFailure = new Error(`Model error: ${formatPiModelError(lastModelError)}`);
+      } else if (toolCallsExecuted.length > 0) {
         budgetStopReason = `turn time budget reached (${Math.round(timeoutMs / 1000)}s)`;
       } else {
-        turnFailure = new Error('MyPiAgent turn timed out.');
+        turnFailure = new Error('MyPiAgent turn timed out waiting for the model.');
       }
       stopChild();
     }, timeoutMs);
@@ -417,6 +469,16 @@ export async function runHardenedPiTurn(options: HardenedTurnOptions): Promise<s
         accepted = true;
       } else if (event.type === 'tool_execution_start' && typeof event.toolName === 'string') {
         toolCallsExecuted.push(event.toolName);
+      } else if (event.type === 'auto_retry_start') {
+        autoRetryCount += 1;
+        if (autoRetryCount > maxAutoRetries) {
+          const msg = lastModelError
+            ? formatPiModelError(lastModelError)
+            : 'Model failed and exceeded retry limit.';
+          turnFailure ??= new Error(`Model error: ${msg}`);
+          stopChild();
+          return;
+        }
       } else if (event.type === 'agent_settled') {
         settled = true;
       } else if (event.type === 'message_end' && event.message) {
@@ -431,6 +493,9 @@ export async function runHardenedPiTurn(options: HardenedTurnOptions): Promise<s
         }
         if (event.message.role === 'assistant') {
           finalAssistant = event.message;
+          if (event.message.stopReason === 'error' && event.message.errorMessage) {
+            lastModelError = event.message.errorMessage;
+          }
         }
         if (totalTokensUsed > maxTokensPerTurn && !budgetStopReason) {
           budgetStopReason = `token budget reached (${totalTokensUsed}/${maxTokensPerTurn} tokens)`;
@@ -501,7 +566,9 @@ export async function runHardenedPiTurn(options: HardenedTurnOptions): Promise<s
           );
         }
         if (finalAssistant?.stopReason === 'error') {
-          throw new Error(finalAssistant.errorMessage || 'Pi model returned an error.');
+          throw new Error(
+            formatPiModelError(finalAssistant.errorMessage || 'Pi model returned an error.'),
+          );
         }
         if (code !== 0 || finalAssistant?.stopReason !== 'stop') {
           throw new Error(
