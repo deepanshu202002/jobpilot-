@@ -298,4 +298,60 @@ describe('Stage 2: Scoped /api/agent API, Idempotency, Verbatim Approval Codes &
     expect(expiredRes.status).toBe(403);
     expect(expiredRes.body.error.message).toMatch(/expired/i);
   });
+
+  it('enqueues durable agent_notifications from EventBus lifecycle events without duplicating', () => {
+    const job = seedJob();
+
+    ctx.eventBus.emit({
+      type: 'run.finished',
+      ts: new Date().toISOString(),
+      runId: 'run_notify_1',
+      status: 'completed',
+      stats: { discovered: 5, aboveThreshold: 2 },
+    });
+    // Re-emitting same runId dedupes via dedupeKey
+    ctx.eventBus.emit({
+      type: 'run.finished',
+      ts: new Date().toISOString(),
+      runId: 'run_notify_1',
+      status: 'completed',
+      stats: { discovered: 5, aboveThreshold: 2 },
+    });
+
+    ctx.eventBus.emit({
+      type: 'run.finished',
+      ts: new Date().toISOString(),
+      runId: 'run_session_2',
+      status: 'completed',
+      stats: {
+        discovered: 0,
+        sources: { linkedin: { stopReason: 'session_expired' } },
+      },
+    });
+
+    const outreach = ctx.repos.mail.createOutreach({
+      jobId: job.id,
+      toEmail: 'talent@acme.ai',
+      subject: 'AI Engineer Application',
+      body: 'Body text',
+    });
+    ctx.eventBus.emit({
+      type: 'outreach.updated',
+      ts: new Date().toISOString(),
+      outreachId: outreach.id,
+      jobId: job.id,
+      status: 'replied',
+    });
+
+    const due = ctx.repos.agent.listDueNotifications(20);
+    const types = due.map((n) => n.eventType);
+    expect(types).toContain('task_completed');
+    expect(types).toContain('session_needed');
+    expect(types).toContain('reply_received');
+    expect(due.filter((n) => n.dedupeKey === 'run_completed:run_notify_1')).toHaveLength(1);
+    expect(due.find((n) => n.eventType === 'session_needed')?.verbatimText).toContain('linkedin');
+    expect(due.find((n) => n.eventType === 'reply_received')?.verbatimText).toContain(
+      'talent@acme.ai',
+    );
+  });
 });

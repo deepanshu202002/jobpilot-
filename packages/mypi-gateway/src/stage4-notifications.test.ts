@@ -1,0 +1,237 @@
+import fs from 'node:fs';
+import { createServer } from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import type { AgentNotificationRecord } from '@jobpilot/shared';
+import {
+  HardenedGatewayRuntime,
+  NotificationPoller,
+  createRedactedLogger,
+  formatNotificationBatchVerbatim,
+} from './index.js';
+
+const tempDirs: string[] = [];
+
+function makeTempDir(prefix: string): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
+  }
+});
+
+describe('Stage 4: Proactive Notification Outbox, Batching & Offline Queueing', () => {
+  it('formatNotificationBatchVerbatim preserves verbatim backend text and single-use confirmation codes', () => {
+    const single = formatNotificationBatchVerbatim([
+      { verbatimText: '[Approval Needed] Reply with code **JP-TEST99** to confirm.' },
+    ]);
+    expect(single).toBe('[Approval Needed] Reply with code JP-TEST99 to confirm.');
+
+    const multi = formatNotificationBatchVerbatim([
+      { verbatimText: 'Scraping task tsk_1 finished (12 discovered, 3 matched).' },
+      { verbatimText: '[Approval Needed: Send Email] Reply with code JP-ABC123.' },
+    ]);
+    expect(multi).toContain('[JobPilot Updates (2)]');
+    expect(multi).toContain('1. Scraping task tsk_1 finished (12 discovered, 3 matched).');
+    expect(multi).toContain('2. [Approval Needed: Send Email] Reply with code JP-ABC123.');
+  });
+
+  it('queues notifications when offline, batches on reconnect, respects rate limits, and retries on send failure', async () => {
+    const homeDir = makeTempDir('mypi-s4-home-');
+    const wsDir = makeTempDir('mypi-s4-ws-');
+    let nowMs = Date.parse('2026-12-18T10:00:00.000Z');
+
+    const store: AgentNotificationRecord[] = [
+      {
+        id: 'ntf_1',
+        eventType: 'task_completed',
+        dedupeKey: 'k1',
+        verbatimText: 'Scraping task tsk_1 finished (10 discovered, 2 matched).',
+        metadata: {},
+        status: 'pending',
+        attempts: 0,
+        nextAttemptAt: new Date(nowMs - 1000).toISOString(),
+        deliveredAt: null,
+        createdAt: new Date(nowMs - 5000).toISOString(),
+      },
+      {
+        id: 'ntf_2',
+        eventType: 'approval_needed',
+        dedupeKey: 'k2',
+        verbatimText: '[Approval Needed] J-abcd1234 — Reply with code JP-991122.',
+        metadata: {},
+        status: 'pending',
+        attempts: 0,
+        nextAttemptAt: new Date(nowMs - 1000).toISOString(),
+        deliveredAt: null,
+        createdAt: new Date(nowMs - 4000).toISOString(),
+      },
+      {
+        id: 'ntf_3',
+        eventType: 'reply_received',
+        dedupeKey: 'k3',
+        verbatimText: 'Recruiter reply received for J-abcd1234 (AI Engineer at Acme).',
+        metadata: {},
+        status: 'pending',
+        attempts: 0,
+        nextAttemptAt: new Date(nowMs - 1000).toISOString(),
+        deliveredAt: null,
+        createdAt: new Date(nowMs - 3000).toISOString(),
+      },
+    ];
+
+    const ackHistory: Array<{
+      deliveredIds: string[];
+      retryIds: Array<{ id: string; nextAttemptIso: string; rateLimited: boolean }>;
+    }> = [];
+
+    const apiServer = createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (c) => chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c)));
+      req.on('end', () => {
+        if (req.url?.startsWith('/api/agent/notifications') && req.method === 'GET') {
+          const due = store.filter(
+            (n) =>
+              n.status !== 'delivered' &&
+              (!n.nextAttemptAt || Date.parse(n.nextAttemptAt) <= nowMs),
+          );
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ notifications: due }));
+          return;
+        }
+        if (req.url === '/api/agent/notifications/ack' && req.method === 'POST') {
+          const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+            deliveredIds: string[];
+            retryIds: Array<{ id: string; nextAttemptIso: string; rateLimited: boolean }>;
+          };
+          ackHistory.push(body);
+          for (const id of body.deliveredIds) {
+            const item = store.find((s) => s.id === id);
+            if (item) item.status = 'delivered';
+          }
+          for (const r of body.retryIds) {
+            const item = store.find((s) => s.id === r.id);
+            if (item) {
+              item.status = r.rateLimited ? 'rate_limited' : 'pending';
+              item.attempts += 1;
+              item.nextAttemptAt = r.nextAttemptIso;
+            }
+          }
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(
+            JSON.stringify({ delivered: body.deliveredIds.length, retried: body.retryIds.length }),
+          );
+          return;
+        }
+        res.writeHead(404);
+        res.end();
+      });
+    });
+
+    await new Promise<void>((resolve) => apiServer.listen(0, '127.0.0.1', resolve));
+    const port = (apiServer.address() as { port: number }).port;
+    const jobpilotApiUrl = `http://127.0.0.1:${port}`;
+
+    const deliveredMessages: Array<{ conversationId: string; text: string }> = [];
+    let failNextSend = false;
+
+    const runtime = new HardenedGatewayRuntime(
+      {
+        homeDir,
+        workspaceDir: wsDir,
+        identity: 'testagent',
+        allowedSenders: ['+15551234567'],
+      },
+      {
+        turnRunner: async () => 'hi back',
+        replySender: async ({ conversationId, text }) => {
+          deliveredMessages.push({ conversationId, text });
+        },
+        logger: createRedactedLogger(() => {}),
+      },
+    );
+
+    const poller = new NotificationPoller({
+      jobpilotApiUrl,
+      jobpilotToken: 'tok_notify_test',
+      resolveTarget: () => runtime.getPrimaryTarget('imessage'),
+      replySender: async ({ conversationId, text }) => {
+        if (failNextSend) {
+          throw new Error('Inkbox temporarily unreachable');
+        }
+        deliveredMessages.push({ conversationId, text });
+      },
+      logger: createRedactedLogger(() => {}),
+      minDispatchIntervalMs: 10_000,
+      maxPerHour: 12,
+      maxBatchSize: 2,
+      nowFn: () => nowMs,
+    });
+
+    try {
+      // 1. Offline / no conversation target yet -> notifications stay pending in backend outbox
+      const noTargetRes = await poller.flushOnce();
+      expect(noTargetRes).toMatchObject({
+        fetched: 3,
+        delivered: 0,
+        skippedReason: 'no_target_conversation',
+      });
+      expect(store.every((n) => n.status === 'pending')).toBe(true);
+
+      // 2. Allow-listed inbound message establishes primary iMessage target
+      await runtime.handleVerifiedEvent({
+        id: 'evt_hi',
+        event_type: 'imessage.received',
+        data: {
+          message: {
+            id: 'm_hi',
+            conversation_id: 'conv_primary_1',
+            sender_number: '+15551234567',
+            content: 'hi',
+          },
+        },
+      });
+      await runtime.waitIdle();
+      expect(runtime.getPrimaryTarget('imessage')).toBe('conv_primary_1');
+
+      // 3. Reconnect flush fails temporarily -> backoff retry, zero items dropped
+      failNextSend = true;
+      const errRes = await poller.flushOnce();
+      expect(errRes).toMatchObject({
+        fetched: 3,
+        delivered: 0,
+        deferred: 2,
+        skippedReason: 'send_failed',
+      });
+      expect(store.every((n) => n.status !== 'delivered')).toBe(true);
+
+      // Advance past retry backoff (15s) and restore connectivity
+      nowMs += 20_000;
+      failNextSend = false;
+
+      // 4. Reconnect flush batches first 2 notifications into one digest and defers 3rd for rate-limit spacing
+      const okBatch = await poller.flushOnce();
+      expect(okBatch).toMatchObject({ fetched: 3, delivered: 2, deferred: 1 });
+      const digest = deliveredMessages[deliveredMessages.length - 1]!;
+      expect(digest.conversationId).toBe('conv_primary_1');
+      expect(digest.text).toContain('[JobPilot Updates (2)]');
+      expect(digest.text).toContain('JP-991122');
+
+      // Advance 11s -> 3rd notification is delivered individually
+      nowMs += 11_000;
+      const secondBatch = await poller.flushOnce();
+      expect(secondBatch).toMatchObject({ fetched: 1, delivered: 1, deferred: 0 });
+      expect(store.every((n) => n.status === 'delivered')).toBe(true);
+    } finally {
+      await poller.stop();
+      await runtime.close();
+      apiServer.closeAllConnections();
+      await new Promise<void>((resolve) => apiServer.close(() => resolve()));
+    }
+  });
+});

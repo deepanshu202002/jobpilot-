@@ -15,6 +15,7 @@ import {
   type RedactedGatewayLogger,
 } from './allowlist.js';
 import { JOBPILOT_TOOL_NAMES } from './jobpilot-tools.js';
+import { NotificationPoller } from './notification-poller.js';
 import { runHardenedPiTurn, runHardenedStartupSelfCheck } from './pi-runner.js';
 import { assertDedicatedWorkspace } from './tool-policy.js';
 
@@ -61,6 +62,10 @@ export interface HardenedGatewayConfig {
   allowedTools?: string[];
   jobpilotApiUrl?: string;
   jobpilotToken?: string;
+  notifyConversationId?: string;
+  notifyPollIntervalMs?: number;
+  notifyMinIntervalMs?: number;
+  notifyMaxPerHour?: number;
   maxToolCalls?: number;
   maxTokensPerTurn?: number;
   maxTurnDurationMs?: number;
@@ -150,6 +155,21 @@ export function loadHardenedGatewayConfig(
     env.JOBPILOT_API_URL || saved.jobpilotApiUrl || 'http://127.0.0.1:4310',
   ).replace(/\/+$/, '');
   const jobpilotToken = String(env.JOBPILOT_AGENT_TOKEN || saved.jobpilotToken || '').trim();
+  const notifyConversationId = String(
+    env.MYPI_NOTIFY_CONVERSATION_ID || saved.notifyConversationId || '',
+  ).trim();
+  const notifyPollIntervalMs = Math.max(
+    1000,
+    Math.floor(Number(env.MYPI_NOTIFY_POLL_MS || 15_000) || 15_000),
+  );
+  const notifyMinIntervalMs = Math.max(
+    0,
+    Math.floor(Number(env.MYPI_NOTIFY_MIN_INTERVAL_MS || 10_000) || 10_000),
+  );
+  const notifyMaxPerHour = Math.max(
+    1,
+    Math.floor(Number(env.MYPI_NOTIFY_MAX_PER_HOUR || 12) || 12),
+  );
   const maxToolCalls = Math.max(
     1,
     Math.min(50, Math.floor(Number(env.MYPI_MAX_TOOL_CALLS_PER_TURN || 12) || 12)),
@@ -187,6 +207,10 @@ export function loadHardenedGatewayConfig(
     allowedTools: jobpilotToken ? [...JOBPILOT_TOOL_NAMES] : [],
     jobpilotApiUrl,
     jobpilotToken,
+    notifyConversationId: notifyConversationId || undefined,
+    notifyPollIntervalMs,
+    notifyMinIntervalMs,
+    notifyMaxPerHour,
     maxToolCalls,
     maxTokensPerTurn,
     maxTurnDurationMs,
@@ -252,7 +276,28 @@ export class HardenedGatewayRuntime {
         session_id TEXT NOT NULL,
         updated_at INTEGER NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS targets (
+        channel TEXT PRIMARY KEY,
+        conversation_id TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
     `);
+  }
+
+  recordTarget(channel: string, conversationId: string): void {
+    if (!conversationId.trim()) return;
+    this.db
+      .prepare(
+        'INSERT INTO targets(channel, conversation_id, updated_at) VALUES(?,?,unixepoch()) ON CONFLICT(channel) DO UPDATE SET conversation_id=excluded.conversation_id, updated_at=excluded.updated_at',
+      )
+      .run(channel, conversationId.trim());
+  }
+
+  getPrimaryTarget(channel = 'imessage'): string | null {
+    const row = this.db
+      .prepare('SELECT conversation_id FROM targets WHERE channel=?')
+      .get(channel) as { conversation_id: string } | undefined;
+    return row?.conversation_id ?? null;
   }
 
   private get logger(): RedactedGatewayLogger {
@@ -311,6 +356,7 @@ export class HardenedGatewayRuntime {
     }
 
     const { inbound } = auth;
+    this.recordTarget(inbound.channel, inbound.conversationId);
     const inserted = this.db
       .prepare('INSERT OR IGNORE INTO receipts(event_id, created_at) VALUES(?, unixepoch())')
       .run(inbound.eventId);
@@ -590,11 +636,13 @@ export async function startHardenedGateway(
   server.requestTimeout = 15_000;
 
   let listener: Awaited<ReturnType<typeof connect>> | undefined;
+  let poller: NotificationPoller | undefined;
   let closePromise: Promise<void> | undefined;
 
   const close = () => {
     closePromise ??= (async () => {
       try {
+        await poller?.stop();
         await listener?.close();
       } finally {
         if (server.listening) {
@@ -677,10 +725,31 @@ export async function startHardenedGateway(
       });
     }
 
+    if (config.jobpilotToken && config.jobpilotApiUrl) {
+      poller = new NotificationPoller({
+        jobpilotApiUrl: config.jobpilotApiUrl,
+        jobpilotToken: config.jobpilotToken,
+        pollIntervalMs: config.notifyPollIntervalMs,
+        minDispatchIntervalMs: config.notifyMinIntervalMs,
+        maxPerHour: config.notifyMaxPerHour,
+        resolveTarget: () => config.notifyConversationId || runtime.getPrimaryTarget('imessage'),
+        replySender: async ({ conversationId, text, idempotencyKey }) => {
+          await identity.sendIMessage({
+            conversationId,
+            text,
+            idempotencyKey,
+          });
+        },
+        logger,
+      });
+      poller.start();
+    }
+
     logger.info({
       event: 'hardened_gateway_ready',
       publicUrl,
       allowedSendersCount: allowedSenders.length,
+      notificationPollerActive: Boolean(poller),
     });
 
     return {

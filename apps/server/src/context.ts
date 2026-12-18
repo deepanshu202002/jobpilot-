@@ -466,6 +466,14 @@ export async function createServerContext(
         );
       },
       onNotifyUser: async (message) => {
+        if (/session|login|challenge/i.test(message)) {
+          repos.agent.enqueueNotification({
+            eventType: 'session_needed',
+            dedupeKey: `session_notice:${message.slice(0, 80)}:${new Date().toISOString().slice(0, 13)}`,
+            verbatimText: message,
+            metadata: { source: 'orchestrator_hook' },
+          });
+        }
         await approvalManager.notify(message);
       },
       onTrack: async () => {
@@ -474,6 +482,69 @@ export async function createServerContext(
         }
       },
     },
+  });
+
+  // Persist durable agent_notifications for key background lifecycle events so MyPiAgent
+  // picks them up proactively even after being offline.
+  eventBus.subscribe((ev) => {
+    try {
+      if (ev.type === 'run.finished') {
+        const stats = (ev.stats ?? {}) as Record<string, unknown>;
+        const sources = (stats.sources ?? {}) as Record<string, { stopReason?: string }>;
+        const sessionNeeded = Object.entries(sources)
+          .filter(([, s]) => s?.stopReason === 'session_expired' || s?.stopReason === 'challenge')
+          .map(([name]) => name);
+
+        if (sessionNeeded.length > 0) {
+          repos.agent.enqueueNotification({
+            eventType: 'session_needed',
+            dedupeKey: `session_needed:${ev.runId}`,
+            verbatimText: `Browser login/session needed for: ${sessionNeeded.join(', ')}. Open Settings -> Connections -> Open Browser Login on desktop.`,
+            metadata: { runId: ev.runId, sources: sessionNeeded },
+          });
+        } else if (ev.status === 'failed') {
+          repos.agent.enqueueNotification({
+            eventType: 'task_failed',
+            dedupeKey: `run_failed:${ev.runId}`,
+            verbatimText: `Pipeline run ${ev.runId} failed: ${String(stats.error ?? 'Unknown error')}`,
+            metadata: { runId: ev.runId },
+          });
+        } else if (ev.status === 'completed') {
+          const discovered = Number(stats.discovered ?? 0);
+          const aboveThreshold = Number(stats.aboveThreshold ?? 0);
+          repos.agent.enqueueNotification({
+            eventType: 'task_completed',
+            dedupeKey: `run_completed:${ev.runId}`,
+            verbatimText: `Pipeline run ${ev.runId} finished (${discovered} discovered, ${aboveThreshold} matched).`,
+            metadata: { runId: ev.runId, discovered, aboveThreshold },
+          });
+        }
+      } else if (ev.type === 'outreach.updated' && ev.status === 'replied') {
+        const outreach = repos.mail.getOutreach(ev.outreachId);
+        const job = repos.jobs.getById(ev.jobId);
+        repos.agent.enqueueNotification({
+          eventType: 'reply_received',
+          dedupeKey: `reply_received:${ev.outreachId}`,
+          verbatimText: job
+            ? `Recruiter reply received for J-${job.id.slice(0, 8)} (${job.title} at ${job.company}) from ${outreach?.toEmail ?? 'contact'}.`
+            : `Recruiter reply received for outreach ${ev.outreachId}.`,
+          metadata: { outreachId: ev.outreachId, jobId: ev.jobId },
+        });
+      } else if (ev.type === 'approval.requested') {
+        const job = repos.jobs.getById(ev.jobId);
+        if (job) {
+          const score = repos.jobs.getLatestScore(job.id);
+          repos.agent.enqueueNotification({
+            eventType: 'approval_needed',
+            dedupeKey: `approval_needed:job:${ev.approvalId}`,
+            verbatimText: `[Approval Needed: Application] J-${job.id.slice(0, 8)} — ${job.title} at ${job.company} (score=${score?.score ?? 'n/a'}). Reply "approve ${ev.approvalId}" or open Dashboard Approvals.`,
+            metadata: { approvalId: ev.approvalId, jobId: job.id },
+          });
+        }
+      }
+    } catch (err) {
+      logger.warn({ err }, 'Failed to enqueue agent notification from EventBus');
+    }
   });
 
   let activeRunPromise: Promise<string> | null = null;

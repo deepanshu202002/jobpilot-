@@ -611,7 +611,7 @@ export function createAgentApiRouter(ctx: ServerContext): Router {
                 const aboveThreshold = Number(stats.aboveThreshold ?? 0);
                 ctx.repos.agent.enqueueNotification({
                   eventType: 'task_completed',
-                  dedupeKey: `task_completed:${task.id}`,
+                  dedupeKey: `run_completed:${runId}`,
                   verbatimText: `Scraping task ${task.id} finished (${discovered} discovered, ${aboveThreshold} matched).`,
                   metadata: { runId, taskId: task.id, discovered, aboveThreshold },
                 });
@@ -626,7 +626,7 @@ export function createAgentApiRouter(ctx: ServerContext): Router {
               });
               ctx.repos.agent.enqueueNotification({
                 eventType: 'task_failed',
-                dedupeKey: `task_failed:${task.id}`,
+                dedupeKey: `run_failed:${runId}`,
                 verbatimText: `Scraping task ${task.id} failed: ${msg}`,
                 metadata: { runId, taskId: task.id },
               });
