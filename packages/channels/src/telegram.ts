@@ -31,7 +31,6 @@ export class TelegramChannel implements Channel {
     private readonly handlers?: {
       onTriggerRun?: () => Promise<string>;
       onStatus?: () => string;
-      onMessage?: (text: string, sessionId: string) => Promise<string>;
       onOutreachDecision?: (
         outreachId: string,
         decision: 'approved' | 'discarded',
@@ -192,15 +191,10 @@ export class TelegramChannel implements Channel {
         return;
       }
       const text = ctx.message.text.trim();
-      if (!text.startsWith('/') && this.handlers?.onMessage) {
-        try {
-          const reply = await this.handlers.onMessage(text, `telegram:${ctx.chat.id}`);
-          if (reply) {
-            await ctx.reply(reply);
-          }
-        } catch (err) {
-          await ctx.reply(`Error: ${err instanceof Error ? err.message : String(err)}`);
-        }
+      if (!text.startsWith('/')) {
+        await ctx.reply(
+          'Telegram handles notifications, /status, /run, and approval buttons only. Talk to MyPiAgent on iMessage or Dashboard Chat.',
+        );
       }
     });
 

@@ -82,7 +82,7 @@ describe('@jobpilot/channels', () => {
     }
   });
 
-  it('stores Inkbox iMessage config encrypted and reports status', () => {
+  it('stores Inkbox iMessage config encrypted and reports status', async () => {
     const handle = createSqliteDatabase({ dbPath: ':memory:' });
     try {
       const settingsRepo = new SettingsRepository(handle.db);
@@ -107,6 +107,12 @@ describe('@jobpilot/channels', () => {
       expect(status.recipientPhone).toBe('+15551234567');
       expect(status.connectCommand).toBe('connect @jobpilot-test');
       expect(inkbox.isConfigured()).toBe(true);
+
+      // Verify start()/stop() remain strictly outbound-only (no inbound iMessage polling)
+      await inkbox.start();
+      expect(inkbox.getStatus().running).toBe(true);
+      await inkbox.stop();
+      expect(inkbox.getStatus().running).toBe(false);
     } finally {
       handle.close();
     }

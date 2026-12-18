@@ -1,0 +1,23 @@
+# UNTESTED ON LINUX (verified on Windows single-machine mode only).
+# Template systemd unit for running hardened MyPiAgent gateway on a Linux VM or workstation.
+[Unit]
+Description=JobPilot Hardened MyPiAgent iMessage Gateway
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=jobpilot
+WorkingDirectory=/opt/jobpilot
+EnvironmentFile=/etc/jobpilot/mypi-gateway.env
+# Ensure INKBOX_PI_PROJECT_DIR points to a dedicated empty directory with no secrets or repos:
+ExecStartPre=/usr/bin/node /opt/jobpilot/packages/mypi-gateway/dist/cli.js self-check
+ExecStart=/usr/bin/node /opt/jobpilot/packages/mypi-gateway/dist/cli.js run
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/jobpilot-mypi
+
+[Install]
+WantedBy=multi-user.target

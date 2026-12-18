@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { UNTRUSTED_DATA_END, UNTRUSTED_DATA_START } from '@jobpilot/shared';
 import { loadConfig } from '@jobpilot/core';
 import { createApp } from './app.js';
+import { resetPasscode } from './auth.js';
 import { createServerContext, type ServerContext } from './context.js';
 
 describe('Stage 2: Scoped /api/agent API, Idempotency, Verbatim Approval Codes & Fact Provenance', () => {
@@ -353,5 +354,80 @@ describe('Stage 2: Scoped /api/agent API, Idempotency, Verbatim Approval Codes &
     expect(due.find((n) => n.eventType === 'reply_received')?.verbatimText).toContain(
       'talent@acme.ai',
     );
+  });
+
+  it('disables legacy ChatAssistant by default and forwards /api/chat through MyPiAgent bridge when configured', async () => {
+    const passcode = resetPasscode(ctx.repos.settings, ctx.repos.sessions);
+    const loginRes = await request(app).post('/api/auth/login').send({ passcode });
+    const cookie = loginRes.headers['set-cookie']!;
+
+    const prevLegacy = process.env.USE_LEGACY_CHAT_ASSISTANT;
+    const prevBridgeUrl = process.env.MYPI_LOCAL_BRIDGE_URL;
+    const prevBridgeTok = process.env.MYPI_LOCAL_BRIDGE_TOKEN;
+    delete process.env.USE_LEGACY_CHAT_ASSISTANT;
+    delete process.env.MYPI_LOCAL_BRIDGE_URL;
+    delete process.env.MYPI_LOCAL_BRIDGE_TOKEN;
+
+    try {
+      const disabledRes = await request(app)
+        .post('/api/chat')
+        .set('Cookie', cookie)
+        .send({ message: 'hi' });
+      expect(disabledRes.status).toBe(502);
+      expect(disabledRes.body.error.message).toContain('MyPiAgent');
+
+      const { createServer } = await import('node:http');
+      const bridgeCalls: Array<{ url: string; auth?: string; body: string }> = [];
+      const mockBridge = createServer((req, res) => {
+        const chunks: Buffer[] = [];
+        req.on('data', (c) => chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c)));
+        req.on('end', () => {
+          bridgeCalls.push({
+            url: req.url ?? '',
+            auth: req.headers.authorization,
+            body: Buffer.concat(chunks).toString('utf8'),
+          });
+          res.writeHead(200, { 'content-type': 'application/json' });
+          if (req.url === '/bridge/reset') {
+            res.end(JSON.stringify({ cleared: true }));
+          } else {
+            res.end(JSON.stringify({ reply: 'Bridged MyPiAgent response' }));
+          }
+        });
+      });
+      await new Promise<void>((resolve) => mockBridge.listen(0, '127.0.0.1', resolve));
+      const bPort = (mockBridge.address() as { port: number }).port;
+
+      try {
+        process.env.MYPI_LOCAL_BRIDGE_URL = `http://127.0.0.1:${bPort}`;
+        process.env.MYPI_LOCAL_BRIDGE_TOKEN = 'bridge_tok_123';
+
+        const chatRes = await request(app)
+          .post('/api/chat')
+          .set('Cookie', cookie)
+          .send({ message: 'show status', sessionId: 'dashboard' });
+        expect(chatRes.status).toBe(200);
+        expect(chatRes.body.reply).toBe('Bridged MyPiAgent response');
+        expect(chatRes.body.lastListedJobs).toEqual([]);
+        expect(bridgeCalls[0]!.url).toBe('/bridge/turn');
+        expect(bridgeCalls[0]!.auth).toBe('Bearer bridge_tok_123');
+
+        const delRes = await request(app)
+          .delete('/api/chat/history?sessionId=dashboard')
+          .set('Cookie', cookie);
+        expect(delRes.status).toBe(200);
+        expect(bridgeCalls[1]!.url).toBe('/bridge/reset');
+      } finally {
+        mockBridge.closeAllConnections();
+        await new Promise<void>((resolve) => mockBridge.close(() => resolve()));
+      }
+    } finally {
+      if (prevLegacy === undefined) delete process.env.USE_LEGACY_CHAT_ASSISTANT;
+      else process.env.USE_LEGACY_CHAT_ASSISTANT = prevLegacy;
+      if (prevBridgeUrl === undefined) delete process.env.MYPI_LOCAL_BRIDGE_URL;
+      else process.env.MYPI_LOCAL_BRIDGE_URL = prevBridgeUrl;
+      if (prevBridgeTok === undefined) delete process.env.MYPI_LOCAL_BRIDGE_TOKEN;
+      else process.env.MYPI_LOCAL_BRIDGE_TOKEN = prevBridgeTok;
+    }
   });
 });

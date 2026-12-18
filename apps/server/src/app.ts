@@ -7,9 +7,9 @@ import helmet from 'helmet';
 import { z } from 'zod';
 import {
   AuthError,
+  ExternalServiceError,
   NotFoundError,
   SENIORITY_LEVELS,
-  ValidationError,
   authLoginInputSchema,
   llmNetworkConfigSchema,
   profileInputSchema,
@@ -528,14 +528,29 @@ export function createApp(
     });
   });
 
-  // Conversational AI Assistant (with session memory & tool orchestration)
+  // Dashboard chat routes forward to the locked-down MyPiAgent bridge when configured.
+  // Legacy ChatAssistant stays OFF by default (USE_LEGACY_CHAT_ASSISTANT=true temporary rollback only).
+  const dashboardChatHistory = new Map<
+    string,
+    Array<{ role: 'user' | 'assistant'; content: string; ts: string }>
+  >();
+
   api.get('/chat/history', (req, res) => {
     const sessionId = typeof req.query.sessionId === 'string' ? req.query.sessionId : 'dashboard';
-    const session = ctx.chatAssistant?.getSession(sessionId);
+    const bridgeUrl = process.env.MYPI_LOCAL_BRIDGE_URL?.trim();
+    if (!bridgeUrl && ctx.chatAssistant && process.env.USE_LEGACY_CHAT_ASSISTANT === 'true') {
+      const session = ctx.chatAssistant.getSession(sessionId);
+      res.json({
+        sessionId,
+        history: session.history,
+        lastListedJobs: session.lastListedJobs,
+      });
+      return;
+    }
     res.json({
       sessionId,
-      history: session?.history ?? [],
-      lastListedJobs: session?.lastListedJobs ?? [],
+      history: dashboardChatHistory.get(sessionId) ?? [],
+      lastListedJobs: [],
     });
   });
 
@@ -547,20 +562,80 @@ export function createApp(
       }),
       req.body,
     );
-    if (!ctx.chatAssistant) {
-      throw new ValidationError('Chat assistant is not initialized');
+
+    const bridgeUrl = process.env.MYPI_LOCAL_BRIDGE_URL?.trim().replace(/\/+$/, '');
+    const bridgeToken = process.env.MYPI_LOCAL_BRIDGE_TOKEN?.trim();
+
+    if (bridgeUrl && bridgeToken) {
+      let bridgeResp: Response;
+      try {
+        bridgeResp = await fetch(`${bridgeUrl}/bridge/turn`, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            authorization: `Bearer ${bridgeToken}`,
+          },
+          body: JSON.stringify({ sessionId: body.sessionId, message: body.message }),
+          signal: AbortSignal.timeout(130_000),
+        });
+      } catch (err) {
+        throw new ExternalServiceError(
+          `MyPiAgent gateway bridge unreachable at ${bridgeUrl}: ${err instanceof Error ? err.message : String(err)}. Start @jobpilot/mypi-gateway first.`,
+        );
+      }
+      if (!bridgeResp.ok) {
+        const text = await bridgeResp.text().catch(() => '');
+        throw new ExternalServiceError(
+          `MyPiAgent gateway bridge returned HTTP ${bridgeResp.status}: ${text || 'error'}`,
+        );
+      }
+      const data = (await bridgeResp.json()) as { reply: string };
+      const now = new Date().toISOString();
+      const history = [...(dashboardChatHistory.get(body.sessionId) ?? [])];
+      history.push({ role: 'user', content: body.message, ts: now });
+      history.push({ role: 'assistant', content: data.reply, ts: new Date().toISOString() });
+      const bounded = history.slice(-40);
+      dashboardChatHistory.set(body.sessionId, bounded);
+      res.json({
+        reply: data.reply,
+        history: bounded,
+        lastListedJobs: [],
+      });
+      return;
     }
-    const reply = await ctx.chatAssistant.handleMessage(body.message, body.sessionId);
-    const session = ctx.chatAssistant.getSession(body.sessionId);
-    res.json({
-      reply,
-      history: session.history,
-      lastListedJobs: session.lastListedJobs,
-    });
+
+    if (ctx.chatAssistant && process.env.USE_LEGACY_CHAT_ASSISTANT === 'true') {
+      const reply = await ctx.chatAssistant.handleMessage(body.message, body.sessionId);
+      const session = ctx.chatAssistant.getSession(body.sessionId);
+      res.json({
+        reply,
+        history: session.history,
+        lastListedJobs: session.lastListedJobs,
+      });
+      return;
+    }
+
+    throw new ExternalServiceError(
+      'Dashboard chat routes through MyPiAgent. Configure MYPI_LOCAL_BRIDGE_URL and MYPI_LOCAL_BRIDGE_TOKEN (or chat with MyPiAgent directly on iMessage).',
+    );
   });
 
-  api.delete('/chat/history', (req, res) => {
+  api.delete('/chat/history', async (req, res) => {
     const sessionId = typeof req.query.sessionId === 'string' ? req.query.sessionId : 'dashboard';
+    dashboardChatHistory.delete(sessionId);
+    const bridgeUrl = process.env.MYPI_LOCAL_BRIDGE_URL?.trim().replace(/\/+$/, '');
+    const bridgeToken = process.env.MYPI_LOCAL_BRIDGE_TOKEN?.trim();
+    if (bridgeUrl && bridgeToken) {
+      await fetch(`${bridgeUrl}/bridge/reset`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer ${bridgeToken}`,
+        },
+        body: JSON.stringify({ sessionId }),
+        signal: AbortSignal.timeout(10_000),
+      }).catch(() => undefined);
+    }
     ctx.chatAssistant?.clearSession(sessionId);
     res.json({ cleared: true });
   });
