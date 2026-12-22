@@ -53,6 +53,80 @@ function buildSpawnSpec(piBin: string, args: string[]): { command: string; argv:
   return { command: piBin, argv: args };
 }
 
+/**
+ * Ordered Google AI Studio free-tier-capable chat models supported by Pi CLI,
+ * ordered from fastest reliable tool-calling Flash/Lite models through Gemma fallbacks.
+ */
+export const DEFAULT_FREE_TIER_GOOGLE_MODELS = [
+  'google/gemini-2.5-flash',
+  'google/gemini-flash-latest',
+  'google/gemini-2.5-flash-lite',
+  'google/gemini-flash-lite-latest',
+  'google/gemini-3.1-flash-lite',
+  'google/gemini-3.5-flash-lite',
+  'google/gemini-3.5-flash',
+  'google/gemini-3-flash-preview',
+  'google/gemma-4-31b-it',
+  'google/gemma-4-26b-a4b-it',
+] as const;
+
+/**
+ * Queries `pi --list-models google` and merges discovered free-tier-compatible
+ * Google chat models with `DEFAULT_FREE_TIER_GOOGLE_MODELS` (never throwing if Pi CLI is unavailable).
+ */
+export async function discoverFreeTierGoogleModels(explicitPiBin?: string): Promise<string[]> {
+  const piBin = resolvePiCliPath(explicitPiBin);
+  const spec = buildSpawnSpec(piBin, [
+    '--no-extensions',
+    '--no-skills',
+    '--no-tools',
+    '--list-models',
+    'google',
+  ]);
+
+  const discovered: string[] = [];
+  try {
+    const stdout = await new Promise<string>((resolve) => {
+      const child = spawn(spec.command, spec.argv, {
+        stdio: ['ignore', 'pipe', 'ignore'],
+        windowsHide: true,
+      });
+      let out = '';
+      const timer = setTimeout(() => {
+        child.kill();
+        resolve(out);
+      }, 6_000);
+      child.stdout?.on('data', (chunk: Buffer) => {
+        out += chunk.toString('utf8');
+      });
+      child.once('error', () => {
+        clearTimeout(timer);
+        resolve('');
+      });
+      child.once('close', () => {
+        clearTimeout(timer);
+        resolve(out);
+      });
+    });
+
+    for (const rawLine of stdout.split(/\r?\n/)) {
+      const match = rawLine.trim().match(/^google\s+([a-z0-9._-]+)\s+/i);
+      if (!match) continue;
+      const modelId = match[1]!.toLowerCase();
+      if (/deep-research|robotics|tts|image|embedding|pro-latest|pro-preview/i.test(modelId)) {
+        continue;
+      }
+      if (/flash|gemma/i.test(modelId)) {
+        discovered.push(`google/${modelId}`);
+      }
+    }
+  } catch {
+    // fallback cleanly to static free-tier ladder below
+  }
+
+  return Array.from(new Set([...DEFAULT_FREE_TIER_GOOGLE_MODELS, ...discovered]));
+}
+
 export function buildHardenedPiArgs(options: {
   extensionPath: string;
   sessionFile?: string;
@@ -265,6 +339,15 @@ export async function runHardenedStartupSelfCheck(options: {
   });
 }
 
+export interface TurnTelemetry {
+  toolsCompleted: string[];
+  totalTokensUsed: number;
+  elapsedMs: number;
+  budgetStopReason: string | null;
+  modelUsed: string | null;
+  aborted: boolean;
+}
+
 export interface HardenedTurnOptions {
   workspaceDir: string;
   sessionFile: string;
@@ -284,6 +367,7 @@ export interface HardenedTurnOptions {
   signal?: AbortSignal;
   timeoutMs?: number;
   onToolResult?: (data: unknown) => void;
+  onTurnComplete?: (telemetry: TurnTelemetry) => void;
 }
 
 export function formatPiModelError(raw: string): string {
@@ -331,8 +415,8 @@ export async function runHardenedPiTurn(options: HardenedTurnOptions): Promise<s
   const piBin = resolvePiCliPath(options.piBin);
   const extensionPath = options.extensionPath ?? resolveHardenedExtensionPath();
   const allowedTools = [...(options.allowedTools ?? [])];
-  const maxToolCalls = Math.max(1, Math.min(50, Math.floor(options.maxToolCalls ?? 12)));
-  const maxTokensPerTurn = Math.max(1000, Math.floor(options.maxTokensPerTurn ?? 60_000));
+  const maxToolCalls = Math.max(1, Math.min(50, Math.floor(options.maxToolCalls ?? 18)));
+  const maxTokensPerTurn = Math.max(1000, Math.floor(options.maxTokensPerTurn ?? 250_000));
   const maxAutoRetries = Math.max(0, Math.min(3, Math.floor(options.maxAutoRetries ?? 1)));
   const args = buildHardenedPiArgs({
     extensionPath,
@@ -398,6 +482,7 @@ export async function runHardenedPiTurn(options: HardenedTurnOptions): Promise<s
     };
 
     const timeoutMs = options.timeoutMs ?? DEFAULT_TURN_TIMEOUT_MS;
+    const turnStartedAt = Date.now();
     const timer = setTimeout(() => {
       if (lastModelError) {
         turnFailure = new Error(`Model error: ${formatPiModelError(lastModelError)}`);
@@ -567,6 +652,14 @@ export async function runHardenedPiTurn(options: HardenedTurnOptions): Promise<s
         if (budgetStopReason) {
           const partial = extractAssistantText();
           const stepsDone = toolCallsExecuted.length > 0 ? toolCallsExecuted.join(', ') : 'none';
+          options.onTurnComplete?.({
+            toolsCompleted: [...toolCallsExecuted],
+            totalTokensUsed,
+            elapsedMs: Date.now() - turnStartedAt,
+            budgetStopReason,
+            modelUsed: options.model ?? null,
+            aborted: Boolean(options.signal?.aborted),
+          });
           const summary = [
             `Stopped cleanly: ${budgetStopReason}.`,
             `Tools completed (${toolCallsExecuted.length}): ${stepsDone}.`,
@@ -592,6 +685,14 @@ export async function runHardenedPiTurn(options: HardenedTurnOptions): Promise<s
             `Pi turn failed (exit=${String(code)}, stopReason=${finalAssistant?.stopReason})`,
           );
         }
+        options.onTurnComplete?.({
+          toolsCompleted: [...toolCallsExecuted],
+          totalTokensUsed,
+          elapsedMs: Date.now() - turnStartedAt,
+          budgetStopReason: null,
+          modelUsed: options.model ?? null,
+          aborted: false,
+        });
         const reply = extractAssistantText();
         resolve(reply || 'Done.');
       } catch (err) {

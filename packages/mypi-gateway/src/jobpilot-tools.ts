@@ -10,12 +10,23 @@ export const JOBPILOT_READ_TOOLS = [
   'explain_job_match',
   'get_scraping_status',
   'get_task_status',
+  'list_resumable_tasks',
   'list_resumes',
   'get_resume',
   'get_company_context',
   'get_application_status',
   'generate_daily_report',
   'get_system_status',
+  'check_connections',
+  'read_memory',
+  'list_schedules',
+  'triage_inbox',
+  'list_calendar_events',
+  'check_site_credentials',
+  'get_permission_status',
+  'get_onboarding_status',
+  'get_search_profile',
+  'ask_job_question',
 ] as const;
 
 export const JOBPILOT_WRITE_TOOLS = [
@@ -34,6 +45,28 @@ export const JOBPILOT_WRITE_TOOLS = [
   'stage_candidate_fact',
   'stage_settings_change',
   'stage_delete_record',
+  'connect_account',
+  'request_takeover',
+  'resume_task',
+  'write_memory',
+  'create_schedule',
+  'delete_schedule',
+  'deep_research',
+  'inspect_browser_page',
+  'create_calendar_event',
+  'login_website',
+  'forget_google_password',
+  'downgrade_permission_mode',
+  'stage_permission_change',
+  'decide_automation_rule',
+  'update_search_profile',
+  'undo_search_profile',
+  'propose_profile_learning',
+  'decide_profile_learning',
+  'tag_resume',
+  'modify_proposal',
+  'propose_standing_instruction',
+  'revoke_standing_instruction',
 ] as const;
 
 export const JOBPILOT_GATED_TOOLS = [
@@ -43,6 +76,7 @@ export const JOBPILOT_GATED_TOOLS = [
   'save_candidate_info',
   'update_live_settings',
   'delete_record',
+  'confirm_standing_instruction',
 ] as const;
 
 export const JOBPILOT_TOOL_NAMES = [
@@ -73,7 +107,7 @@ export interface JobPilotToolSpec {
   };
   inputSchema: z.ZodTypeAny;
   buildRequest: (input: Record<string, unknown>) => {
-    method: 'GET' | 'POST';
+    method: 'GET' | 'POST' | 'DELETE';
     path: string;
     query?: Record<string, string>;
     body?: Record<string, unknown>;
@@ -542,9 +576,9 @@ export const JOBPILOT_TOOL_SPECS: readonly JobPilotToolSpec[] = [
     name: 'tailor_documents',
     label: 'Prepare Resume Tailoring (Confirmation)',
     description:
-      'Queue tailored resume generation for specific digest itemNumbers (e.g. [1, 2]) and send a short YES confirmation code to the user.',
+      'Queue tailored resume generation for specific digest itemNumbers (e.g. [1, 2]) as a pending proposal for the user to review naturally.',
     scope: 'write',
-    timeoutMs: 15_000,
+    timeoutMs: 90_000,
     parameters: {
       type: 'object',
       properties: {
@@ -570,9 +604,9 @@ export const JOBPILOT_TOOL_SPECS: readonly JobPilotToolSpec[] = [
     name: 'prepare_application',
     label: 'Prepare Application',
     description:
-      'Tailor CV with fact validator for itemNumber (e.g. 1 from latest digest) or jobRef and send a short YES 4-digit confirmation prompt directly to the user.',
+      'Tailor CV with fact validator for itemNumber (e.g. 1 from latest digest) or jobRef and stage a pending application proposal (never ask for confirmation codes).',
     scope: 'write',
-    timeoutMs: 30_000,
+    timeoutMs: 120_000,
     parameters: {
       type: 'object',
       properties: {
@@ -604,7 +638,7 @@ export const JOBPILOT_TOOL_SPECS: readonly JobPilotToolSpec[] = [
     description:
       'Draft a fact-grounded outreach email for itemNumber or jobRef and send a short YES confirmation prompt directly to the user.',
     scope: 'write',
-    timeoutMs: 30_000,
+    timeoutMs: 90_000,
     parameters: {
       type: 'object',
       properties: {
@@ -670,7 +704,7 @@ export const JOBPILOT_TOOL_SPECS: readonly JobPilotToolSpec[] = [
     description:
       'Discover published hiring contacts for a job from official postings or careers pages.',
     scope: 'write',
-    timeoutMs: 20_000,
+    timeoutMs: 45_000,
     parameters: {
       type: 'object',
       properties: {
@@ -807,23 +841,23 @@ export const JOBPILOT_TOOL_SPECS: readonly JobPilotToolSpec[] = [
     name: 'submit_application',
     label: 'Submit Application (Gated)',
     description:
-      'Execute a prepared application ONLY with the user-supplied single-use confirmationCode (JP-...).',
+      'Execute a prepared application proposal ONLY with verified inbound message evidence (no confirmation codes).',
     scope: 'gated',
-    timeoutMs: 30_000,
+    timeoutMs: 240_000,
     parameters: {
       type: 'object',
       properties: {
         jobRef: { type: 'string' },
-        approvalId: { type: 'string' },
-        confirmationCode: { type: 'string' },
+        proposalId: { type: 'string' },
+        evidenceMessageId: { type: 'string' },
         idempotencyKey: { type: 'string' },
       },
-      required: ['jobRef', 'confirmationCode'],
+      required: ['jobRef', 'proposalId', 'evidenceMessageId'],
     },
     inputSchema: z.object({
       jobRef: z.string().min(4),
-      approvalId: z.string().optional(),
-      confirmationCode: z.string().min(4),
+      proposalId: z.string().min(4),
+      evidenceMessageId: z.string().min(4),
       idempotencyKey: z.string().min(4).optional(),
     }),
     buildRequest: (input) => ({
@@ -836,23 +870,23 @@ export const JOBPILOT_TOOL_SPECS: readonly JobPilotToolSpec[] = [
     name: 'send_email',
     label: 'Send Email (Gated)',
     description:
-      'Send a prepared outreach email ONLY with the user-supplied single-use confirmationCode (JP-...).',
+      'Send a prepared outreach email proposal ONLY with verified inbound message evidence.',
     scope: 'gated',
-    timeoutMs: 25_000,
+    timeoutMs: 45_000,
     parameters: {
       type: 'object',
       properties: {
         outreachId: { type: 'string' },
-        approvalId: { type: 'string' },
-        confirmationCode: { type: 'string' },
+        proposalId: { type: 'string' },
+        evidenceMessageId: { type: 'string' },
         idempotencyKey: { type: 'string' },
       },
-      required: ['outreachId', 'confirmationCode'],
+      required: ['outreachId', 'proposalId', 'evidenceMessageId'],
     },
     inputSchema: z.object({
       outreachId: z.string().min(1),
-      approvalId: z.string().optional(),
-      confirmationCode: z.string().min(4),
+      proposalId: z.string().min(4),
+      evidenceMessageId: z.string().min(4),
       idempotencyKey: z.string().min(4).optional(),
     }),
     buildRequest: (input) => ({
@@ -865,21 +899,21 @@ export const JOBPILOT_TOOL_SPECS: readonly JobPilotToolSpec[] = [
     name: 'save_candidate_info',
     label: 'Confirm Candidate Fact (Gated)',
     description:
-      'Commit a staged candidate fact ONLY with the user-supplied single-use confirmationCode.',
+      'Commit a staged candidate fact ONLY with verified inbound message evidence.',
     scope: 'gated',
     timeoutMs: 10_000,
     parameters: {
       type: 'object',
       properties: {
-        approvalId: { type: 'string' },
-        confirmationCode: { type: 'string' },
+        proposalId: { type: 'string' },
+        evidenceMessageId: { type: 'string' },
         idempotencyKey: { type: 'string' },
       },
-      required: ['confirmationCode'],
+      required: ['proposalId', 'evidenceMessageId'],
     },
     inputSchema: z.object({
-      approvalId: z.string().optional(),
-      confirmationCode: z.string().min(4),
+      proposalId: z.string().min(4),
+      evidenceMessageId: z.string().min(4),
       idempotencyKey: z.string().min(4).optional(),
     }),
     buildRequest: (input) => ({
@@ -892,21 +926,21 @@ export const JOBPILOT_TOOL_SPECS: readonly JobPilotToolSpec[] = [
     name: 'update_resume',
     label: 'Confirm Resume Update (Gated)',
     description:
-      'Commit a staged resume metadata update ONLY with the user-supplied single-use confirmationCode.',
+      'Commit a staged resume metadata update ONLY with verified inbound message evidence.',
     scope: 'gated',
     timeoutMs: 10_000,
     parameters: {
       type: 'object',
       properties: {
-        approvalId: { type: 'string' },
-        confirmationCode: { type: 'string' },
+        proposalId: { type: 'string' },
+        evidenceMessageId: { type: 'string' },
         idempotencyKey: { type: 'string' },
       },
-      required: ['confirmationCode'],
+      required: ['proposalId', 'evidenceMessageId'],
     },
     inputSchema: z.object({
-      approvalId: z.string().optional(),
-      confirmationCode: z.string().min(4),
+      proposalId: z.string().min(4),
+      evidenceMessageId: z.string().min(4),
       idempotencyKey: z.string().min(4).optional(),
     }),
     buildRequest: (input) => ({
@@ -919,21 +953,21 @@ export const JOBPILOT_TOOL_SPECS: readonly JobPilotToolSpec[] = [
     name: 'update_live_settings',
     label: 'Confirm Settings Change (Gated)',
     description:
-      'Commit staged live-mode/auto-apply/portal settings ONLY with the user-supplied single-use confirmationCode.',
+      'Commit staged live-mode/auto-apply/portal settings ONLY with verified inbound message evidence.',
     scope: 'gated',
     timeoutMs: 10_000,
     parameters: {
       type: 'object',
       properties: {
-        approvalId: { type: 'string' },
-        confirmationCode: { type: 'string' },
+        proposalId: { type: 'string' },
+        evidenceMessageId: { type: 'string' },
         idempotencyKey: { type: 'string' },
       },
-      required: ['confirmationCode'],
+      required: ['proposalId', 'evidenceMessageId'],
     },
     inputSchema: z.object({
-      approvalId: z.string().optional(),
-      confirmationCode: z.string().min(4),
+      proposalId: z.string().min(4),
+      evidenceMessageId: z.string().min(4),
       idempotencyKey: z.string().min(4).optional(),
     }),
     buildRequest: (input) => ({
@@ -946,27 +980,942 @@ export const JOBPILOT_TOOL_SPECS: readonly JobPilotToolSpec[] = [
     name: 'delete_record',
     label: 'Confirm Delete (Gated)',
     description:
-      'Execute a staged deletion ONLY with the user-supplied single-use confirmationCode.',
+      'Execute a staged deletion ONLY with verified inbound message evidence.',
     scope: 'gated',
     timeoutMs: 10_000,
     parameters: {
       type: 'object',
       properties: {
-        approvalId: { type: 'string' },
-        confirmationCode: { type: 'string' },
+        proposalId: { type: 'string' },
+        evidenceMessageId: { type: 'string' },
         idempotencyKey: { type: 'string' },
       },
-      required: ['confirmationCode'],
+      required: ['proposalId', 'evidenceMessageId'],
     },
     inputSchema: z.object({
-      approvalId: z.string().optional(),
-      confirmationCode: z.string().min(4),
+      proposalId: z.string().min(4),
+      evidenceMessageId: z.string().min(4),
       idempotencyKey: z.string().min(4).optional(),
     }),
     buildRequest: (input) => ({
       method: 'POST',
       path: '/api/agent/gated/delete',
       body: { ...input, idempotencyKey: (input.idempotencyKey as string) || DEFAULT_IDEMPOTENCY() },
+    }),
+  },
+  // -------------------- AUTONOMY & PERSONAL AGENT TOOLS (Phases 1-11) --------------------
+  {
+    name: 'check_connections',
+    label: 'Check Connections',
+    description:
+      'List OAuth (google_gmail, google_calendar) and browser portal (linkedin, naukri, cuttshort, instahyre, wellfound) connection statuses.',
+    scope: 'read',
+    timeoutMs: 20_000,
+    parameters: { type: 'object', properties: {} },
+    inputSchema: z.object({}),
+    buildRequest: () => ({ method: 'GET', path: '/api/agent/connections' }),
+  },
+  {
+    name: 'list_resumable_tasks',
+    label: 'List Resumable Tasks',
+    description: 'List active, paused, session-needed, or budget-exhausted agent tasks.',
+    scope: 'read',
+    timeoutMs: 8_000,
+    parameters: {
+      type: 'object',
+      properties: { limit: { type: 'number', description: 'Max tasks (default 25)' } },
+    },
+    inputSchema: z.object({ limit: z.number().int().min(1).max(100).optional() }),
+    buildRequest: (input) => ({
+      method: 'GET',
+      path: '/api/agent/tasks/resumable',
+      ...(input.limit !== undefined ? { query: { limit: String(input.limit) } } : {}),
+    }),
+  },
+  {
+    name: 'read_memory',
+    label: 'Read Agent Memory',
+    description:
+      'Read curated preference, style, outreach learning, and episode memory digest (isolated from CV facts).',
+    scope: 'read',
+    timeoutMs: 8_000,
+    parameters: {
+      type: 'object',
+      properties: {
+        q: { type: 'string', description: 'Optional search query' },
+        kind: {
+          type: 'string',
+          enum: ['preference', 'style_note', 'outreach_learning', 'task_episode', 'company_note'],
+        },
+      },
+    },
+    inputSchema: z.object({
+      q: z.string().optional(),
+      kind: z
+        .enum(['preference', 'style_note', 'outreach_learning', 'task_episode', 'company_note'])
+        .optional(),
+    }),
+    buildRequest: (input) => {
+      const query: Record<string, string> = {};
+      if (typeof input.q === 'string' && input.q) query.q = input.q;
+      if (typeof input.kind === 'string' && input.kind) query.kind = input.kind;
+      return { method: 'GET', path: '/api/agent/memory', query };
+    },
+  },
+  {
+    name: 'list_schedules',
+    label: 'List Schedules',
+    description: 'List persistent recurring cron or one-shot reminders.',
+    scope: 'read',
+    timeoutMs: 8_000,
+    parameters: { type: 'object', properties: {} },
+    inputSchema: z.object({}),
+    buildRequest: () => ({ method: 'GET', path: '/api/agent/schedules' }),
+  },
+  {
+    name: 'triage_inbox',
+    label: 'Triage Gmail Inbox',
+    description:
+      'Scan recent Gmail messages to surface interviews, assessments, rejections, bounces, and calendar conflicts.',
+    scope: 'read',
+    timeoutMs: 15_000,
+    parameters: {
+      type: 'object',
+      properties: { limit: { type: 'number', description: 'Max messages to inspect (default 20)' } },
+    },
+    inputSchema: z.object({ limit: z.number().int().min(1).max(50).optional() }),
+    buildRequest: (input) => ({
+      method: 'GET',
+      path: '/api/agent/inbox/triage',
+      ...(input.limit !== undefined ? { query: { limit: String(input.limit) } } : {}),
+    }),
+  },
+  {
+    name: 'list_calendar_events',
+    label: 'List Calendar Events',
+    description: 'List upcoming Google Calendar events in a date window.',
+    scope: 'read',
+    timeoutMs: 12_000,
+    parameters: {
+      type: 'object',
+      properties: {
+        timeMin: { type: 'string', description: 'ISO timestamp start' },
+        timeMax: { type: 'string', description: 'ISO timestamp end' },
+      },
+    },
+    inputSchema: z.object({
+      timeMin: z.string().optional(),
+      timeMax: z.string().optional(),
+    }),
+    buildRequest: (input) => {
+      const query: Record<string, string> = {};
+      if (typeof input.timeMin === 'string' && input.timeMin) query.timeMin = input.timeMin;
+      if (typeof input.timeMax === 'string' && input.timeMax) query.timeMax = input.timeMax;
+      return { method: 'GET', path: '/api/agent/calendar/events', query };
+    },
+  },
+  {
+    name: 'connect_account',
+    label: 'Connect Account',
+    description:
+      'Initiate OAuth or manual browser session connection for a provider and attach an optional taskId for auto-resume.',
+    scope: 'write',
+    timeoutMs: 10_000,
+    parameters: {
+      type: 'object',
+      properties: {
+        provider: {
+          type: 'string',
+          description: 'Provider id (google_gmail, google_calendar, linkedin, naukri, cuttshort, instahyre, wellfound)',
+        },
+        resumeTaskId: { type: 'string', description: 'Optional paused task ID to auto-resume' },
+        idempotencyKey: { type: 'string' },
+      },
+      required: ['provider'],
+    },
+    inputSchema: z.object({
+      provider: z.string().min(1),
+      resumeTaskId: z.string().optional(),
+      idempotencyKey: z.string().min(4).optional(),
+    }),
+    buildRequest: (input) => ({
+      method: 'POST',
+      path: `/api/agent/connections/${encodeURIComponent(String(input.provider))}/connect`,
+      body: {
+        ...(input.resumeTaskId ? { resumeTaskId: input.resumeTaskId } : {}),
+        idempotencyKey: (input.idempotencyKey as string) || DEFAULT_IDEMPOTENCY(),
+      },
+    }),
+  },
+  {
+    name: 'request_takeover',
+    label: 'Request Human Takeover',
+    description:
+      'Pause task and ask the user for manual login, OTP, or CAPTCHA completion in JobPilot browser.',
+    scope: 'write',
+    timeoutMs: 10_000,
+    parameters: {
+      type: 'object',
+      properties: {
+        provider: { type: 'string' },
+        reason: {
+          type: 'string',
+          enum: ['login', 'otp', 'captcha', 'mfa', 'passkey', 'google_approval', 'payment', 'manual_review'],
+        },
+        targetUrl: { type: 'string' },
+        taskId: { type: 'string' },
+        detail: { type: 'string' },
+        idempotencyKey: { type: 'string' },
+      },
+      required: ['provider', 'reason', 'targetUrl'],
+    },
+    inputSchema: z.object({
+      provider: z.string().min(1),
+      reason: z.enum(['login', 'otp', 'captcha', 'mfa', 'passkey', 'google_approval', 'payment', 'manual_review']),
+      targetUrl: z.string().url(),
+      taskId: z.string().optional(),
+      detail: z.string().optional(),
+      idempotencyKey: z.string().min(4).optional(),
+    }),
+    buildRequest: (input) => ({
+      method: 'POST',
+      path: '/api/agent/takeovers',
+      body: { ...input, idempotencyKey: (input.idempotencyKey as string) || DEFAULT_IDEMPOTENCY() },
+    }),
+  },
+  {
+    name: 'check_site_credentials',
+    label: 'Check Saved Site Credentials',
+    description:
+      'Check whether encrypted credentials or an active browser session exist for a portal/website (never returns passwords or usernames).',
+    scope: 'read',
+    timeoutMs: 20_000,
+    parameters: {
+      type: 'object',
+      properties: {
+        site: { type: 'string', description: 'Site key, domain, or URL (e.g. naukri, linkedin, naukri.com)' },
+      },
+      required: ['site'],
+    },
+    inputSchema: z.object({
+      site: z.string().min(1).max(300),
+    }),
+    buildRequest: (input) => ({
+      method: 'GET',
+      path: '/api/agent/credentials/check',
+      query: { site: input.site as string },
+    }),
+  },
+  {
+    name: 'login_website',
+    label: 'Login Website via Credential Broker',
+    description:
+      'Securely log in to a saved job portal or career site inside Playwright via the backend credential broker (zero password exposure; handles OTP/CAPTCHA/MFA/Passkey takeovers).',
+    scope: 'write',
+    timeoutMs: 90_000,
+    parameters: {
+      type: 'object',
+      properties: {
+        siteOrUrl: { type: 'string', description: 'Site key (e.g. naukri, linkedin) or target URL' },
+        targetUrl: { type: 'string', description: 'Optional specific page URL on the allowed domain' },
+        taskId: { type: 'string', description: 'Optional active taskId to pause on MFA/OTP/CAPTCHA' },
+        idempotencyKey: { type: 'string' },
+      },
+      required: ['siteOrUrl'],
+    },
+    inputSchema: z.object({
+      siteOrUrl: z.string().min(1).max(400),
+      targetUrl: z.string().url().optional(),
+      taskId: z.string().min(4).optional(),
+      idempotencyKey: z.string().min(4).optional(),
+    }),
+    buildRequest: (input) => ({
+      method: 'POST',
+      path: '/api/agent/credentials/login',
+      body: {
+        siteOrUrl: input.siteOrUrl,
+        ...(input.targetUrl ? { targetUrl: input.targetUrl } : {}),
+        ...(input.taskId ? { taskId: input.taskId } : {}),
+        idempotencyKey: (input.idempotencyKey as string) || DEFAULT_IDEMPOTENCY(),
+      },
+    }),
+  },
+  {
+    name: 'resume_task',
+    label: 'Resume Agent Task',
+    description: 'Resume a paused, session-needed, or budget-exhausted task by taskId.',
+    scope: 'write',
+    timeoutMs: 10_000,
+    parameters: {
+      type: 'object',
+      properties: {
+        taskId: { type: 'string' },
+        idempotencyKey: { type: 'string' },
+      },
+      required: ['taskId'],
+    },
+    inputSchema: z.object({
+      taskId: z.string().min(4),
+      idempotencyKey: z.string().min(4).optional(),
+    }),
+    buildRequest: (input) => ({
+      method: 'POST',
+      path: `/api/agent/tasks/${encodeURIComponent(String(input.taskId))}/resume`,
+      body: { idempotencyKey: (input.idempotencyKey as string) || DEFAULT_IDEMPOTENCY() },
+    }),
+  },
+  {
+    name: 'write_memory',
+    label: 'Write Preference Memory',
+    description:
+      'Store a user preference, style note, or task episode in agent memory (never modifies confirmed CV facts).',
+    scope: 'write',
+    timeoutMs: 8_000,
+    parameters: {
+      type: 'object',
+      properties: {
+        kind: {
+          type: 'string',
+          enum: ['preference', 'style_note', 'outreach_learning', 'task_episode', 'company_note'],
+        },
+        memoryKey: { type: 'string' },
+        summary: { type: 'string' },
+      },
+      required: ['kind', 'memoryKey', 'summary'],
+    },
+    inputSchema: z.object({
+      kind: z.enum(['preference', 'style_note', 'outreach_learning', 'task_episode', 'company_note']),
+      memoryKey: z.string().min(1),
+      summary: z.string().min(1),
+    }),
+    buildRequest: (input) => ({
+      method: 'POST',
+      path: '/api/agent/memory',
+      body: input,
+    }),
+  },
+  {
+    name: 'create_schedule',
+    label: 'Create Proactive Schedule',
+    description: 'Schedule a one-shot reminder or recurring timezone cron briefing.',
+    scope: 'write',
+    timeoutMs: 8_000,
+    parameters: {
+      type: 'object',
+      properties: {
+        name: { type: 'string' },
+        kind: { type: 'string', enum: ['reminder', 'briefing', 'inbox_check', 'follow_up', 'custom'] },
+        prompt: { type: 'string' },
+        cron: { type: 'string' },
+        tz: { type: 'string' },
+        atIso: { type: 'string' },
+        idempotencyKey: { type: 'string' },
+      },
+      required: ['name', 'prompt'],
+    },
+    inputSchema: z.object({
+      name: z.string().min(1),
+      kind: z.enum(['reminder', 'briefing', 'inbox_check', 'follow_up', 'custom']).optional(),
+      prompt: z.string().min(1),
+      cron: z.string().optional(),
+      tz: z.string().optional(),
+      atIso: z.string().optional(),
+      idempotencyKey: z.string().min(4).optional(),
+    }),
+    buildRequest: (input) => ({
+      method: 'POST',
+      path: '/api/agent/schedules',
+      body: { ...input, idempotencyKey: (input.idempotencyKey as string) || DEFAULT_IDEMPOTENCY() },
+    }),
+  },
+  {
+    name: 'delete_schedule',
+    label: 'Delete Schedule',
+    description: 'Delete a proactive scheduled task by id.',
+    scope: 'write',
+    timeoutMs: 8_000,
+    parameters: {
+      type: 'object',
+      properties: { id: { type: 'string' } },
+      required: ['id'],
+    },
+    inputSchema: z.object({ id: z.string().min(4) }),
+    buildRequest: (input) => ({
+      method: 'DELETE',
+      path: `/api/agent/schedules/${encodeURIComponent(String(input.id))}`,
+    }),
+  },
+  {
+    name: 'deep_research',
+    label: 'Multi-Hop Web & Company Research',
+    description:
+      'Run multi-hop PII-sanitized web research, inspect career pages, detect public ATS boards, and save sourced company facts.',
+    scope: 'write',
+    timeoutMs: 60_000,
+    parameters: {
+      type: 'object',
+      properties: {
+        objective: { type: 'string' },
+        company: { type: 'string' },
+        maxPages: { type: 'number' },
+      },
+      required: ['objective'],
+    },
+    inputSchema: z.object({
+      objective: z.string().min(2),
+      company: z.string().optional(),
+      maxPages: z.number().int().min(1).max(4).optional(),
+    }),
+    buildRequest: (input) => ({
+      method: 'POST',
+      path: '/api/agent/research',
+      body: input,
+    }),
+  },
+  {
+    name: 'inspect_browser_page',
+    label: 'Inspect Browser Page',
+    description:
+      'Open a guarded URL in Playwright persistent profile and return DOM + Accessibility elements and security-wall status.',
+    scope: 'write',
+    timeoutMs: 45_000,
+    parameters: {
+      type: 'object',
+      properties: {
+        url: { type: 'string' },
+        siteId: { type: 'string' },
+      },
+      required: ['url'],
+    },
+    inputSchema: z.object({
+      url: z.string().url(),
+      siteId: z.string().optional(),
+    }),
+    buildRequest: (input) => ({
+      method: 'POST',
+      path: '/api/agent/browser/inspect',
+      body: input,
+    }),
+  },
+  {
+    name: 'create_calendar_event',
+    label: 'Create Calendar Event',
+    description: 'Create an interview prep hold or approved calendar event respecting Trust Profile policy.',
+    scope: 'write',
+    timeoutMs: 12_000,
+    parameters: {
+      type: 'object',
+      properties: {
+        summary: { type: 'string' },
+        description: { type: 'string' },
+        startIso: { type: 'string' },
+        endIso: { type: 'string' },
+        timeZone: { type: 'string' },
+        attendees: { type: 'array', items: { type: 'string' } },
+        idempotencyKey: { type: 'string' },
+      },
+      required: ['summary', 'startIso', 'endIso'],
+    },
+    inputSchema: z.object({
+      summary: z.string().min(1),
+      description: z.string().optional(),
+      startIso: z.string().min(10),
+      endIso: z.string().min(10),
+      timeZone: z.string().optional(),
+      attendees: z.array(z.string().email()).optional(),
+      idempotencyKey: z.string().min(4).optional(),
+    }),
+    buildRequest: (input) => ({
+      method: 'POST',
+      path: '/api/agent/calendar/events',
+      body: { ...input, idempotencyKey: (input.idempotencyKey as string) || DEFAULT_IDEMPOTENCY() },
+    }),
+  },
+  {
+    name: 'get_permission_status',
+    label: 'Get Permission Status',
+    description:
+      'Returns current assistant autonomy mode (guarded/balanced/full_auto_test), allowed sites, capabilities, daily cap remaining, expiry, and proposed automation rules.',
+    scope: 'read',
+    timeoutMs: 8_000,
+    parameters: { type: 'object', properties: {} },
+    inputSchema: z.object({}),
+    buildRequest: () => ({
+      method: 'GET',
+      path: '/api/agent/permissions',
+    }),
+  },
+  {
+    name: 'downgrade_permission_mode',
+    label: 'Downgrade or Pause Permissions',
+    description:
+      'Immediately switch to ask-before-applying (guarded) or stop everything immediately with no confirmation needed.',
+    scope: 'write',
+    timeoutMs: 8_000,
+    parameters: {
+      type: 'object',
+      properties: {
+        stopAll: {
+          type: 'boolean',
+          description: 'Set true to pause everything and cancel active pipeline runs.',
+        },
+        reason: { type: 'string', description: 'Short reason from user message' },
+      },
+    },
+    inputSchema: z.object({
+      stopAll: z.boolean().default(false),
+      reason: z.string().max(240).optional(),
+    }),
+    buildRequest: (input) => ({
+      method: 'POST',
+      path: '/api/agent/permissions/downgrade',
+      body: input,
+    }),
+  },
+  {
+    name: 'stage_permission_change',
+    label: 'Stage Permission Escalation',
+    description:
+      'Stage a MORE automatic mode (balanced or full_auto_test) with explicit scopes (sites, capabilities, duration, daily cap <= 50). Returns backend-rendered read-back for natural confirmation in a second message.',
+    scope: 'write',
+    timeoutMs: 10_000,
+    parameters: {
+      type: 'object',
+      properties: {
+        mode: { type: 'string', enum: ['balanced', 'full_auto_test'] },
+        allowedCapabilities: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Subset of discovery, tailor, apply_verified_ats, send_application_inbox, answer_screening',
+        },
+        allowedSites: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Optional list of sites (e.g. ["naukri"]); empty for all enabled sites',
+        },
+        dailyApplicationCap: { type: 'number', description: 'Daily cap (default 20)' },
+        durationMinutes: { type: 'number', description: 'Duration in minutes (default: end of today unless indefinite)' },
+        indefinite: { type: 'boolean', description: 'Only true if user explicitly said until I say stop' },
+      },
+    },
+    inputSchema: z.object({
+      mode: z.enum(['balanced', 'full_auto_test']).default('full_auto_test'),
+      allowedCapabilities: z
+        .array(
+          z.enum([
+            'discovery',
+            'tailor',
+            'apply_verified_ats',
+            'send_application_inbox',
+            'answer_screening',
+          ]),
+        )
+        .default(['discovery', 'tailor', 'apply_verified_ats']),
+      allowedSites: z.array(z.string()).default([]),
+      dailyApplicationCap: z.number().int().min(1).max(50).default(20),
+      durationMinutes: z.number().int().min(5).max(1440).optional(),
+      indefinite: z.boolean().default(false),
+    }),
+    buildRequest: (input) => ({
+      method: 'POST',
+      path: '/api/agent/permissions/stage',
+      body: input,
+    }),
+  },
+  {
+    name: 'decide_automation_rule',
+    label: 'Decide Proposed Automation Rule',
+    description: 'Accept, reject, or snooze a proposed learned automation rule by ID.',
+    scope: 'write',
+    timeoutMs: 8_000,
+    parameters: {
+      type: 'object',
+      properties: {
+        ruleId: { type: 'string' },
+        status: { type: 'string', enum: ['accepted', 'rejected', 'snoozed'] },
+      },
+      required: ['ruleId', 'status'],
+    },
+    inputSchema: z.object({
+      ruleId: z.string().min(1),
+      status: z.enum(['accepted', 'rejected', 'snoozed']),
+    }),
+    buildRequest: (input) => ({
+      method: 'POST',
+      path: `/api/agent/permissions/rules/${encodeURIComponent(String(input.ruleId))}/decide`,
+      body: { status: input.status },
+    }),
+  },
+  {
+    name: 'forget_google_password',
+    label: 'Forget Saved Google Password',
+    description:
+      'Remove the saved global Google email and password from JobPilot encrypted vault when the user says "forget my Google password".',
+    scope: 'write',
+    timeoutMs: 8_000,
+    parameters: {
+      type: 'object',
+      properties: {
+        idempotencyKey: { type: 'string', description: 'Optional idempotency key' },
+      },
+    },
+    inputSchema: z.object({
+      idempotencyKey: z.string().min(4).optional(),
+    }),
+    buildRequest: (input) => ({
+      method: 'POST',
+      path: '/api/agent/credentials/forget-google',
+      body: input,
+    }),
+  },
+  {
+    name: 'get_onboarding_status',
+    label: 'Get Profile Onboarding Status',
+    description:
+      'Returns setup completeness (profile, resume, confirmed facts, target roles, locations, Google login, Gmail OAuth) and the next recommended step.',
+    scope: 'read',
+    timeoutMs: 8_000,
+    parameters: { type: 'object', properties: {} },
+    inputSchema: z.object({}),
+    buildRequest: () => ({
+      method: 'GET',
+      path: '/api/agent/onboarding/status',
+    }),
+  },
+  {
+    name: 'get_search_profile',
+    label: 'Get Search Profile Preferences',
+    description:
+      'Reads full Search Profile preferences (roles, locations, remotePreference, seniority, yearsOfExperience, thresholds, exclusions) plus pending learning proposals and undo count.',
+    scope: 'read',
+    timeoutMs: 8_000,
+    parameters: { type: 'object', properties: {} },
+    inputSchema: z.object({}),
+    buildRequest: () => ({
+      method: 'GET',
+      path: '/api/agent/search-profile',
+    }),
+  },
+  {
+    name: 'update_search_profile',
+    label: 'Update Search Profile Settings',
+    description:
+      'Updates Search Profile fields or matching thresholds (roles, seniority, locations, experience, dealBreakers, blockedCompanies, excludedTitleKeywords, scoreThreshold, reviewThreshold). Low-risk edits apply with undo; risky threshold drops stage a pending proposal for natural confirmation.',
+    scope: 'write',
+    timeoutMs: 10_000,
+    parameters: {
+      type: 'object',
+      properties: {
+        targetRoles: { type: 'array', items: { type: 'string' } },
+        locations: { type: 'array', items: { type: 'string' } },
+        remotePreference: { type: 'string', enum: ['any', 'remote_only', 'hybrid', 'onsite'] },
+        seniority: { type: 'array', items: { type: 'string' } },
+        yearsOfExperience: { type: 'number' },
+        maxYearsGap: { type: 'number' },
+        excludedTitleKeywords: { type: 'array', items: { type: 'string' } },
+        dealBreakers: { type: 'array', items: { type: 'string' } },
+        blockedCompanies: { type: 'array', items: { type: 'string' } },
+        minSalary: { type: 'number' },
+        maxJobAgeDays: { type: 'number' },
+        scoreThreshold: { type: 'number' },
+        reviewThreshold: { type: 'number' },
+        highRecallMode: { type: 'boolean' },
+      },
+    },
+    inputSchema: z.object({
+      targetRoles: z.array(z.string()).optional(),
+      locations: z.array(z.string()).optional(),
+      remotePreference: z.enum(['any', 'remote_only', 'hybrid', 'onsite']).optional(),
+      seniority: z.array(z.string()).optional(),
+      yearsOfExperience: z.number().min(0).max(50).nullable().optional(),
+      maxYearsGap: z.number().min(0).max(10).optional(),
+      excludedTitleKeywords: z.array(z.string()).optional(),
+      dealBreakers: z.array(z.string()).optional(),
+      blockedCompanies: z.array(z.string()).optional(),
+      minSalary: z.number().int().nonnegative().nullable().optional(),
+      maxJobAgeDays: z.number().int().min(1).max(365).nullable().optional(),
+      scoreThreshold: z.number().int().min(0).max(100).optional(),
+      reviewThreshold: z.number().int().min(0).max(100).optional(),
+      highRecallMode: z.boolean().optional(),
+    }),
+    buildRequest: (input) => ({
+      method: 'POST',
+      path: '/api/agent/search-profile/update',
+      body: input,
+    }),
+  },
+  {
+    name: 'undo_search_profile',
+    label: 'Undo Last Search Profile Change',
+    description: 'Reverts the most recent Search Profile preference update from the undo stack.',
+    scope: 'write',
+    timeoutMs: 8_000,
+    parameters: { type: 'object', properties: {} },
+    inputSchema: z.object({}),
+    buildRequest: () => ({
+      method: 'POST',
+      path: '/api/agent/search-profile/undo',
+      body: {},
+    }),
+  },
+  {
+    name: 'propose_profile_learning',
+    label: 'Propose Learned Search Profile Update',
+    description:
+      'Creates an explicit suggestion on Profile -> What I have Learned without silently changing preferences.',
+    scope: 'write',
+    timeoutMs: 8_000,
+    parameters: {
+      type: 'object',
+      properties: {
+        field: { type: 'string' },
+        action: { type: 'string', enum: ['add', 'remove', 'set'] },
+        proposedValue: { type: 'string' },
+        reason: { type: 'string' },
+      },
+      required: ['field', 'proposedValue', 'reason'],
+    },
+    inputSchema: z.object({
+      field: z.enum([
+        'targetRoles',
+        'locations',
+        'seniority',
+        'dealBreakers',
+        'blockedCompanies',
+        'excludedTitleKeywords',
+        'remotePreference',
+        'yearsOfExperience',
+        'maxYearsGap',
+        'maxJobAgeDays',
+        'scoreThreshold',
+        'reviewThreshold',
+        'minSalary',
+      ]),
+      action: z.enum(['add', 'remove', 'set']).default('add'),
+      proposedValue: z.union([z.string().min(1), z.number()]),
+      reason: z.string().min(3).max(240),
+    }),
+    buildRequest: (input) => ({
+      method: 'POST',
+      path: '/api/agent/search-profile/proposals',
+      body: { ...input, source: 'chat' },
+    }),
+  },
+  {
+    name: 'decide_profile_learning',
+    label: 'Accept or Reject Profile Suggestion',
+    description: 'Applies (accepted) or dismisses (rejected) a pending Search Profile learning suggestion by ID.',
+    scope: 'write',
+    timeoutMs: 8_000,
+    parameters: {
+      type: 'object',
+      properties: {
+        proposalId: { type: 'string' },
+        decision: { type: 'string', enum: ['accepted', 'rejected'] },
+      },
+      required: ['proposalId', 'decision'],
+    },
+    inputSchema: z.object({
+      proposalId: z.string().min(1),
+      decision: z.enum(['accepted', 'rejected']),
+    }),
+    buildRequest: (input) => ({
+      method: 'POST',
+      path: `/api/agent/search-profile/proposals/${encodeURIComponent(String(input.proposalId))}/decide`,
+      body: { decision: input.decision },
+    }),
+  },
+  {
+    name: 'tag_resume',
+    label: 'Set Resume Role Tag',
+    description: 'Updates a stored resume role tag (e.g. AI Engineer) and optionally sets it as default.',
+    scope: 'write',
+    timeoutMs: 8_000,
+    parameters: {
+      type: 'object',
+      properties: {
+        resumeId: { type: 'string' },
+        roleTag: { type: 'string' },
+        isDefault: { type: 'boolean' },
+      },
+      required: ['resumeId', 'roleTag'],
+    },
+    inputSchema: z.object({
+      resumeId: z.string().min(1),
+      roleTag: z.string().min(1).max(100),
+      isDefault: z.boolean().optional(),
+    }),
+    buildRequest: (input) => ({
+      method: 'POST',
+      path: `/api/agent/resumes/${encodeURIComponent(String(input.resumeId))}/role-tag`,
+      body: { roleTag: input.roleTag, isDefault: input.isDefault },
+    }),
+  },
+  {
+    name: 'modify_proposal',
+    label: 'Edit Open Application Proposal',
+    description:
+      'Applies conversational edits to an open proposal (switch resume, shorten summary, emphasize skills, add grounded cover letter, or update screening answers), regenerates documents, and returns a preview link.',
+    scope: 'write',
+    timeoutMs: 45_000,
+    parameters: {
+      type: 'object',
+      properties: {
+        proposalId: { type: 'string' },
+        instruction: { type: 'string' },
+        resumeId: { type: 'string' },
+        resumeHint: { type: 'string' },
+        shorterSummary: { type: 'boolean' },
+        emphasizeSkills: { type: 'array', items: { type: 'string' } },
+        addCoverLetter: { type: 'boolean' },
+        answerOverrides: { type: 'object', description: 'Map of screening question labels to override answers.' },
+        saveAnswersToBank: { type: 'boolean' },
+        alreadyAuthorized: { type: 'boolean' },
+      },
+      required: ['proposalId', 'instruction'],
+    },
+    inputSchema: z.object({
+      proposalId: z.string().min(1),
+      instruction: z.string().min(1).max(1000),
+      resumeId: z.string().min(1).optional(),
+      resumeHint: z.string().min(1).max(80).optional(),
+      shorterSummary: z.boolean().optional(),
+      emphasizeSkills: z.array(z.string().min(1).max(40)).max(6).optional(),
+      addCoverLetter: z.boolean().optional(),
+      answerOverrides: z.record(z.string().max(500)).optional(),
+      saveAnswersToBank: z.boolean().optional(),
+      alreadyAuthorized: z.boolean().optional(),
+    }),
+    buildRequest: (input) => {
+      const { proposalId, ...rest } = input;
+      return {
+        method: 'POST',
+        path: `/api/agent/conversation/proposals/${encodeURIComponent(String(proposalId))}/edit`,
+        body: rest,
+      };
+    },
+  },
+  {
+    name: 'ask_job_question',
+    label: 'Answer Job or Company Question',
+    description:
+      'Answers natural-language questions about a role or company using JobPilot internal data plus web search with sources, and records topic=question so a bare yes afterward asks for clarification.',
+    scope: 'read',
+    timeoutMs: 15_000,
+    parameters: {
+      type: 'object',
+      properties: {
+        question: { type: 'string' },
+        threadKey: { type: 'string' },
+        scope: { type: 'string', enum: ['auto', 'internal', 'company', 'role', 'market'] },
+        company: { type: 'string' },
+        jobId: { type: 'string' },
+        proposalId: { type: 'string' },
+        itemNumber: { type: 'number' },
+      },
+      required: ['question'],
+    },
+    inputSchema: z.object({
+      question: z.string().min(2).max(500),
+      threadKey: z.string().min(1).optional(),
+      scope: z.enum(['auto', 'internal', 'company', 'role', 'market']).optional(),
+      company: z.string().max(120).optional(),
+      jobId: z.string().min(1).optional(),
+      proposalId: z.string().min(1).optional(),
+      itemNumber: z.number().int().positive().optional(),
+    }),
+    buildRequest: (input) => ({
+      method: 'POST',
+      path: '/api/agent/conversation/ask',
+      body: input,
+    }),
+  },
+  {
+    name: 'propose_standing_instruction',
+    label: 'Propose Standing Instruction (Message 1)',
+    description:
+      'Stages a pending standing instruction (e.g. auto-apply above score 85) bounded by hard caps and returns the exact read-back text. Never activates in a single message; requires a clear yes in a second verified message.',
+    scope: 'write',
+    timeoutMs: 8_000,
+    parameters: {
+      type: 'object',
+      properties: {
+        threadKey: { type: 'string' },
+        label: { type: 'string' },
+        actionScope: { type: 'string', enum: ['auto_apply', 'auto_followup', 'auto_prepare'] },
+        minScore: { type: 'number' },
+        roleFamilies: { type: 'array', items: { type: 'string' } },
+        allowedSites: { type: 'array', items: { type: 'string' } },
+        dailyCap: { type: 'number' },
+        durationDays: { type: 'number' },
+        proposalMessageId: { type: 'string' },
+      },
+      required: ['label', 'actionScope', 'proposalMessageId'],
+    },
+    inputSchema: z.object({
+      threadKey: z.string().min(1).optional(),
+      label: z.string().min(2).max(120),
+      actionScope: z.enum(['auto_apply', 'auto_followup', 'auto_prepare']),
+      minScore: z.number().int().min(0).max(100).optional(),
+      roleFamilies: z.array(z.string().min(1).max(60)).max(10).optional(),
+      allowedSites: z.array(z.string().min(1).max(80)).max(10).optional(),
+      dailyCap: z.number().int().min(1).max(100).optional(),
+      durationDays: z.number().int().min(1).max(365).nullable().optional(),
+      proposalMessageId: z.string().min(1),
+    }),
+    buildRequest: (input) => ({
+      method: 'POST',
+      path: '/api/agent/standing-instructions/propose',
+      body: input,
+    }),
+  },
+  {
+    name: 'confirm_standing_instruction',
+    label: 'Confirm Standing Instruction (Message 2)',
+    description:
+      'Activates a pending standing instruction only when given a separate, verified yes evidence message ID arriving after the read-back.',
+    scope: 'gated',
+    timeoutMs: 8_000,
+    parameters: {
+      type: 'object',
+      properties: {
+        instructionId: { type: 'string' },
+        confirmEvidenceMessageId: { type: 'string' },
+      },
+      required: ['instructionId', 'confirmEvidenceMessageId'],
+    },
+    inputSchema: z.object({
+      instructionId: z.string().min(1),
+      confirmEvidenceMessageId: z.string().min(1),
+    }),
+    buildRequest: (input) => ({
+      method: 'POST',
+      path: '/api/agent/standing-instructions/confirm',
+      body: input,
+    }),
+  },
+  {
+    name: 'revoke_standing_instruction',
+    label: 'Revoke Standing Instruction',
+    description:
+      'Immediately turns off one or all active standing instructions when the user says "stop doing that".',
+    scope: 'write',
+    timeoutMs: 8_000,
+    parameters: {
+      type: 'object',
+      properties: {
+        instructionId: { type: 'string' },
+        threadKey: { type: 'string' },
+      },
+    },
+    inputSchema: z.object({
+      instructionId: z.string().min(1).optional(),
+      threadKey: z.string().min(1).optional(),
+    }),
+    buildRequest: (input) => ({
+      method: 'POST',
+      path: '/api/agent/standing-instructions/revoke',
+      body: input,
     }),
   },
 ];

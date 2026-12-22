@@ -12,15 +12,19 @@ import {
   ensureDataDirs,
 } from '@jobpilot/core';
 import {
+  AccountConnectionsRepository,
   AgentRepository,
   AnswerBankRepository,
   ApplicationRepository,
   ApprovalRepository,
   ContactsRepository,
+  ConversationRepository,
+  CredentialsVaultRepository,
   type DatabaseHandle,
   DigestRepository,
   JobRepository,
   MailRepository,
+  PermissionLearningRepository,
   ProfileRepository,
   ProviderRepository,
   RunRepository,
@@ -31,20 +35,33 @@ import {
 import { ContactDiscoveryService } from '@jobpilot/contacts';
 import { resolveMailPreferences, resolveMatchingThresholds } from '@jobpilot/shared';
 import { LlmService, seedDefaultProviders } from '@jobpilot/llm';
-import { GmailAlertsSource, GmailClient, OutreachService, ReplyTracker } from '@jobpilot/mail';
+import {
+  GmailAlertsSource,
+  GmailClient,
+  GoogleCalendarClient,
+  InboxTriageService,
+  OutreachService,
+  ReplyTracker,
+  readVerificationCodeFromGmail,
+} from '@jobpilot/mail';
 import { JobScorer } from '@jobpilot/matching';
 import { EmbeddingService, FactRetriever } from '@jobpilot/rag';
 import { buildAndPersistRunDigest } from './digest-service.js';
+import { AccountConnectionManager } from './connections-manager.js';
 import { HybridSearchService } from './hybrid-search.js';
+import { ProactiveAgentScheduler } from './proactive-scheduler.js';
+import { TakeoverManager } from './takeover-manager.js';
 import { PipelineOrchestrator } from '@jobpilot/agents';
 import {
   AnswerBankResolver,
   ApplicationRunner,
   BrowserManager,
+  GoogleSignInWorker,
   PersistentBrowserJobScraper,
+  WebsiteLoginBroker,
 } from '@jobpilot/apply';
 import { ApprovalManager, InkboxChannel, TelegramChannel } from '@jobpilot/channels';
-import { ComposioLoggingPlugin, PluginRegistry } from '@jobpilot/plugins';
+import { ComposioGoogleBridge, ComposioLoggingPlugin, PluginRegistry } from '@jobpilot/plugins';
 import {
   CompanyCareersSource,
   CuttshortSource,
@@ -81,15 +98,23 @@ export interface ServerContext {
   composioPlugin: ComposioLoggingPlugin;
   browserManager: BrowserManager;
   answerResolver: AnswerBankResolver;
+  credentialBroker: WebsiteLoginBroker;
   applicationRunner: ApplicationRunner;
   gmailClient: GmailClient;
+  calendarClient: GoogleCalendarClient;
+  inboxTriage: InboxTriageService;
   contactDiscovery: ContactDiscoveryService;
   replyTracker: ReplyTracker;
   outreachService: OutreachService;
   orchestrator: PipelineOrchestrator;
   hybridSearch: HybridSearchService;
+  connectionManager: AccountConnectionManager;
+  takeoverManager: TakeoverManager;
+  proactiveScheduler: ProactiveAgentScheduler;
   repos: {
     agent: AgentRepository;
+    connections: AccountConnectionsRepository;
+    credentials: CredentialsVaultRepository;
     settings: SettingsRepository;
     providers: ProviderRepository;
     profile: ProfileRepository;
@@ -98,8 +123,10 @@ export interface ServerContext {
     applications: ApplicationRepository;
     answers: AnswerBankRepository;
     contacts: ContactsRepository;
+    conversation: ConversationRepository;
     digests: DigestRepository;
     mail: MailRepository;
+    permissions: PermissionLearningRepository;
     runs: RunRepository;
     sessions: SessionRepository;
   };
@@ -159,8 +186,13 @@ export async function createServerContext(
   const policyGuard = new PolicyGuard();
   const scheduler = new Scheduler();
 
+  let registerRedactedSecret = (_secret: string): void => {};
   const repos = {
     agent: new AgentRepository(dbHandle.db),
+    connections: new AccountConnectionsRepository(dbHandle.db),
+    credentials: new CredentialsVaultRepository(dbHandle.db, vault, (s) =>
+      registerRedactedSecret(s),
+    ),
     settings: new SettingsRepository(dbHandle.db),
     providers: new ProviderRepository(dbHandle.db),
     profile: new ProfileRepository(dbHandle.db),
@@ -169,11 +201,14 @@ export async function createServerContext(
     applications: new ApplicationRepository(dbHandle.db),
     answers: new AnswerBankRepository(dbHandle.db),
     contacts: new ContactsRepository(dbHandle.db),
+    conversation: new ConversationRepository(dbHandle.db),
     digests: new DigestRepository(dbHandle.db),
     mail: new MailRepository(dbHandle.db),
     runs: new RunRepository(dbHandle.db),
     sessions: new SessionRepository(dbHandle.db),
   };
+  const permissions = new PermissionLearningRepository(dbHandle.db, repos.settings, repos.profile);
+  const fullRepos = { ...repos, permissions };
 
   seedDefaultProviders(repos.providers, {
     ollamaBaseUrl: config.ollamaBaseUrl,
@@ -184,6 +219,7 @@ export async function createServerContext(
   const auditLogger = new AuditLogger((entry) => {
     repos.runs.insertAuditLog(entry);
   });
+  registerRedactedSecret = (secret: string) => auditLogger.registerSecretForRedaction(secret);
 
   // Register stored provider keys for redaction across all audit logs
   for (const p of repos.providers.list()) {
@@ -318,6 +354,118 @@ export async function createServerContext(
     answerRepo: repos.answers,
     embeddings,
     approvalManager,
+    batchQuestionDrafter: async ({ questions, job, profile, resume, facts }) => {
+      if (questions.length === 0) return {};
+      const localOnly = profile?.preferences?.localOnlyMode ?? false;
+      const factList = facts.slice(0, 25).map((f) => ({ id: f.id, text: f.text }));
+      const skills = (resume?.parsed?.skills ?? []).slice(0, 20);
+      const experiences = (resume?.parsed?.experiences ?? []).slice(0, 4).map((e) => ({
+        title: e.title,
+        company: e.company,
+        dates: `${e.startDate ?? ''} - ${e.endDate ?? ''}`.trim(),
+      }));
+      const prompt = [
+        `You are filling a job application form for ${job.title} at ${job.company}.`,
+        'Return ONLY JSON mapping each question id to { "answer": string, "factIds": string[] }.',
+        'Rules:',
+        '- For radio or select fields with options, pick ONLY one exact string from that question\'s options list.',
+        '- Answer ONLY from the verified candidate profile, resume summary, skills, experiences, and confirmed facts below.',
+        '- If a required numeric field asks for years of experience with a skill, return an accurate integer/number from the facts/experiences (0 if not used).',
+        '- If there is not enough verified information to answer honestly, omit that id from the JSON.',
+        `Candidate Profile: ${JSON.stringify({
+          fullName: profile?.fullName ?? resume?.parsed?.fullName ?? '',
+          location: profile?.location ?? resume?.parsed?.location ?? '',
+          yearsOfExperience: profile?.preferences?.yearsOfExperience ?? null,
+          locations: profile?.preferences?.locations ?? [],
+          remotePreference: profile?.preferences?.remotePreference ?? 'any',
+          workAuthorization: profile?.preferences?.workAuthorization ?? '',
+        })}`,
+        `Skills: ${JSON.stringify(skills)}`,
+        `Experiences: ${JSON.stringify(experiences)}`,
+        `Confirmed Facts: ${JSON.stringify(factList)}`,
+        `Questions: ${JSON.stringify(questions)}`,
+      ].join('\n');
+      try {
+        const res = await llm.complete({
+          messages: [
+            {
+              role: 'system',
+              content:
+                'You answer job screening questions strictly from verified candidate facts and options. Output valid JSON object only.',
+            },
+            { role: 'user', content: prompt },
+          ],
+          temperature: 0.1,
+          maxTokens: 900,
+          localOnlyMode: localOnly,
+          jsonMode: true,
+        });
+        const cleanJson = res.content
+          .trim()
+          .replace(/^```json\s*/i, '')
+          .replace(/```$/i, '')
+          .trim();
+        const parsed = JSON.parse(cleanJson) as Record<
+          string,
+          { answer?: unknown; factIds?: unknown }
+        >;
+        const out: Record<string, { answer: string; factIds?: string[] }> = {};
+        for (const [k, v] of Object.entries(parsed)) {
+          if (v && typeof v.answer === 'string' && v.answer.trim()) {
+            out[k] = {
+              answer: v.answer.trim(),
+              factIds: Array.isArray(v.factIds)
+                ? v.factIds.filter((fid): fid is string => typeof fid === 'string')
+                : [],
+            };
+          }
+        }
+        return out;
+      } catch {
+        return {};
+      }
+    },
+  });
+  let gmailClientRef: GmailClient | null = null;
+  let takeoverManagerRef: TakeoverManager | null = null;
+
+  const narrowGmailOtpReader = async (expectedDomain: string) => {
+    if (!gmailClientRef?.isConfigured() || !takeoverManagerRef) return null;
+    const activeTakeovers = [
+      ...takeoverManagerRef.listTakeovers('waiting_for_human'),
+      ...takeoverManagerRef.listTakeovers('human_in_control'),
+    ];
+    const openTk = activeTakeovers[0];
+    if (!openTk) return null;
+    const res = await readVerificationCodeFromGmail(gmailClientRef, {
+      activeTakeoverId: openTk.id,
+      isTakeoverActive: (id) => {
+        const cur = takeoverManagerRef?.getTakeover(id);
+        return Boolean(cur && (cur.status === 'waiting_for_human' || cur.status === 'human_in_control'));
+      },
+      expectedDomain,
+      maxAgeMinutes: 10,
+    });
+    if (!res.found) return null;
+    return { code: res.code, verificationUrl: res.verificationUrl };
+  };
+
+  const googleWorker = new GoogleSignInWorker({
+    credentialsRepo: repos.credentials,
+    auditLogger,
+    sessionPolicy: () => repos.profile.getProfile()?.preferences?.googleSessionPolicy ?? 'keep_session',
+    shouldAbort: () => fullRepos.permissions.getActiveGrant().grant.paused,
+    gmailOtpReader: async (dom) => (await narrowGmailOtpReader(dom))?.code ?? null,
+  });
+
+  const credentialBroker = new WebsiteLoginBroker({
+    credentialsRepo: repos.credentials,
+    browserManager,
+    policyGuard,
+    auditLogger,
+    googleWorker,
+    gmailOtpReader: narrowGmailOtpReader,
+    shouldAbort: () => fullRepos.permissions.getActiveGrant().grant.paused,
   });
   const applicationRunner = new ApplicationRunner({
     browserManager,
@@ -331,6 +479,7 @@ export async function createServerContext(
     eventBus,
     auditLogger,
     approvalManager,
+    credentialBroker,
   });
 
   approvalManager.setOnApproved(async (jobId) => {
@@ -360,8 +509,61 @@ export async function createServerContext(
       });
   });
 
-  const gmailClient = new GmailClient(repos.settings, vault);
+  const composioGoogleBridge = new ComposioGoogleBridge(composioPlugin, repos.settings);
+  const gmailClient = new GmailClient(repos.settings, vault, { proxyBridge: composioGoogleBridge });
+  gmailClientRef = gmailClient;
+  const calendarClient = new GoogleCalendarClient(gmailClient, (c) => vault.decrypt(c));
+  const inboxTriage = new InboxTriageService({ gmailClient, calendarClient });
   sourceRegistry.register(new GmailAlertsSource(gmailClient));
+
+  const connectionManager = new AccountConnectionManager({
+    connectionsRepo: repos.connections,
+    agentRepo: repos.agent,
+    gmailClient,
+    composioPlugin,
+    auditLogger,
+    eventBus,
+    browserSessionProbe: async (provider) => {
+      const savedState = repos.credentials.loadValidSessionState('owner', provider);
+      if (savedState) {
+        return { connected: true, label: 'saved_session' };
+      }
+      const stored = repos.connections.get(provider);
+      if (!browserManager.hasPersistedProfileData()) {
+        return {
+          connected: stored?.status === 'connected',
+          label: stored?.accountLabel ?? undefined,
+        };
+      }
+      const cookieCheck = await browserManager.hasPortalSessionCookies(provider);
+      if (cookieCheck.locked && stored?.status === 'connected') {
+        return { connected: true, label: stored.accountLabel ?? undefined };
+      }
+      if (cookieCheck.hasAuthCookie) {
+        return { connected: true, label: 'browser_profile' };
+      }
+      return { connected: false };
+    },
+  });
+
+  const takeoverManager = new TakeoverManager({
+    connectionsRepo: repos.connections,
+    agentRepo: repos.agent,
+    connectionManager,
+    browserManager,
+    auditLogger,
+    eventBus,
+  });
+  takeoverManagerRef = takeoverManager;
+
+  const proactiveScheduler = new ProactiveAgentScheduler({
+    agentRepo: repos.agent,
+    jobRepo: repos.jobs,
+    approvalRepo: repos.approvals,
+    mailRepo: repos.mail,
+    auditLogger,
+    onCheckTakeovers: (now) => takeoverManager.processPendingVerificationReminders(now),
+  });
 
   const contactDiscovery = new ContactDiscoveryService({
     contactsRepo: repos.contacts,
@@ -413,13 +615,21 @@ export async function createServerContext(
     embeddings,
     hooks: {
       onJobScored: async (job, _score, resumeId) => {
-        if (job.status === 'incomplete') return;
+        if (
+          job.status === 'incomplete' ||
+          job.status === 'unverified' ||
+          job.status === 'rejected_gate' ||
+          job.status === 'below_threshold'
+        ) {
+          return;
+        }
         const profile = repos.profile.getProfile();
         const { applyThreshold } = resolveMatchingThresholds(profile?.preferences);
         const latestScore = repos.jobs.getLatestScore(job.id);
         const effectiveScore = latestScore?.score ?? _score;
-        // Review-band / sub-threshold scores (e.g. 68 when threshold=75) never enter approval queue
+        // Review-band / unverified / gate-failed scores never enter approval queue
         if (
+          latestScore?.gate?.passed === false ||
           effectiveScore < applyThreshold ||
           latestScore?.subScores?.decision === 'review' ||
           latestScore?.subScores?.decision === 'reject'
@@ -482,6 +692,7 @@ export async function createServerContext(
     contacts: repos.contacts,
     settings: repos.settings,
     policyGuard,
+    agentRepo: repos.agent,
   });
 
   const longRunProgressTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -624,14 +835,20 @@ export async function createServerContext(
     composioPlugin,
     browserManager,
     answerResolver,
+    credentialBroker,
     applicationRunner,
     gmailClient,
+    calendarClient,
+    inboxTriage,
     contactDiscovery,
     replyTracker,
     outreachService,
     orchestrator,
     hybridSearch,
-    repos,
+    connectionManager,
+    takeoverManager,
+    proactiveScheduler,
+    repos: fullRepos,
     startRun,
     stopRun: (runId?: string) => orchestrator.requestStop(runId),
     waitForActiveRun: async () => {

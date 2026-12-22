@@ -8,8 +8,17 @@ import { createServerContext } from './context.js';
 export * from './app.js';
 export * from './agent-auth.js';
 export * from './auth.js';
+export * from './autonomy-eval.js';
 export * from './context.js';
 export * from './middleware.js';
+export {
+  BrowserProfileIsolationError,
+  assertDedicatedBrowserProfileDir,
+  inspectDedicatedBrowserProfile,
+  isBrowserProfileLocked,
+  type BrowserLockStatus,
+  type DedicatedBrowserInspection,
+} from '@jobpilot/apply';
 
 export async function startServer(options?: { host?: string; port?: number }) {
   const config = loadConfig();

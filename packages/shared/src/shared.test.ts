@@ -36,6 +36,12 @@ describe('@jobpilot/shared', () => {
     expect(ollama).toBeDefined();
     expect(ollama?.isLocal).toBe(true);
     expect(ollama?.requiresApiKey).toBe(false);
+
+    const unsloth = PROVIDER_PRESETS.find((p) => p.id === 'unsloth');
+    expect(unsloth).toBeDefined();
+    expect(unsloth?.name).toBe('Unsloth Studio (local)');
+    expect(unsloth?.isLocal).toBe(true);
+    expect(unsloth?.defaultBaseUrl).toBe('http://127.0.0.1:8888/v1');
   });
 
   it('matches country aliases like India to Hyderabad and Chennai across location filters', () => {

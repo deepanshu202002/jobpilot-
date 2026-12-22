@@ -8,6 +8,7 @@ import {
 } from '@jobpilot/shared';
 import { type PolicyGuard, sanitizeUntrustedText, wrapUntrustedData } from '@jobpilot/core';
 import type {
+  AgentRepository,
   ContactsRepository,
   JobRepository,
   ProfileRepository,
@@ -250,6 +251,95 @@ export interface HybridSearchOutput {
   };
 }
 
+export interface DetectedAtsBoard {
+  provider: 'greenhouse' | 'lever' | 'ashby' | 'smartrecruiters' | 'workable';
+  boardSlug: string;
+  boardUrl: string;
+}
+
+export interface DeepResearchResult {
+  objective: string;
+  queriesUsed: string[];
+  pagesFetched: Array<{ url: string; viaBrowser: boolean; excerpt: string }>;
+  detectedAts: DetectedAtsBoard | null;
+  companySaved: string | null;
+  findings: Array<{ text: string; sourceUrl: string }>;
+  warnings: string[];
+  formattedText: string;
+  untrustedWebWrapped: string | null;
+}
+
+export function decomposeResearchQueries(
+  objective: string,
+  company?: string | null,
+  profile?: Profile | null,
+): string[] {
+  const cleanObjective = sanitizeWebSearchQuery(objective, profile);
+  const candidates: string[] = [];
+  if (cleanObjective) candidates.push(cleanObjective);
+  if (company && company.trim()) {
+    const c = sanitizeWebSearchQuery(company, profile);
+    if (c) {
+      candidates.push(`${c} official careers engineering jobs`);
+      candidates.push(`${c} greenhouse lever ashby job board`);
+    }
+  } else if (cleanObjective) {
+    candidates.push(`${cleanObjective} official documentation engineering`);
+  }
+  return Array.from(new Set(candidates.map((q) => q.trim()).filter(Boolean))).slice(0, 3);
+}
+
+export function detectAtsBoardFromText(sourceUrl: string, htmlOrText: string): DetectedAtsBoard | null {
+  const haystack = `${sourceUrl}\n${htmlOrText}`;
+  const patterns: Array<{
+    provider: DetectedAtsBoard['provider'];
+    re: RegExp;
+    buildUrl: (slug: string) => string;
+  }> = [
+    {
+      provider: 'greenhouse',
+      re: /https?:\/\/(?:boards|job-boards)\.greenhouse\.io\/([a-z0-9_-]+)/i,
+      buildUrl: (slug) => `https://boards.greenhouse.io/${slug}`,
+    },
+    {
+      provider: 'lever',
+      re: /https?:\/\/jobs\.lever\.co\/([a-z0-9_-]+)/i,
+      buildUrl: (slug) => `https://jobs.lever.co/${slug}`,
+    },
+    {
+      provider: 'ashby',
+      re: /https?:\/\/jobs\.ashbyhq\.com\/([a-z0-9_-]+)/i,
+      buildUrl: (slug) => `https://jobs.ashbyhq.com/${slug}`,
+    },
+    {
+      provider: 'smartrecruiters',
+      re: /https?:\/\/jobs\.smartrecruiters\.com\/([a-z0-9_-]+)/i,
+      buildUrl: (slug) => `https://jobs.smartrecruiters.com/${slug}`,
+    },
+    {
+      provider: 'workable',
+      re: /https?:\/\/apply\.workable\.com\/([a-z0-9_-]+)/i,
+      buildUrl: (slug) => `https://apply.workable.com/${slug}`,
+    },
+  ];
+  for (const p of patterns) {
+    const m = haystack.match(p.re);
+    if (m?.[1]) {
+      return { provider: p.provider, boardSlug: m[1], boardUrl: p.buildUrl(m[1]) };
+    }
+  }
+  return null;
+}
+
+function stripHtmlForResearch(raw: string): string {
+  return raw
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 export class HybridSearchService {
   private readonly cache = new Map<string, { expiresAt: number; hits: WebSearchHit[] }>();
   private readonly webCallTimestamps: number[] = [];
@@ -261,7 +351,10 @@ export class HybridSearchService {
       contacts: ContactsRepository;
       settings: SettingsRepository;
       policyGuard: PolicyGuard;
+      agentRepo?: AgentRepository;
       resolveWebProvider?: () => WebSearchProvider | null;
+      fetchImpl?: typeof fetch;
+      browserInspectFallback?: (url: string) => Promise<{ title: string; text: string }>;
     },
   ) {}
 
@@ -566,6 +659,188 @@ export class HybridSearchService {
         titles: (grounding.allowedTitles ?? []).slice(),
         numbers: grounding.allowedNumbers.slice(),
       },
+    };
+  }
+
+  async fetchPublicPageWithSsrfCheck(
+    rawUrl: string,
+    maxRedirects = 3,
+  ): Promise<{ finalUrl: string; text: string; html: string; viaBrowser: boolean }> {
+    const fetchFn = this.deps.fetchImpl ?? fetch;
+    let current = rawUrl;
+    for (let hop = 0; hop <= maxRedirects; hop += 1) {
+      this.deps.policyGuard.assertAllowedUrl(current);
+      const res = await fetchFn(current, {
+        method: 'GET',
+        redirect: 'manual',
+        signal: AbortSignal.timeout(DEFAULT_TIMEOUT_MS),
+      });
+      const loc = res.headers.get('location');
+      if (res.status >= 300 && res.status < 400 && loc) {
+        if (hop === maxRedirects) {
+          throw new Error(`Too many redirects while fetching ${rawUrl}`);
+        }
+        current = new URL(loc, current).toString();
+        this.deps.policyGuard.assertAllowedUrl(current);
+        continue;
+      }
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status} fetching ${current}`);
+      }
+      const html = (await res.text()).slice(0, 512 * 1024);
+      const stripped = stripHtmlForResearch(html);
+      const looksJsOnly =
+        stripped.length < 120 &&
+        /<div\s+id=["']?(?:root|app|__next)["']?|enable javascript/i.test(html);
+      if (looksJsOnly && this.deps.browserInspectFallback) {
+        const rendered = await this.deps.browserInspectFallback(current);
+        return {
+          finalUrl: current,
+          text: sanitizeSnippetText(`${rendered.title} ${rendered.text}`).slice(0, 3000),
+          html,
+          viaBrowser: true,
+        };
+      }
+      return {
+        finalUrl: current,
+        text: stripped.replace(INJECTION_LINE_RE, '[redacted directive]').slice(0, 4000),
+        html,
+        viaBrowser: false,
+      };
+    }
+    throw new Error(`Redirect loop fetching ${rawUrl}`);
+  }
+
+  async deepResearchTopic(params: {
+    objective: string;
+    company?: string;
+    seedUrls?: string[];
+    maxPages?: number;
+  }): Promise<DeepResearchResult> {
+    const profile = this.deps.profile.getProfile();
+    const companyHint = this.detectCompanyCandidate(params.objective, params.company ?? null);
+    const queries = decomposeResearchQueries(params.objective, companyHint, profile);
+    const maxPages = Math.max(1, Math.min(4, params.maxPages ?? 2));
+    const warnings: string[] = [];
+    const candidateUrls: string[] = [...(params.seedUrls ?? [])];
+    const findings: Array<{ text: string; sourceUrl: string }> = [];
+    const pagesFetched: DeepResearchResult['pagesFetched'] = [];
+    let detectedAts: DetectedAtsBoard | null = null;
+
+    if (!profile?.preferences.localOnlyMode) {
+      const provider = this.pickWebProvider();
+      for (const q of queries) {
+        if (!provider) break;
+        const now = Date.now();
+        while (
+          this.webCallTimestamps.length > 0 &&
+          now - this.webCallTimestamps[0]! >= 60_000
+        ) {
+          this.webCallTimestamps.shift();
+        }
+        if (this.webCallTimestamps.length >= MAX_WEB_CALLS_PER_MINUTE) {
+          warnings.push('Web research paused briefly due to per-minute search rate cap.');
+          break;
+        }
+        this.webCallTimestamps.push(now);
+        try {
+          const hits = await provider.search(q, {
+            maxResults: 3,
+            timeoutMs: DEFAULT_TIMEOUT_MS,
+          });
+          for (const h of hits) {
+            try {
+              this.deps.policyGuard.assertAllowedUrl(h.url);
+              if (!candidateUrls.includes(h.url)) candidateUrls.push(h.url);
+              findings.push({ text: `${h.title}: ${h.snippet}`, sourceUrl: h.url });
+              detectedAts ??= detectAtsBoardFromText(h.url, h.snippet);
+            } catch {
+              // Blocked unsafe hit URL
+            }
+          }
+        } catch (err) {
+          warnings.push(`Search step failed for "${q}": ${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
+    } else {
+      warnings.push('Local-only mode is active; external web requests were skipped.');
+    }
+
+    for (const url of candidateUrls.slice(0, maxPages)) {
+      try {
+        const fetched = await this.fetchPublicPageWithSsrfCheck(url);
+        pagesFetched.push({
+          url: fetched.finalUrl,
+          viaBrowser: fetched.viaBrowser,
+          excerpt: fetched.text.slice(0, 500),
+        });
+        detectedAts ??= detectAtsBoardFromText(fetched.finalUrl, `${fetched.html}\n${fetched.text}`);
+        if (fetched.text) {
+          findings.push({
+            text: sanitizeSnippetText(fetched.text),
+            sourceUrl: fetched.finalUrl,
+          });
+        }
+      } catch (err) {
+        warnings.push(`Blocked/failed page fetch for ${url}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+
+    let companySaved: string | null = null;
+    if (companyHint && (findings.length > 0 || detectedAts)) {
+      const nowIso = new Date().toISOString();
+      const existingCompany = this.deps.contacts.getCompanyByName(companyHint);
+      const prevFacts = existingCompany?.contextFacts ?? [];
+      const newFacts: CompanyContextFact[] = findings
+        .filter((f) => !prevFacts.some((pf) => pf.sourceUrl === f.sourceUrl))
+        .slice(0, 6)
+        .map((f) => ({
+          id: `res_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`,
+          text: f.text.slice(0, 240),
+          sourceUrl: f.sourceUrl,
+          fetchedAt: nowIso,
+        }));
+      this.deps.contacts.upsertCompany({
+        name: existingCompany?.name ?? companyHint,
+        ...(detectedAts ? { careersUrl: detectedAts.boardUrl } : {}),
+        contextFacts: [...prevFacts, ...newFacts].slice(-15),
+        ttlDays: 3,
+      });
+      companySaved = existingCompany?.name ?? companyHint;
+      this.deps.agentRepo?.remember({
+        kind: 'company_note',
+        memoryKey: companyHint.toLowerCase(),
+        summary: detectedAts
+          ? `Uses ${detectedAts.provider} (${detectedAts.boardUrl}); researched ${pagesFetched.length} page(s).`
+          : `Researched ${pagesFetched.length} page(s); ${findings.length} sourced note(s).`,
+        source: 'untrusted_external',
+        untrusted: true,
+      });
+    }
+
+    const lines = [
+      `Research summary for ${params.objective}:`,
+      ...(detectedAts
+        ? [`Detected ATS: ${detectedAts.provider} (${detectedAts.boardUrl})`]
+        : []),
+      ...findings.slice(0, 5).map((f) => `${f.text} (${f.sourceUrl})`),
+      ...(warnings.length > 0 ? [`Warnings: ${warnings.join(' | ')}`] : []),
+    ];
+    const formattedText = sanitizePlainPhoneText(lines.join('\n'));
+    const rawWebPayload = findings.map((f) => `${f.text} (${f.sourceUrl})`).join('\n');
+
+    return {
+      objective: params.objective,
+      queriesUsed: queries,
+      pagesFetched,
+      detectedAts,
+      companySaved,
+      findings,
+      warnings,
+      formattedText,
+      untrustedWebWrapped: rawWebPayload
+        ? wrapUntrustedData('deep_research', rawWebPayload)
+        : null,
     };
   }
 }

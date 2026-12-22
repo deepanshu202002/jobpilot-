@@ -72,6 +72,10 @@ export function ProfilePage() {
     queryKey: ['profileIntelligence'],
     queryFn: apiClient.getProfileIntelligence,
   });
+  const learnedQuery = useQuery({
+    queryKey: ['learnedProfileProposals'],
+    queryFn: apiClient.getLearnedProfileProposals,
+  });
 
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
@@ -300,6 +304,35 @@ export function ProfilePage() {
         title: 'Failed to refresh AI analysis',
         description: err instanceof Error ? err.message : 'Check your LLM connection.',
         variant: 'danger',
+      });
+    },
+  });
+
+  const decideLearnedMutation = useMutation({
+    mutationFn: ({ id, decision }: { id: string; decision: 'accepted' | 'rejected' }) =>
+      apiClient.decideLearnedProfileProposal(id, decision),
+    onSuccess: (_res, vars) => {
+      void queryClient.invalidateQueries({ queryKey: ['learnedProfileProposals'] });
+      void queryClient.invalidateQueries({ queryKey: ['preferences'] });
+      void queryClient.invalidateQueries({ queryKey: ['profile'] });
+      pushToast({
+        title:
+          vars.decision === 'accepted'
+            ? 'Applied learned suggestion to Search Profile'
+            : 'Dismissed suggestion',
+        variant: 'success',
+      });
+    },
+  });
+
+  const undoProfileMutation = useMutation({
+    mutationFn: apiClient.undoSearchProfile,
+    onSuccess: (res) => {
+      void queryClient.invalidateQueries({ queryKey: ['learnedProfileProposals'] });
+      void queryClient.invalidateQueries({ queryKey: ['preferences'] });
+      pushToast({
+        title: res.undone ? 'Reverted last Search Profile change' : 'Nothing left to undo',
+        variant: 'info',
       });
     },
   });
@@ -935,6 +968,84 @@ export function ProfilePage() {
           })()}
         </Card>
       )}
+
+      <Card
+        title="What I've Learned & Pending Suggestions"
+        description="Suggestions learned from your chat feedback and skip patterns. Nothing updates your Search Profile silently without your approval."
+        actions={
+          (learnedQuery.data?.undoAvailable ?? 0) > 0 ? (
+            <Button
+              size="sm"
+              variant="secondary"
+              loading={undoProfileMutation.isPending}
+              onClick={() => undoProfileMutation.mutate()}
+            >
+              Undo Last Change ({learnedQuery.data?.undoAvailable ?? 0})
+            </Button>
+          ) : undefined
+        }
+      >
+        {(learnedQuery.data?.proposals ?? []).length === 0 ? (
+          <p className="text-xs text-fg-muted">
+            No learned profile suggestions yet. When you skip jobs with a reason or give feedback
+            in iMessage, proposed refinements will appear here for one-click approval.
+          </p>
+        ) : (
+          <div className="space-y-2 text-xs">
+            {(learnedQuery.data?.proposals ?? []).map((p) => (
+              <div
+                key={p.id}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-border bg-surface-muted/30 px-3 py-2"
+              >
+                <div className="space-y-0.5">
+                  <div className="flex items-center gap-2">
+                    <span className="font-semibold text-fg">
+                      {p.field} ({p.action}: {String(p.proposedValue)})
+                    </span>
+                    <Badge
+                      variant={
+                        p.status === 'accepted'
+                          ? 'success'
+                          : p.status === 'rejected'
+                            ? 'neutral'
+                            : 'warning'
+                      }
+                    >
+                      {p.status}
+                    </Badge>
+                  </div>
+                  <p className="text-fg-muted">
+                    {p.reason} • Source: {p.source}
+                  </p>
+                </div>
+                {p.status === 'proposed' && (
+                  <div className="flex items-center gap-2">
+                    <Button
+                      size="sm"
+                      loading={decideLearnedMutation.isPending}
+                      onClick={() =>
+                        decideLearnedMutation.mutate({ id: p.id, decision: 'accepted' })
+                      }
+                    >
+                      Accept
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      loading={decideLearnedMutation.isPending}
+                      onClick={() =>
+                        decideLearnedMutation.mutate({ id: p.id, decision: 'rejected' })
+                      }
+                    >
+                      Dismiss
+                    </Button>
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </Card>
 
       <Card
         title="Verified Facts Store (RAG Grounding Source)"

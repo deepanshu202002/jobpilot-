@@ -26,19 +26,19 @@ afterEach(() => {
 });
 
 describe('Stage 4: Proactive Notification Outbox, Batching & Offline Queueing', () => {
-  it('formatNotificationBatchVerbatim preserves verbatim backend text and single-use confirmation codes', () => {
+  it('formatNotificationBatchVerbatim preserves plain text and strips markdown', () => {
     const single = formatNotificationBatchVerbatim([
-      { verbatimText: '[Approval Needed] Reply with code **JP-TEST99** to confirm.' },
+      { verbatimText: 'Found **2** new matching roles today.' },
     ]);
-    expect(single).toBe('[Approval Needed] Reply with code JP-TEST99 to confirm.');
+    expect(single).toBe('Found 2 new matching roles today.');
 
     const multi = formatNotificationBatchVerbatim([
-      { verbatimText: 'Scraping task tsk_1 finished (12 discovered, 3 matched).' },
-      { verbatimText: '[Approval Needed: Send Email] Reply with code JP-ABC123.' },
+      { verbatimText: 'Scraping run finished (12 discovered, 3 matched).' },
+      { verbatimText: 'Recruiter reply received for AI Engineer at Acme.' },
     ]);
     expect(multi).toContain('[JobPilot Updates (2)]');
-    expect(multi).toContain('1. Scraping task tsk_1 finished (12 discovered, 3 matched).');
-    expect(multi).toContain('2. [Approval Needed: Send Email] Reply with code JP-ABC123.');
+    expect(multi).toContain('1. Scraping run finished (12 discovered, 3 matched).');
+    expect(multi).toContain('2. Recruiter reply received for AI Engineer at Acme.');
   });
 
   it('queues notifications when offline, batches on reconnect, respects rate limits, and retries on send failure', async () => {
@@ -61,9 +61,9 @@ describe('Stage 4: Proactive Notification Outbox, Batching & Offline Queueing', 
       },
       {
         id: 'ntf_2',
-        eventType: 'approval_needed',
+        eventType: 'task_progress',
         dedupeKey: 'k2',
-        verbatimText: '[Approval Needed] J-abcd1234 — Reply with code JP-991122.',
+        verbatimText: 'Still checking job boards, will send your summary soon.',
         metadata: {},
         status: 'pending',
         attempts: 0,
@@ -220,7 +220,7 @@ describe('Stage 4: Proactive Notification Outbox, Batching & Offline Queueing', 
       const digest = deliveredMessages[deliveredMessages.length - 1]!;
       expect(digest.conversationId).toBe('conv_primary_1');
       expect(digest.text).toContain('[JobPilot Updates (2)]');
-      expect(digest.text).toContain('JP-991122');
+      expect(digest.text).toContain('Still checking job boards');
 
       // Advance 11s -> 3rd notification is delivered individually
       nowMs += 11_000;
@@ -413,6 +413,78 @@ describe('Stage 4: Proactive Notification Outbox, Batching & Offline Queueing', 
       const res = await poller.flushOnce();
       expect(res.delivered).toBe(1);
       expect(sent).toEqual([part1, part2]);
+    } finally {
+      await poller.stop();
+      apiServer.closeAllConnections();
+      await new Promise<void>((resolve) => apiServer.close(() => resolve()));
+    }
+  });
+
+  it('pauses proactive notifications on Inkbox unanswered_message_quota_exceeded 429 and resumes after user replies', async () => {
+    const store: Array<{ id: string; verbatimText: string; status: string; attempts: number }> = [
+      {
+        id: 'notif-quota-1',
+        verbatimText: 'Run digest ready.',
+        status: 'pending',
+        attempts: 0,
+      },
+    ];
+    const apiServer = createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (c) => chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c)));
+      req.on('end', () => {
+        if (req.url?.startsWith('/api/agent/notifications/ack')) {
+          const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+            deliveredIds: string[];
+          };
+          for (const id of body.deliveredIds) {
+            const item = store.find((s) => s.id === id);
+            if (item) item.status = 'delivered';
+          }
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ delivered: body.deliveredIds.length }));
+          return;
+        }
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ notifications: store.filter((s) => s.status !== 'delivered') }));
+      });
+    });
+    apiServer.listen(0, '127.0.0.1');
+    await new Promise<void>((resolve) => apiServer.once('listening', () => resolve()));
+    const addr = apiServer.address() as { port: number };
+    let quotaExceeded = true;
+    let sendCalls = 0;
+    const poller = new NotificationPoller({
+      jobpilotApiUrl: `http://127.0.0.1:${addr.port}`,
+      jobpilotToken: 'tok',
+      minDispatchIntervalMs: 0,
+      resolveTarget: () => 'conv_1',
+      replySender: async () => {
+        sendCalls += 1;
+        if (quotaExceeded) {
+          throw new Error(
+            'HTTP 429: {"error":"imessage_unanswered_message_quota_exceeded","limit":30}',
+          );
+        }
+      },
+      logger: createRedactedLogger(() => undefined),
+    });
+    try {
+      const first = await poller.flushOnce();
+      expect(first.skippedReason).toBe('unanswered_quota_paused');
+      expect(sendCalls).toBe(1);
+
+      // Next poll does NOT hammer Inkbox while paused
+      const second = await poller.flushOnce();
+      expect(second.skippedReason).toBe('unanswered_quota_paused');
+      expect(sendCalls).toBe(1);
+
+      // Once user replies in iMessage, noteUserReplied() clears the pause immediately
+      quotaExceeded = false;
+      poller.noteUserReplied();
+      const third = await poller.flushOnce();
+      expect(third.delivered).toBe(1);
+      expect(sendCalls).toBe(2);
     } finally {
       await poller.stop();
       apiServer.closeAllConnections();

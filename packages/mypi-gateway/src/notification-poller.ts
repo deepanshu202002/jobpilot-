@@ -39,7 +39,7 @@ function stripMarkdownSafe(text: string): string {
 
 /**
  * Formats one or more backend notifications verbatim (without passing through an LLM),
- * preserving backend-rendered approval text and single-use confirmation codes.
+ * preserving backend-rendered plain-text notification content cleanly.
  */
 export function formatNotificationBatchVerbatim(
   batch: readonly Pick<AgentNotificationRecord, 'verbatimText'>[],
@@ -65,6 +65,7 @@ export class NotificationPoller {
   private readonly dispatchTimestamps: number[] = [];
   private readonly dailyDispatchTimestamps: number[] = [];
   private lastDispatchAt = 0;
+  private unansweredQuotaPausedUntil = 0;
   private timer: ReturnType<typeof setInterval> | null = null;
   private activeFlush: Promise<NotificationFlushResult> | null = null;
   private stopped = false;
@@ -79,6 +80,10 @@ export class NotificationPoller {
     this.maxBatchSize = Math.max(1, Math.min(10, opts.maxBatchSize ?? 5));
     this.fetchImpl = opts.fetchImpl ?? fetch;
     this.nowFn = opts.nowFn ?? Date.now;
+  }
+
+  noteUserReplied(): void {
+    this.unansweredQuotaPausedUntil = 0;
   }
 
   start(): void {
@@ -212,6 +217,23 @@ export class NotificationPoller {
     }
 
     const now = this.nowFn();
+    if (now < this.unansweredQuotaPausedUntil) {
+      const nextAttemptIso = new Date(this.unansweredQuotaPausedUntil).toISOString();
+      await this.ackNotifications({
+        deliveredIds: [],
+        retryIds: due.map((n) => ({
+          id: n.id,
+          nextAttemptIso,
+          rateLimited: true,
+        })),
+      }).catch(() => undefined);
+      return {
+        fetched: due.length,
+        delivered: 0,
+        deferred: due.length,
+        skippedReason: 'unanswered_quota_paused',
+      };
+    }
     const batch = due.slice(0, this.maxBatchSize);
     const overflow = due.slice(this.maxBatchSize);
     const blockedUntil = this.nextAllowedDispatchMs(now);
@@ -242,13 +264,11 @@ export class NotificationPoller {
     const rawParts =
       batch.length === 1 && Array.isArray(batch[0]?.metadata?.digestParts)
         ? (batch[0]!.metadata.digestParts as unknown[])
-            .filter((p): p is string => typeof p === 'string' && p.trim().length > 0)
-            .slice(0, 2)
+          .filter((p): p is string => typeof p === 'string' && p.trim().length > 0)
+          .slice(0, 2)
         : [];
     const messagesToSend =
-      rawParts.length > 0
-        ? rawParts.map((p) => stripMarkdownSafe(p))
-        : [formatNotificationBatchVerbatim(batch)];
+      rawParts.length > 0 ? rawParts.map((p) => stripMarkdownSafe(p)) : [formatNotificationBatchVerbatim(batch)];
     const batchKey = sha256(`batch:${batch.map((b) => b.id).join(',')}`);
 
     try {
@@ -260,28 +280,38 @@ export class NotificationPoller {
         });
       }
     } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      const isUnansweredQuota =
+        /unanswered_message_quota_exceeded|consecutive unanswered-message limit/i.test(errMsg);
       const maxAttempts = batch.reduce((m, b) => Math.max(m, b.attempts), 0);
-      const backoffMs = Math.min(900_000, 15_000 * 2 ** Math.min(maxAttempts, 6));
+      const backoffMs = isUnansweredQuota
+        ? 6 * 3_600_000
+        : Math.min(900_000, 15_000 * 2 ** Math.min(maxAttempts, 6));
+      if (isUnansweredQuota) {
+        this.unansweredQuotaPausedUntil = now + backoffMs;
+      }
       const nextAttemptIso = new Date(now + backoffMs).toISOString();
       await this.ackNotifications({
         deliveredIds: [],
         retryIds: batch.map((n) => ({
           id: n.id,
           nextAttemptIso,
-          rateLimited: false,
+          rateLimited: isUnansweredQuota,
         })),
       }).catch(() => undefined);
       this.opts.logger.warn({
-        event: 'notification_send_failed',
+        event: isUnansweredQuota
+          ? 'notification_paused_unanswered_quota'
+          : 'notification_send_failed',
         batchSize: batch.length,
         nextAttemptIso,
-        error: err instanceof Error ? err.message : String(err),
+        error: errMsg,
       });
       return {
         fetched: due.length,
         delivered: 0,
         deferred: batch.length,
-        skippedReason: 'send_failed',
+        skippedReason: isUnansweredQuota ? 'unanswered_quota_paused' : 'send_failed',
       };
     }
 
@@ -292,12 +322,12 @@ export class NotificationPoller {
     const overflowRetry =
       overflow.length > 0
         ? overflow.map((n) => ({
-            id: n.id,
-            nextAttemptIso: new Date(
-              now + Math.max(1000, this.minDispatchIntervalMs),
-            ).toISOString(),
-            rateLimited: true,
-          }))
+          id: n.id,
+          nextAttemptIso: new Date(
+            now + Math.max(1000, this.minDispatchIntervalMs),
+          ).toISOString(),
+          rateLimited: true,
+        }))
         : [];
 
     await this.ackNotifications({

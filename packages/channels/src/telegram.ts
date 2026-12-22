@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import { Bot, InlineKeyboard, InputFile } from 'grammy';
 import type { SecretsVault } from '@jobpilot/core';
 import type { SettingsRepository } from '@jobpilot/db';
-import { formatApprovalText, formatOutreachApprovalText } from './templates.js';
+import { formatOutreachApprovalText } from './templates.js';
 import type { ApprovalRequestPayload, Channel, OutreachApprovalPayload } from './types.js';
 
 export interface TelegramConfig {
@@ -231,7 +231,16 @@ export class TelegramChannel implements Channel {
       .text('Apply', `approve:${payload.approvalId}`)
       .text('Skip', `skip:${payload.approvalId}`);
 
-    const msg = await bot.api.sendMessage(cfg.chatId, formatApprovalText(payload), {
+    const text = [
+      `${payload.job.title} at ${payload.job.company}`,
+      `${payload.job.location}${payload.job.remote ? ' (Remote)' : ''}`,
+      payload.score ? `Score: ${payload.score.score}/100` : '',
+      payload.resume ? `Resume: ${payload.resume.label}` : '',
+      payload.job.url,
+    ]
+      .filter(Boolean)
+      .join('\n');
+    const msg = await bot.api.sendMessage(cfg.chatId, text, {
       reply_markup: keyboard,
     });
     if (payload.resumePdfPath && fs.existsSync(payload.resumePdfPath)) {

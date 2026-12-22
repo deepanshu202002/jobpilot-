@@ -195,109 +195,49 @@ describe('Stage 2: Scoped /api/agent API, Idempotency, Verbatim Approval Codes &
         channel: 'imessage',
       });
     expect(stageRes.status).toBe(200);
-    expect(stageRes.body.status).toBe('pending_confirmation');
+    expect(stageRes.body.status).toBe('pending_approval');
     expect(stageRes.body.code).toBeUndefined();
+    expect(stageRes.body.renderedSummary).not.toMatch(/Approval Needed|JP-|Reply YES/i);
     const approvalId = stageRes.body.approvalId as string;
 
-    // Extract single-use code from backend-delivered verbatim outbox (simulating user reading notification)
-    const notif = ctx.repos.agent
+    // Approval row is stored cleanly in the backend approvals queue without confirmation codes
+    const storedApproval = ctx.repos.approvals.getById(approvalId);
+    expect(storedApproval?.status).toBe('pending');
+
+    // No per-job or confirmation-code push notification is enqueued
+    const approvalNotifs = ctx.repos.agent
       .listDueNotifications(10)
-      .find((n) => (n.metadata as { approvalId?: string }).approvalId === approvalId);
-    expect(notif).toBeTruthy();
-    const match = notif!.verbatimText.match(/JP-[A-F0-9]{8}/);
-    expect(match).toBeTruthy();
-    const code = match![0];
+      .filter((n) => n.eventType === 'approval_needed');
+    expect(approvalNotifs).toHaveLength(0);
 
-    // Confirming works once and records provenance + version
-    const confirm1 = await request(app)
+    // All gated routes reject calls without valid proposalId + evidenceMessageId
+    const confirmAttempt = await request(app)
       .post('/api/agent/gated/confirm-fact')
       .set('Authorization', `Bearer ${plaintextToken}`)
       .send({
         approvalId,
-        confirmationCode: code,
-        idempotencyKey: 'confirm_fact_1',
+        idempotencyKey: 'confirm_fact_no_evidence',
       });
-    expect(confirm1.status).toBe(200);
-    expect(confirm1.body.provenanceSource).toBe('user_confirmed');
-    expect(confirm1.body.version).toBe(1);
+    expect(confirmAttempt.status).toBe(400);
 
-    const savedFact = ctx.repos.profile.getFact(confirm1.body.factId);
-    expect(savedFact?.provenanceChannel).toBe('imessage');
-    expect(ctx.repos.profile.getFactVersions(confirm1.body.factId)).toHaveLength(1);
-
-    // Replay with a new idempotency key and the same code MUST FAIL
-    const replay = await request(app)
-      .post('/api/agent/gated/confirm-fact')
-      .set('Authorization', `Bearer ${plaintextToken}`)
-      .send({
-        approvalId,
-        confirmationCode: code,
-        idempotencyKey: 'confirm_fact_replay',
-      });
-    expect(replay.status).toBe(403);
-    expect(replay.body.error.message).toMatch(/already used|replay|no longer pending/i);
-
-    // 2. Hash tamper test on outreach email approval
-    const job = seedJob();
-    const outreach = ctx.repos.mail.createOutreach({
-      jobId: job.id,
-      toEmail: 'jobs@acme.ai',
-      subject: 'Application for AI Engineer',
-      body: 'Original verified body',
-    });
-    const outApproval = ctx.repos.approvals.create({
-      jobId: job.id,
-      kind: 'outreach',
-      targetId: outreach.id,
-      channel: 'agent',
-    });
-    const { code: emailCode } = ctx.repos.approvals.issueSingleUseCode(outApproval.id, {
-      actionPayload: {
-        kind: 'outreach',
-        outreachId: outreach.id,
-        jobId: job.id,
-        toEmail: outreach.toEmail,
-        subject: outreach.subject,
-        bodyHash: 'original_hash_value',
-        attachments: [],
-      },
-      renderedSummary: 'Send email',
-    });
-    // Sending after tampering/different content fails hash check
-    const tamperedSend = await request(app)
+    const emailAttempt = await request(app)
       .post('/api/agent/gated/send-email')
       .set('Authorization', `Bearer ${plaintextToken}`)
       .send({
-        approvalId: outApproval.id,
-        outreachId: outreach.id,
-        confirmationCode: emailCode,
-        idempotencyKey: 'send_tampered_1',
+        outreachId: 'out_1',
+        idempotencyKey: 'send_no_evidence',
       });
-    expect(tamperedSend.status).toBe(403);
-    expect(tamperedSend.body.error.message).toMatch(/changed|void/i);
+    expect(emailAttempt.status).toBe(400);
 
-    // 3. Expired confirmation code fails
-    const settingsApproval = ctx.repos.approvals.create({
-      jobId: null,
-      kind: 'settings_change',
-      targetId: 'settings',
-      channel: 'agent',
-    });
-    const { code: expiredCode } = ctx.repos.approvals.issueSingleUseCode(settingsApproval.id, {
-      actionPayload: { kind: 'settings_change', patch: { linkedinEnabled: true } },
-      renderedSummary: 'Enable LinkedIn',
-      ttlSeconds: -10,
-    });
-    const expiredRes = await request(app)
+    const settingsAttempt = await request(app)
       .post('/api/agent/gated/apply-settings')
       .set('Authorization', `Bearer ${plaintextToken}`)
       .send({
-        approvalId: settingsApproval.id,
-        confirmationCode: expiredCode,
-        idempotencyKey: 'apply_expired_1',
+        proposalId: 'prop_missing',
+        evidenceMessageId: 'ev_missing',
+        idempotencyKey: 'settings_no_evidence',
       });
-    expect(expiredRes.status).toBe(403);
-    expect(expiredRes.body.error.message).toMatch(/expired/i);
+    expect(settingsAttempt.status).toBe(403);
   });
 
   it('enqueues durable agent_notifications from EventBus lifecycle events without duplicating', () => {
@@ -429,5 +369,120 @@ describe('Stage 2: Scoped /api/agent API, Idempotency, Verbatim Approval Codes &
       if (prevBridgeTok === undefined) delete process.env.MYPI_LOCAL_BRIDGE_TOKEN;
       else process.env.MYPI_LOCAL_BRIDGE_TOKEN = prevBridgeTok;
     }
+  });
+
+  it('creates, checkpoints, lists resumable, and resumes durable agent tasks via /api/agent/tasks', async () => {
+    const { plaintextToken: token } = ctx.repos.agent.createToken({
+      label: 'task-agent',
+      scopes: ['read', 'write'],
+    });
+
+    const createRes = await request(app)
+      .post('/api/agent/tasks')
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        idempotencyKey: 'task-create-1',
+        kind: 'goal',
+        goalText: 'Discover AI roles and prepare digest',
+        budget: { maxSteps: 8, maxToolCalls: 20, maxTokens: 30_000 },
+      });
+    expect(createRes.status).toBe(201);
+    const taskId = createRes.body.task.id as string;
+
+    const ckptRes = await request(app)
+      .post(`/api/agent/tasks/${taskId}/checkpoint`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        stepIndex: 2,
+        status: 'paused',
+        blockedReason: 'Waiting on manual portal login',
+        cursor: { source: 'naukri', page: 2 },
+        usageDelta: { toolCalls: 3, tokens: 8000, wallMs: 2500 },
+      });
+    expect(ckptRes.status).toBe(200);
+    expect(ckptRes.body.task.status).toBe('paused');
+    expect(ckptRes.body.task.stepIndex).toBe(2);
+
+    const listRes = await request(app)
+      .get('/api/agent/tasks/resumable')
+      .set('Authorization', `Bearer ${token}`);
+    expect(listRes.status).toBe(200);
+    expect((listRes.body.tasks as Array<{ id: string }>).some((t) => t.id === taskId)).toBe(true);
+
+    const resumeRes = await request(app)
+      .post(`/api/agent/tasks/${taskId}/resume`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({ idempotencyKey: 'task-resume-1', nextStatus: 'running' });
+    expect(resumeRes.status).toBe(200);
+    expect(resumeRes.body.task.status).toBe('running');
+    expect(resumeRes.body.task.usage.resumes).toBe(1);
+    expect(resumeRes.body.task.blockedReason).toBeNull();
+  });
+
+  it('keeps curated agent_memory strictly isolated from profile_facts on /api/agent/memory', async () => {
+    const { plaintextToken: token } = ctx.repos.agent.createToken({
+      label: 'mem-agent',
+      scopes: ['read', 'write'],
+    });
+    const beforeFacts = ctx.repos.profile.listFacts().length;
+
+    const writeRes = await request(app)
+      .post('/api/agent/memory')
+      .set('Authorization', `Bearer ${token}`)
+      .set('x-untrusted-trigger', 'true')
+      .send({
+        kind: 'preference',
+        memoryKey: 'company_size',
+        summary: 'Prefers series B+ or public companies over tiny startups',
+      });
+    expect(writeRes.status).toBe(201);
+    expect(writeRes.body.entry.untrusted).toBe(true);
+    expect(ctx.repos.profile.listFacts().length).toBe(beforeFacts);
+
+    const readRes = await request(app)
+      .get('/api/agent/memory?q=startups')
+      .set('Authorization', `Bearer ${token}`);
+    expect(readRes.status).toBe(200);
+    expect(readRes.body.items).toHaveLength(1);
+    expect(readRes.body.digest).toContain('company_size');
+  });
+
+  it('returns calm alreadyRunning response without throwing or leaking UUIDs on /api/agent/scraping/start', async () => {
+    const { plaintextToken: token } = ctx.repos.agent.createToken({
+      label: 'scrape-idem',
+      scopes: ['read', 'write'],
+    });
+    ctx.runLock.acquire('run_active_uuid_1234');
+    try {
+      const res = await request(app)
+        .post('/api/agent/scraping/start')
+        .set('Authorization', `Bearer ${token}`)
+        .send({ idempotencyKey: 'scrape-already-1' });
+      expect([200, 202]).toContain(res.status);
+      expect(res.body.alreadyRunning).toBe(true);
+      expect(res.body.message).toMatch(/already in progress/i);
+      expect(res.body.message).not.toContain('run_active_uuid_1234');
+    } finally {
+      ctx.runLock.release('run_active_uuid_1234');
+    }
+  });
+
+  it('reports active browser session on /api/agent/credentials/check when portal connection is active', async () => {
+    const { plaintextToken: token } = ctx.repos.agent.createToken({
+      label: 'cred-check',
+      scopes: ['read'],
+    });
+    await ctx.connectionManager.markConnected('linkedin', {
+      connectionType: 'browser_session',
+      accountLabel: 'browser_profile',
+    });
+
+    const res = await request(app)
+      .get('/api/agent/credentials/check?site=linkedin')
+      .set('Authorization', `Bearer ${token}`);
+    expect(res.status).toBe(200);
+    expect(res.body.hasActiveSession).toBe(true);
+    expect(res.body.connected).toBe(true);
+    expect(res.body.message).toMatch(/already connected/i);
   });
 });

@@ -1,0 +1,18 @@
+flowchart TD
+    %% Open Instinct Job Domain Status (NOT FOUND) vs JobPilot Two-Stage Recall + Strict Rubric Engine
+    subgraph OI_JOB["Open Instinct Job Pipeline"]
+        OI_NONE["NOT FOUND in packages/* TypeScript source: no ATS adapters, ListCollector, JD extractor, rubric scorer, or grounding validator"]
+        OI_AD_HOC["Can only run ad-hoc web_search / web_fetch / desktopd clicking via generic prompts"]
+        OI_NONE --> OI_AD_HOC
+    end
+
+    subgraph JP_JOB["JobPilot Existing Production Engine (PRESERVE & REUSE)"]
+        S1["QueryPlanner + SourceRegistry (Greenhouse, Lever, Ashby, RemoteOK, Remotive, LinkedIn, Naukri, Cuttshort, Instahyre, Wellfound)"]
+        S2["Browser ListCollector + Pacer (eased mouse.wheel, log-normal pauses, PolicyGuard URL/daily caps, SelectorDriftError)"]
+        S3["normalize.ts (cleanJobFieldText strips accessibility/badge noise, dedupeHash, TZ-aware postedAt)"]
+        S4["Stage 1 Recall Retrieval: retrieveCandidateJobs (exact + semantic embeddings + transferable skills + OR logic)"]
+        S5["extractJobRequirements (regex + Zod JSON) -> evaluateHardGates (rejected_gate if seniority/years/location mismatch)"]
+        S6["Stage 2 JobScorer: chunked JD + FactRetriever + anchored rubric -> sub-scores & caps -> apply / review / reject"]
+        S7["TailorService + GroundingValidator (every claim cites factId) -> buildAndPersistRunDigest -> approval code flow"]
+        S1 --> S2 --> S3 --> S4 --> S5 --> S6 --> S7
+    end

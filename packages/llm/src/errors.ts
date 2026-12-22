@@ -253,6 +253,8 @@ export function classifyLlmError(
     shouldCoolDown = true;
     if (errorCode === 'ECONNREFUSED' && context.providerId === 'ollama') {
       fixHint = `Ollama connection refused at ${context.baseUrl}. Start Ollama with "ollama serve" and ensure it is listening.`;
+    } else if (errorCode === 'ECONNREFUSED' && context.providerId === 'unsloth') {
+      fixHint = `Unsloth Studio connection refused at ${context.baseUrl}. Start Unsloth Studio locally (default http://127.0.0.1:8888/v1) and verify your loaded model ID.`;
     } else {
       fixHint = `Network connection failed to ${host} (${errorCode ?? 'network error'}). Check firewall/VPN, proxy settings, or try LLM_PREFER_IPV4=true if dual-stack IPv6 drops packets.`;
     }

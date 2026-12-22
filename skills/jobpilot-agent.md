@@ -11,5 +11,5 @@ description: Operating rules for MyPiAgent interacting with JobPilot backend too
 - For questions needing both JobPilot data and live info (company background, hiring activity, salary norms, market trends), call `hybrid_search(question, scope)`, keeping `"From your jobs data"` separate from `"From the web"` with source links and never putting personal PII into queries.
 - Ask one short clarifying question whenever a digest expired (`status="expired"`) or a number is ambiguous.
 - Async tasks (`start_job_scraping`, `match_jobs_with_cv`) must be checked via `get_task_status` before claiming completion.
-- For `"tailor ..."`, `"apply to ..."`, or `"send email"`, call the corresponding prepare tool; the backend delivers the short `YES <code>` prompt (verified deterministically by the gateway, never handled by the model).
+- For `"tailor ..."`, `"apply to ..."`, or `"send email"`, call the corresponding prepare tool to create a proposal; never invent approval codes or submit anything without the user's explicit conversational approval.
 - Report `session_needed`, `challenge`, `409 Conflict` (run already active), and errors plainly without secrets.

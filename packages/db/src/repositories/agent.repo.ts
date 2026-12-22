@@ -1,16 +1,29 @@
 import crypto from 'node:crypto';
 import { and, desc, eq, gte, inArray, isNull, lte, notInArray, or, sql } from 'drizzle-orm';
 import type {
+  AgentMemoryKind,
+  AgentMemoryRecord,
   AgentNotificationRecord,
   AgentNotificationType,
   AgentServiceTokenRecord,
+  AgentTaskBudget,
   AgentTaskKind,
   AgentTaskRecord,
   AgentTaskStatus,
+  AgentTaskUsage,
   AgentTokenScope,
+  ScheduledAgentTaskRecord,
+  ScheduledTaskKind,
 } from '@jobpilot/shared';
 import type { JobpilotDb } from '../client.js';
-import { agentIdempotency, agentNotifications, agentServiceTokens, agentTasks } from '../schema.js';
+import {
+  agentIdempotency,
+  agentMemory,
+  agentNotifications,
+  agentServiceTokens,
+  agentTasks,
+  scheduledAgentTasks,
+} from '../schema.js';
 
 export function hashAgentSecret(secret: string): string {
   return crypto.createHash('sha256').update(secret).digest('hex');
@@ -35,7 +48,7 @@ export function stableJsonHash(value: unknown): string {
 }
 
 export class AgentRepository {
-  constructor(private readonly db: JobpilotDb) {}
+  constructor(private readonly db: JobpilotDb) { }
 
   // -------------------- Scoped Service Tokens --------------------
 
@@ -227,10 +240,23 @@ export class AgentRepository {
     runId?: string | null;
     jobId?: string | null;
     idempotencyKey?: string | null;
+    goalText?: string | null;
+    conversationKey?: string | null;
+    stepIndex?: number;
+    cursor?: Record<string, unknown> | null;
+    blockedReason?: string | null;
+    budget?: AgentTaskBudget | null;
+    usage?: AgentTaskUsage | null;
     progress?: Record<string, unknown>;
   }): AgentTaskRecord {
     const id = `tsk_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
     const now = new Date().toISOString();
+    const initialUsage: AgentTaskUsage = input.usage ?? {
+      toolCalls: 0,
+      tokens: 0,
+      wallMs: 0,
+      resumes: 0,
+    };
     this.db
       .insert(agentTasks)
       .values({
@@ -240,6 +266,14 @@ export class AgentRepository {
         runId: input.runId ?? null,
         jobId: input.jobId ?? null,
         idempotencyKey: input.idempotencyKey ?? null,
+        goalText: input.goalText ?? null,
+        conversationKey: input.conversationKey ?? null,
+        stepIndex: input.stepIndex ?? 0,
+        cursorJson: input.cursor ? JSON.stringify(input.cursor) : null,
+        blockedReason: input.blockedReason ?? null,
+        checkpointedAt: input.stepIndex !== undefined || input.cursor ? now : null,
+        budgetJson: input.budget ? JSON.stringify(input.budget) : null,
+        usageJson: JSON.stringify(initialUsage),
         progressJson: JSON.stringify(input.progress ?? {}),
         resultSummaryJson: null,
         error: null,
@@ -269,11 +303,38 @@ export class AgentRepository {
     return row ? this.mapTask(row) : null;
   }
 
+  listResumableTasks(limit = 25): AgentTaskRecord[] {
+    const rows = this.db
+      .select()
+      .from(agentTasks)
+      .where(
+        inArray(agentTasks.status, [
+          'queued',
+          'running',
+          'paused',
+          'session_needed',
+          'budget_exhausted',
+        ]),
+      )
+      .orderBy(desc(agentTasks.updatedAt))
+      .limit(Math.max(1, Math.min(100, limit)))
+      .all();
+    return rows.map((r) => this.mapTask(r));
+  }
+
   updateTask(
     id: string,
     patch: {
       status?: AgentTaskStatus;
       runId?: string | null;
+      goalText?: string | null;
+      conversationKey?: string | null;
+      stepIndex?: number;
+      cursor?: Record<string, unknown> | null;
+      blockedReason?: string | null;
+      checkpointedAt?: string | null;
+      budget?: AgentTaskBudget | null;
+      usage?: AgentTaskUsage | null;
       progress?: Record<string, unknown>;
       resultSummary?: Record<string, unknown> | null;
       error?: string | null;
@@ -287,11 +348,25 @@ export class AgentRepository {
       .set({
         ...(patch.status !== undefined ? { status: patch.status } : {}),
         ...(patch.runId !== undefined ? { runId: patch.runId } : {}),
+        ...(patch.goalText !== undefined ? { goalText: patch.goalText } : {}),
+        ...(patch.conversationKey !== undefined ? { conversationKey: patch.conversationKey } : {}),
+        ...(patch.stepIndex !== undefined ? { stepIndex: patch.stepIndex } : {}),
+        ...(patch.cursor !== undefined
+          ? { cursorJson: patch.cursor ? JSON.stringify(patch.cursor) : null }
+          : {}),
+        ...(patch.blockedReason !== undefined ? { blockedReason: patch.blockedReason } : {}),
+        ...(patch.checkpointedAt !== undefined ? { checkpointedAt: patch.checkpointedAt } : {}),
+        ...(patch.budget !== undefined
+          ? { budgetJson: patch.budget ? JSON.stringify(patch.budget) : null }
+          : {}),
+        ...(patch.usage !== undefined
+          ? { usageJson: patch.usage ? JSON.stringify(patch.usage) : null }
+          : {}),
         ...(patch.progress !== undefined ? { progressJson: JSON.stringify(patch.progress) } : {}),
         ...(patch.resultSummary !== undefined
           ? {
-              resultSummaryJson: patch.resultSummary ? JSON.stringify(patch.resultSummary) : null,
-            }
+            resultSummaryJson: patch.resultSummary ? JSON.stringify(patch.resultSummary) : null,
+          }
           : {}),
         ...(patch.error !== undefined ? { error: patch.error } : {}),
         ...(patch.finishedAt !== undefined ? { finishedAt: patch.finishedAt } : {}),
@@ -302,6 +377,82 @@ export class AgentRepository {
     return this.getTask(id);
   }
 
+  checkpointTask(
+    id: string,
+    checkpoint: {
+      stepIndex?: number;
+      cursor?: Record<string, unknown> | null;
+      blockedReason?: string | null;
+      status?: AgentTaskStatus;
+      progress?: Record<string, unknown>;
+      usageDelta?: Partial<AgentTaskUsage>;
+    },
+  ): AgentTaskRecord | null {
+    const existing = this.getTask(id);
+    if (!existing) return null;
+    const now = new Date().toISOString();
+    const prevUsage = existing.usage ?? { toolCalls: 0, tokens: 0, wallMs: 0, resumes: 0 };
+    const nextUsage: AgentTaskUsage = {
+      toolCalls: prevUsage.toolCalls + Math.max(0, checkpoint.usageDelta?.toolCalls ?? 0),
+      tokens: prevUsage.tokens + Math.max(0, checkpoint.usageDelta?.tokens ?? 0),
+      wallMs: prevUsage.wallMs + Math.max(0, checkpoint.usageDelta?.wallMs ?? 0),
+      resumes: prevUsage.resumes + Math.max(0, checkpoint.usageDelta?.resumes ?? 0),
+    };
+    const nextProgress = checkpoint.progress
+      ? { ...existing.progress, ...checkpoint.progress }
+      : existing.progress;
+
+    return this.updateTask(id, {
+      ...(checkpoint.status !== undefined ? { status: checkpoint.status } : {}),
+      ...(checkpoint.stepIndex !== undefined ? { stepIndex: checkpoint.stepIndex } : {}),
+      ...(checkpoint.cursor !== undefined ? { cursor: checkpoint.cursor } : {}),
+      ...(checkpoint.blockedReason !== undefined
+        ? { blockedReason: checkpoint.blockedReason }
+        : {}),
+      progress: nextProgress,
+      usage: nextUsage,
+      checkpointedAt: now,
+    });
+  }
+
+  pauseTask(
+    id: string,
+    blockedReason: string,
+    options?: {
+      status?: 'paused' | 'session_needed' | 'budget_exhausted';
+      stepIndex?: number;
+      cursor?: Record<string, unknown> | null;
+      usageDelta?: Partial<AgentTaskUsage>;
+    },
+  ): AgentTaskRecord | null {
+    return this.checkpointTask(id, {
+      status: options?.status ?? 'paused',
+      blockedReason,
+      ...(options?.stepIndex !== undefined ? { stepIndex: options.stepIndex } : {}),
+      ...(options?.cursor !== undefined ? { cursor: options.cursor } : {}),
+      ...(options?.usageDelta ? { usageDelta: options.usageDelta } : {}),
+    });
+  }
+
+  resumeTask(id: string, nextStatus: 'queued' | 'running' = 'queued'): AgentTaskRecord | null {
+    const existing = this.getTask(id);
+    if (!existing) return null;
+    if (
+      existing.status === 'completed' ||
+      existing.status === 'cancelled' ||
+      existing.status === 'failed'
+    ) {
+      return existing;
+    }
+    const prevUsage = existing.usage ?? { toolCalls: 0, tokens: 0, wallMs: 0, resumes: 0 };
+    return this.updateTask(id, {
+      status: nextStatus,
+      blockedReason: null,
+      usage: { ...prevUsage, resumes: prevUsage.resumes + 1 },
+      checkpointedAt: new Date().toISOString(),
+    });
+  }
+
   private mapTask(row: typeof agentTasks.$inferSelect): AgentTaskRecord {
     return {
       id: row.id,
@@ -310,6 +461,16 @@ export class AgentRepository {
       runId: row.runId ?? null,
       jobId: row.jobId ?? null,
       idempotencyKey: row.idempotencyKey ?? null,
+      goalText: row.goalText ?? null,
+      conversationKey: row.conversationKey ?? null,
+      stepIndex: Number(row.stepIndex ?? 0),
+      cursor: row.cursorJson ? (JSON.parse(row.cursorJson) as Record<string, unknown>) : null,
+      blockedReason: row.blockedReason ?? null,
+      checkpointedAt: row.checkpointedAt ?? null,
+      budget: row.budgetJson ? (JSON.parse(row.budgetJson) as AgentTaskBudget) : null,
+      usage: row.usageJson
+        ? (JSON.parse(row.usageJson) as AgentTaskUsage)
+        : { toolCalls: 0, tokens: 0, wallMs: 0, resumes: 0 },
       progress: JSON.parse(row.progressJson || '{}') as Record<string, unknown>,
       resultSummary: row.resultSummaryJson
         ? (JSON.parse(row.resultSummaryJson) as Record<string, unknown>)
@@ -390,8 +551,14 @@ export class AgentRepository {
     options?: { excludeEventTypes?: readonly AgentNotificationType[] },
   ): AgentNotificationRecord[] {
     const conds = [
-      or(eq(agentNotifications.status, 'pending'), eq(agentNotifications.status, 'rate_limited')),
-      or(isNull(agentNotifications.nextAttemptAt), lte(agentNotifications.nextAttemptAt, nowIso)),
+      or(
+        eq(agentNotifications.status, 'pending'),
+        eq(agentNotifications.status, 'rate_limited'),
+      ),
+      or(
+        isNull(agentNotifications.nextAttemptAt),
+        lte(agentNotifications.nextAttemptAt, nowIso),
+      ),
     ];
     if (options?.excludeEventTypes && options.excludeEventTypes.length > 0) {
       conds.push(notInArray(agentNotifications.eventType, [...options.excludeEventTypes]));
@@ -439,6 +606,275 @@ export class AgentRepository {
       })
       .where(eq(agentNotifications.id, id))
       .run();
+  }
+
+  // -------------------- Curated Preference & Episode Memory --------------------
+
+  remember(input: {
+    kind: AgentMemoryKind;
+    memoryKey: string;
+    summary: string;
+    source?: 'user' | 'agent_observed' | 'untrusted_external';
+    untrusted?: boolean;
+  }): AgentMemoryRecord {
+    const cleanKey = input.memoryKey.trim().slice(0, 120);
+    const untrusted = Boolean(input.untrusted || input.source === 'untrusted_external');
+    const source = untrusted ? 'untrusted_external' : (input.source ?? 'user');
+    const cleanSummary = input.summary
+      .replace(/<\/?untrusted\b[^>]*>/gi, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 1200);
+    const now = new Date().toISOString();
+    const id = `mem_${crypto.randomUUID().replace(/-/g, '').slice(0, 14)}`;
+
+    this.db
+      .insert(agentMemory)
+      .values({
+        id,
+        kind: input.kind,
+        memoryKey: cleanKey,
+        summary: cleanSummary,
+        source,
+        untrusted: untrusted ? 1 : 0,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .onConflictDoUpdate({
+        target: [agentMemory.kind, agentMemory.memoryKey],
+        set: {
+          summary: cleanSummary,
+          source,
+          untrusted: untrusted ? 1 : 0,
+          updatedAt: now,
+        },
+      })
+      .run();
+
+    const saved = this.db
+      .select()
+      .from(agentMemory)
+      .where(and(eq(agentMemory.kind, input.kind), eq(agentMemory.memoryKey, cleanKey)))
+      .get();
+    if (!saved) throw new Error('Failed to store agent memory');
+    return this.mapMemory(saved);
+  }
+
+  listMemory(kind?: AgentMemoryKind, limit = 50): AgentMemoryRecord[] {
+    const capped = Math.max(1, Math.min(200, limit));
+    const rows = kind
+      ? this.db
+          .select()
+          .from(agentMemory)
+          .where(eq(agentMemory.kind, kind))
+          .orderBy(desc(agentMemory.updatedAt))
+          .limit(capped)
+          .all()
+      : this.db
+          .select()
+          .from(agentMemory)
+          .orderBy(desc(agentMemory.updatedAt))
+          .limit(capped)
+          .all();
+    return rows.map((r) => this.mapMemory(r));
+  }
+
+  searchMemory(query: string, kinds?: readonly AgentMemoryKind[], limit = 20): AgentMemoryRecord[] {
+    const needle = query.trim().toLowerCase();
+    const all = this.listMemory(undefined, 200).filter(
+      (m) => !kinds || kinds.length === 0 || kinds.includes(m.kind),
+    );
+    if (!needle) return all.slice(0, limit);
+    const terms = needle.split(/\s+/).filter(Boolean);
+    return all
+      .filter((m) => {
+        const hay = `${m.kind} ${m.memoryKey} ${m.summary}`.toLowerCase();
+        return terms.some((t) => hay.includes(t));
+      })
+      .slice(0, Math.max(1, Math.min(100, limit)));
+  }
+
+  deleteMemory(kind: AgentMemoryKind, memoryKey: string): boolean {
+    const res = this.db
+      .delete(agentMemory)
+      .where(and(eq(agentMemory.kind, kind), eq(agentMemory.memoryKey, memoryKey)))
+      .run();
+    return res.changes > 0;
+  }
+
+  buildMemoryDigest(maxChars = 2400): string {
+    const clipBlock = (lines: string[], cap: number): string => {
+      let out = '';
+      for (const l of lines) {
+        if (!out && l.length > cap) {
+          return `${l.slice(0, Math.max(0, cap - 3))}...`;
+        }
+        if ((out + l + '\n').length > cap) break;
+        out += `${l}\n`;
+      }
+      return out.trimEnd();
+    };
+
+    const all = this.listMemory(undefined, 150);
+    const formatLine = (m: AgentMemoryRecord) =>
+      `- [${m.kind}:${m.memoryKey}${m.untrusted ? ' (untrusted-source)' : ''}] ${m.summary}`;
+
+    const prefs = all.filter((m) => m.kind === 'preference' || m.kind === 'style_note').map(formatLine);
+    const learnings = all.filter((m) => m.kind === 'outreach_learning').map(formatLine);
+    const episodes = all
+      .filter((m) => m.kind === 'task_episode' || m.kind === 'company_note')
+      .map(formatLine);
+
+    const sections: string[] = [];
+    const prefText = clipBlock(prefs, Math.floor(maxChars * 0.6));
+    if (prefText) sections.push(`Preferences & Style:\n${prefText}`);
+    const learnText = clipBlock(learnings, Math.floor(maxChars * 0.25));
+    if (learnText) sections.push(`Search & Outreach Learnings:\n${learnText}`);
+    const epText = clipBlock(episodes, Math.floor(maxChars * 0.15));
+    if (epText) sections.push(`Recent Episodes & Notes:\n${epText}`);
+    return sections.join('\n\n').slice(0, maxChars);
+  }
+
+  // -------------------- Persistent Proactive Schedules --------------------
+
+  createSchedule(input: {
+    name: string;
+    kind?: ScheduledTaskKind;
+    prompt: string;
+    cron?: string | null;
+    tz?: string;
+    nextRunAt?: string | null;
+    oneShot?: boolean;
+    enabled?: boolean;
+    quietStartHour?: number | null;
+    quietEndHour?: number | null;
+  }): ScheduledAgentTaskRecord {
+    const id = `sch_${crypto.randomUUID().replace(/-/g, '').slice(0, 14)}`;
+    const now = new Date().toISOString();
+    const oneShot = input.oneShot ?? (!input.cron);
+    this.db
+      .insert(scheduledAgentTasks)
+      .values({
+        id,
+        name: input.name.trim().slice(0, 160),
+        kind: input.kind ?? 'custom',
+        prompt: input.prompt.trim().slice(0, 2000),
+        cron: input.cron ?? null,
+        tz: input.tz ?? 'UTC',
+        nextRunAt: input.nextRunAt ?? null,
+        lastRunAt: null,
+        enabled: input.enabled === false ? 0 : 1,
+        oneShot: oneShot ? 1 : 0,
+        quietStartHour: input.quietStartHour ?? null,
+        quietEndHour: input.quietEndHour ?? null,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .run();
+    const created = this.getSchedule(id);
+    if (!created) throw new Error('Failed to create scheduled agent task');
+    return created;
+  }
+
+  getSchedule(id: string): ScheduledAgentTaskRecord | null {
+    const row = this.db
+      .select()
+      .from(scheduledAgentTasks)
+      .where(eq(scheduledAgentTasks.id, id))
+      .get();
+    return row ? this.mapSchedule(row) : null;
+  }
+
+  listSchedules(): ScheduledAgentTaskRecord[] {
+    return this.db
+      .select()
+      .from(scheduledAgentTasks)
+      .orderBy(desc(scheduledAgentTasks.createdAt))
+      .all()
+      .map((r) => this.mapSchedule(r));
+  }
+
+  listDueSchedules(nowIso = new Date().toISOString()): ScheduledAgentTaskRecord[] {
+    return this.db
+      .select()
+      .from(scheduledAgentTasks)
+      .where(and(eq(scheduledAgentTasks.enabled, 1), lte(scheduledAgentTasks.nextRunAt, nowIso)))
+      .orderBy(scheduledAgentTasks.nextRunAt)
+      .all()
+      .map((r) => this.mapSchedule(r));
+  }
+
+  markScheduleRan(
+    id: string,
+    ranAtIso: string,
+    nextRunAtIso: string | null,
+    disableOneShot = true,
+  ): ScheduledAgentTaskRecord | null {
+    const existing = this.getSchedule(id);
+    if (!existing) return null;
+    const stillEnabled = existing.oneShot && disableOneShot ? 0 : existing.enabled ? 1 : 0;
+    this.db
+      .update(scheduledAgentTasks)
+      .set({
+        lastRunAt: ranAtIso,
+        nextRunAt: existing.oneShot && disableOneShot ? null : nextRunAtIso,
+        enabled: stillEnabled,
+        updatedAt: new Date().toISOString(),
+      })
+      .where(eq(scheduledAgentTasks.id, id))
+      .run();
+    return this.getSchedule(id);
+  }
+
+  deferScheduleNextRun(id: string, nextRunAtIso: string): void {
+    this.db
+      .update(scheduledAgentTasks)
+      .set({
+        nextRunAt: nextRunAtIso,
+        updatedAt: new Date().toISOString(),
+      })
+      .where(eq(scheduledAgentTasks.id, id))
+      .run();
+  }
+
+  deleteSchedule(id: string): boolean {
+    const res = this.db
+      .delete(scheduledAgentTasks)
+      .where(eq(scheduledAgentTasks.id, id))
+      .run();
+    return res.changes > 0;
+  }
+
+  private mapSchedule(row: typeof scheduledAgentTasks.$inferSelect): ScheduledAgentTaskRecord {
+    return {
+      id: row.id,
+      name: row.name,
+      kind: row.kind as ScheduledTaskKind,
+      prompt: row.prompt,
+      cron: row.cron ?? null,
+      tz: row.tz,
+      nextRunAt: row.nextRunAt ?? null,
+      lastRunAt: row.lastRunAt ?? null,
+      enabled: Boolean(row.enabled),
+      oneShot: Boolean(row.oneShot),
+      quietStartHour: row.quietStartHour ?? null,
+      quietEndHour: row.quietEndHour ?? null,
+      createdAt: row.createdAt,
+      updatedAt: row.updatedAt,
+    };
+  }
+
+  private mapMemory(row: typeof agentMemory.$inferSelect): AgentMemoryRecord {
+    return {
+      id: row.id,
+      kind: row.kind as AgentMemoryKind,
+      memoryKey: row.memoryKey,
+      summary: row.summary,
+      source: row.source as AgentMemoryRecord['source'],
+      untrusted: Boolean(row.untrusted),
+      createdAt: row.createdAt,
+      updatedAt: row.updatedAt,
+    };
   }
 
   private mapNotification(row: typeof agentNotifications.$inferSelect): AgentNotificationRecord {

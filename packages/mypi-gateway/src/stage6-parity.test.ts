@@ -116,9 +116,9 @@ const NL_TO_TOOL_CASES: ParityCase[] = [
     args: { jobRef: 'J-1a2b3c4d' },
   },
   {
-    prompt: 'Submit application for J-1a2b3c4d with code JP-998877',
+    prompt: 'Submit application for J-1a2b3c4d with verified evidence',
     expectedTool: 'submit_application',
-    args: { jobRef: 'J-1a2b3c4d', confirmationCode: 'JP-998877' },
+    args: { jobRef: 'J-1a2b3c4d', proposalId: 'prop_123', evidenceMessageId: 'msg_123' },
   },
 ];
 

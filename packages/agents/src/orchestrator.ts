@@ -228,6 +228,19 @@ export class PipelineOrchestrator {
         runOptions?.seniorityOverride !== undefined
           ? runOptions.seniorityOverride
           : (prefs?.seniority ?? []);
+      const effectiveProfile = profile
+        ? {
+            ...profile,
+            preferences: {
+              ...profile.preferences,
+              yearsOfExperience: effectiveYears,
+              seniority: effectiveSeniority,
+              ...(runOptions?.maxAgeDays !== undefined
+                ? { maxJobAgeDays: runOptions.maxAgeDays }
+                : {}),
+            },
+          }
+        : null;
       const resumesForInsight = this.deps.profileRepo.listResumes();
       const factsForInsight = this.deps.profileRepo
         .listFacts()
@@ -445,7 +458,7 @@ export class PipelineOrchestrator {
       const tRetrievalStart = Date.now();
       const retrieval = await retrieveCandidateJobs({
         jobs: newJobs,
-        profile,
+        profile: effectiveProfile,
         resumes,
         facts,
         insight: candidateInsight,
@@ -493,7 +506,7 @@ export class PipelineOrchestrator {
           try {
             scoreResult = await this.deps.scorer.scoreJob({
               job,
-              profile,
+              profile: effectiveProfile,
               resumes,
               facts,
               candidateInsight,
@@ -516,7 +529,7 @@ export class PipelineOrchestrator {
             try {
               scoreResult = await this.deps.scorer.scoreJob({
                 job,
-                profile,
+                profile: effectiveProfile,
                 resumes,
                 facts,
                 candidateInsight,
@@ -572,6 +585,16 @@ export class PipelineOrchestrator {
                 ? `[${jobScore.gate.gateName}] ${jobScore.gate.reason}`
                 : (jobScore.hardMismatches[0] ?? 'Rejected by gate');
               log('info', 'matcher', `Gated out "${job.title}" (${job.company}): ${gateInfo}`);
+              loggedRejections += 1;
+            }
+          } else if (nextStatus === 'unverified') {
+            stats.belowThreshold += 1;
+            if (loggedRejections < 8) {
+              log(
+                'info',
+                'matcher',
+                `Held "${job.title}" (${job.company}) as unverified (experience/seniority missing; excluded from approvals).`,
+              );
               loggedRejections += 1;
             }
           } else {

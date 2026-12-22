@@ -5,6 +5,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   ForbiddenToolError,
+  HardenedGatewayRuntime,
   JOBPILOT_GATED_TOOLS,
   JOBPILOT_READ_TOOLS,
   JOBPILOT_TOOL_NAMES,
@@ -17,6 +18,7 @@ import {
   runHardenedStartupSelfCheck,
   type PiExtensionApiLike,
   type PiRegisteredToolDef,
+  type TurnTelemetry,
 } from './index.js';
 
 const tempDirs: string[] = [];
@@ -68,9 +70,10 @@ describe('Stage 3: MyPiAgent JobPilot Tools & Budgets', () => {
   }, 30_000);
 
   it('validates tool schemas, sends scoped auth headers, truncates huge bodies, and handles unreachable backend without leaking token', async () => {
-    expect(JOBPILOT_READ_TOOLS).toHaveLength(14);
-    expect(JOBPILOT_WRITE_TOOLS).toHaveLength(15);
-    expect(JOBPILOT_GATED_TOOLS).toHaveLength(6);
+    expect(JOBPILOT_READ_TOOLS).toHaveLength(25);
+    expect(JOBPILOT_WRITE_TOOLS).toHaveLength(37);
+    expect(JOBPILOT_GATED_TOOLS).toHaveLength(7);
+    expect(JOBPILOT_TOOL_NAMES.some((n) => /get_password|dump_secret/i.test(n))).toBe(false);
 
     const captured: Array<{
       method: string;
@@ -131,8 +134,8 @@ describe('Stage 3: MyPiAgent JobPilot Tools & Budgets', () => {
         spec: submitSpec,
         rawArgs: {
           jobRef: 'J-1234abcd',
-          approvalId: 'apr_123',
-          confirmationCode: 'JP-TEST1234',
+          proposalId: 'prop_123',
+          evidenceMessageId: 'msg_123',
         },
         apiBaseUrl,
         serviceToken: secretToken,
@@ -142,8 +145,8 @@ describe('Stage 3: MyPiAgent JobPilot Tools & Budgets', () => {
       expect(captured[1]!.url).toBe('/api/agent/gated/submit-application');
       expect(JSON.parse(captured[1]!.body)).toMatchObject({
         jobRef: 'J-1234abcd',
-        approvalId: 'apr_123',
-        confirmationCode: 'JP-TEST1234',
+        proposalId: 'prop_123',
+        evidenceMessageId: 'msg_123',
       });
 
       // Unreachable backend test returns clean error without leaking token
@@ -257,6 +260,7 @@ setTimeout(() => process.exit(0), 5000);
 `.trim(),
     );
 
+    let telemetry: TurnTelemetry | null = null;
     const result = await runHardenedPiTurn({
       workspaceDir: ws,
       sessionFile: path.join(sessionDir, 'session.jsonl'),
@@ -265,11 +269,73 @@ setTimeout(() => process.exit(0), 5000);
       allowedTools: ['search_jobs'],
       maxTokensPerTurn: 1500,
       piBin: mockPi,
+      onTurnComplete: (t) => {
+        telemetry = t;
+      },
     });
 
     expect(result).toContain('Stopped cleanly: token budget reached (5000/1500 tokens).');
     expect(result).toContain('Tools completed (1): search_jobs.');
     expect(result).toContain('Partial search summary.');
+    expect(telemetry).toMatchObject({
+      toolsCompleted: ['search_jobs'],
+      totalTokensUsed: 5000,
+      budgetStopReason: 'token budget reached (5000/1500 tokens)',
+    });
+  });
+
+  it('persists resumable turn checkpoints across simulated gateway restarts', async () => {
+    const homeDir = makeTempDir('mypi-restart-home-');
+    const ws = makeTempDir('mypi-restart-ws-');
+
+    const rt1 = new HardenedGatewayRuntime(
+      {
+        homeDir,
+        workspaceDir: ws,
+        identity: 'mypiagent',
+        allowedSenders: ['+15550001111'],
+      },
+      {
+        replySender: async () => undefined,
+        turnRunner: async (params) => {
+          params.onTurnComplete?.({
+            toolsCompleted: ['search_jobs', 'match_jobs_with_cv'],
+            totalTokensUsed: 4200,
+            elapsedMs: 1200,
+            budgetStopReason: 'token budget reached (4200/4000 tokens)',
+            modelUsed: 'gemini-test',
+            aborted: false,
+          });
+          return 'Stopped cleanly: token budget reached.';
+        },
+      },
+    );
+
+    const reply = await rt1.handleDirectTurn({ sessionId: 'dash1', message: 'Find top AI jobs' });
+    expect(reply).toContain('Stopped cleanly');
+    expect(rt1.listResumableThreadCheckpoints()).toHaveLength(1);
+    await rt1.close();
+
+    // Simulate gateway restart with the same homeDir and identity
+    const rt2 = new HardenedGatewayRuntime(
+      {
+        homeDir,
+        workspaceDir: ws,
+        identity: 'mypiagent',
+        allowedSenders: ['+15550001111'],
+      },
+      {
+        replySender: async () => undefined,
+      },
+    );
+    try {
+      const checkpoints = rt2.listResumableThreadCheckpoints();
+      expect(checkpoints).toHaveLength(1);
+      expect(checkpoints[0]?.toolsCompleted).toEqual(['search_jobs', 'match_jobs_with_cv']);
+      expect(checkpoints[0]?.budgetStopReason).toContain('token budget reached');
+    } finally {
+      await rt2.close();
+    }
   });
 
   it('caps runaway auto_retry_start loops on 503 and surfaces extracted model error', async () => {

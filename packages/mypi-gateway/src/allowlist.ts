@@ -15,6 +15,13 @@ export interface RedactedGatewayLogger {
   error(entry: Record<string, unknown>): void;
 }
 
+export interface NormalizedInboundMedia {
+  id?: string;
+  contentType: string;
+  size: number | null;
+  url: string;
+}
+
 export interface NormalizedInboundEvent {
   eventId: string;
   channel: string;
@@ -22,6 +29,7 @@ export interface NormalizedInboundEvent {
   conversationId: string;
   messageId: string;
   text: string;
+  media: NormalizedInboundMedia[];
 }
 
 export type InboundAuthResult =
@@ -137,6 +145,16 @@ export function authorizeInboundEvent(params: {
     '';
   const messageId = (typeof record.id === 'string' && record.id.trim()) || eventId;
   const text = typeof record.content === 'string' ? record.content.trim() : '';
+  const rawMedia = Array.isArray(record.media) ? record.media : [];
+  const media: NormalizedInboundMedia[] = rawMedia
+    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+    .map((item) => ({
+      ...(typeof item.id === 'string' ? { id: item.id } : {}),
+      contentType: typeof item.content_type === 'string' ? item.content_type.trim() : '',
+      size: typeof item.size === 'number' && Number.isFinite(item.size) ? item.size : null,
+      url: typeof item.url === 'string' ? item.url.trim() : '',
+    }))
+    .filter((item) => item.url.length > 0);
 
   if (!conversationId) {
     return {
@@ -147,7 +165,7 @@ export function authorizeInboundEvent(params: {
     };
   }
 
-  if (!text) {
+  if (!text && media.length === 0) {
     return {
       allowed: false,
       reason: 'empty_text',
@@ -165,6 +183,7 @@ export function authorizeInboundEvent(params: {
       conversationId,
       messageId,
       text,
+      media,
     },
   };
 }

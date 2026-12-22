@@ -14,11 +14,13 @@ export function ScoreRing({
   const strokeClass =
     score === null || score === undefined
       ? 'stroke-border'
-      : val >= 75
-        ? 'stroke-success'
-        : val >= 50
-          ? 'stroke-warning'
-          : 'stroke-danger';
+      : val >= 80
+        ? 'stroke-score-high'
+        : val >= 70
+          ? 'stroke-score-good'
+          : val >= 55
+            ? 'stroke-score-mid'
+            : 'stroke-score-low';
 
   return (
     <div

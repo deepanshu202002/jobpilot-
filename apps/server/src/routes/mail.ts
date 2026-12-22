@@ -1,15 +1,19 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import {
+  ForbiddenError,
   NotFoundError,
   ValidationError,
   emailTemplateInputSchema,
+  googleAccountInputSchema,
   manualContactInputSchema,
   outreachKindSchema,
   outreachToneSchema,
   resolveMailPreferences,
+  siteCredentialInputSchema,
   suppressionInputSchema,
 } from '@jobpilot/shared';
+import { verifyPasscode } from '../auth.js';
 import type { ServerContext } from '../context.js';
 import { parseBody } from '../middleware.js';
 
@@ -72,24 +76,215 @@ export function createMailAndOutreachRouter(ctx: ServerContext): Router {
       req.body,
     );
     ctx.auditLogger.registerSecretForRedaction(body.clientSecret);
-    const result = await ctx.gmailClient.exchangeOAuthCode(body);
+    const result = await ctx.connectionManager.completeGoogleOAuth(body);
     await ctx.auditLogger.log({
       actor: 'user',
       action: 'gmail.oauth_connect',
       target: result.user,
-      payload: { scopes: result.scopes },
+      payload: { scopes: result.scopes, resumedTaskIds: result.resumedTaskIds },
     });
     res.json({ ok: true, ...result });
   });
 
   router.post('/connections/gmail/disconnect', async (_req, res) => {
-    ctx.gmailClient.disconnectOAuth();
+    await ctx.connectionManager.revoke('google_gmail');
+    await ctx.connectionManager.revoke('google_calendar');
     await ctx.auditLogger.log({
       actor: 'user',
       action: 'gmail.oauth_disconnect',
       target: 'gmail_oauth',
     });
     res.json({ ok: true });
+  });
+
+  router.get('/connections', async (_req, res) => {
+    const connections = await ctx.connectionManager.listConnections();
+    res.json({ connections });
+  });
+
+  router.post('/connections/:provider/revoke', async (req, res) => {
+    const provider = String(req.params.provider);
+    const record = await ctx.connectionManager.revoke(provider);
+    res.json({ ok: true, connection: record });
+  });
+
+  router.get('/takeovers', (_req, res) => {
+    const takeovers = ctx.takeoverManager.listTakeovers();
+    res.json({ takeovers });
+  });
+
+  router.post('/takeovers/:id/open-browser', async (req, res) => {
+    const session = await ctx.takeoverManager.launchHumanBrowser(String(req.params.id));
+    res.json({ ok: true, session });
+  });
+
+  router.post('/takeovers/:id/resolve', async (req, res) => {
+    const body = parseBody(
+      z.object({
+        outcome: z.enum(['completed', 'failed', 'cancelled']).default('completed'),
+        detail: z.string().max(500).optional(),
+      }),
+      req.body ?? {},
+    );
+    const result = await ctx.takeoverManager.completeTakeover(
+      String(req.params.id),
+      body.outcome,
+      body.detail,
+    );
+    res.json({ ok: true, ...result });
+  });
+
+  // Encrypted Website Credential Vault (user-only dashboard endpoints; NEVER returns plaintext secrets)
+  router.get('/credentials/google', (_req, res) => {
+    const googleAccount = ctx.repos.credentials.getGoogleAccountSummary('owner');
+    const prefs = ctx.repos.profile.getProfile()?.preferences;
+    res.json({
+      googleAccount,
+      googleSessionPolicy: prefs?.googleSessionPolicy ?? 'keep_session',
+    });
+  });
+
+  router.put('/credentials/google', async (req, res) => {
+    const input = parseBody(googleAccountInputSchema, req.body);
+    ctx.auditLogger.registerSecretForRedaction(input.email);
+    if (input.password) {
+      ctx.auditLogger.registerSecretForRedaction(input.password);
+    }
+    const existing = ctx.repos.credentials.getGoogleAccountSummary('owner');
+    const googleAccount = ctx.repos.credentials.saveGoogleAccount('owner', input);
+    await ctx.auditLogger.log({
+      actor: 'user',
+      action: existing ? 'credential.google_updated' : 'credential.google_saved',
+      target: 'google_account',
+      payload: { emailMasked: googleAccount.emailMasked, hasPassword: googleAccount.hasPassword },
+    });
+    res.json({ googleAccount });
+  });
+
+  router.delete('/credentials/google', async (_req, res) => {
+    const removed = ctx.repos.credentials.removeGoogleAccount('owner');
+    await ctx.auditLogger.log({
+      actor: 'user',
+      action: 'credential.google_removed',
+      target: 'google_account',
+      payload: { removed },
+    });
+    res.json({ removed });
+  });
+
+  router.post('/credentials/google/test', async (_req, res) => {
+    const result = await ctx.credentialBroker.testGoogleAccountSignIn('owner');
+    await ctx.auditLogger.log({
+      actor: 'user',
+      action: 'credential.google_tested',
+      target: 'google_account',
+      payload: { outcome: result.outcome },
+    });
+    res.json({ result });
+  });
+
+  router.get('/credentials', (_req, res) => {
+    const credentials = ctx.repos.credentials.listOtherSiteCredentials('owner');
+    res.json({ credentials });
+  });
+
+  router.post('/credentials', async (req, res) => {
+    const input = parseBody(siteCredentialInputSchema, req.body);
+    ctx.auditLogger.registerSecretForRedaction(input.username);
+    if (input.password) {
+      ctx.auditLogger.registerSecretForRedaction(input.password);
+    }
+    const saved = ctx.repos.credentials.saveCredential('owner', input);
+    await ctx.auditLogger.log({
+      actor: 'user',
+      action: 'credential.saved',
+      target: saved.siteKey,
+      payload: { domain: saved.domain, authType: saved.authType },
+    });
+    res.status(201).json({ credential: saved });
+  });
+
+  router.put('/credentials/:siteKey', async (req, res) => {
+    const siteKey = String(req.params.siteKey);
+    const input = parseBody(
+      siteCredentialInputSchema,
+      { ...(typeof req.body === 'object' && req.body !== null ? req.body : {}), siteKey },
+    );
+    ctx.auditLogger.registerSecretForRedaction(input.username);
+    if (input.password) {
+      ctx.auditLogger.registerSecretForRedaction(input.password);
+    }
+    const saved = ctx.repos.credentials.saveCredential('owner', input);
+    await ctx.auditLogger.log({
+      actor: 'user',
+      action: 'credential.updated',
+      target: saved.siteKey,
+      payload: { domain: saved.domain, authType: saved.authType },
+    });
+    res.json({ credential: saved });
+  });
+
+  router.delete('/credentials/:siteKey', async (req, res) => {
+    const siteKey = String(req.params.siteKey);
+    const deleted = ctx.repos.credentials.deleteCredential('owner', siteKey);
+    if (!deleted) throw new NotFoundError('Saved site credential not found');
+    await ctx.auditLogger.log({
+      actor: 'user',
+      action: 'credential.deleted',
+      target: siteKey,
+    });
+    res.json({ deleted: true });
+  });
+
+  router.delete('/credentials/:siteKey/session', async (req, res) => {
+    const siteKey = String(req.params.siteKey);
+    const cleared = ctx.repos.credentials.clearSessionState('owner', siteKey);
+    await ctx.auditLogger.log({
+      actor: 'user',
+      action: 'credential.session_cleared',
+      target: siteKey,
+      payload: { cleared },
+    });
+    res.json({ cleared });
+  });
+
+  router.post('/credentials/:siteKey/reveal', async (req, res) => {
+    const siteKey = String(req.params.siteKey);
+    const body = parseBody(z.object({ passcode: z.string().min(1) }), req.body ?? {});
+    if (!verifyPasscode(body.passcode, ctx.repos.settings)) {
+      throw new ForbiddenError('Invalid dashboard passcode');
+    }
+    const revealed = await ctx.repos.credentials.withDecryptedCredential(
+      'owner',
+      siteKey,
+      async (cred) => ({
+        username: cred.username,
+        password: cred.password,
+      }),
+    );
+    await ctx.auditLogger.log({
+      actor: 'user',
+      action: 'credential_vault.password_revealed',
+      target: siteKey,
+      payload: { hasPassword: Boolean(revealed.password) },
+    });
+    res.json(revealed);
+  });
+
+  router.post('/credentials/:siteKey/test', async (req, res) => {
+    const siteKey = String(req.params.siteKey);
+    const result = await ctx.credentialBroker.login({
+      userId: 'owner',
+      siteOrUrl: siteKey,
+      headless: true,
+    });
+    await ctx.auditLogger.log({
+      actor: 'user',
+      action: 'credential_vault.test_login',
+      target: result.siteKey,
+      payload: { outcome: result.outcome, domain: result.domain },
+    });
+    res.json({ result });
   });
 
   // Contacts discovery & manual management

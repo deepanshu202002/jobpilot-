@@ -1,0 +1,30 @@
+sequenceDiagram
+    autonumber
+    %% Open Instinct: Composio OAuth Flow vs JobPilot: Direct Google OAuth + Target Account Connection Manager
+    rect rgb(235, 245, 255)
+        Note over User,Composio: Open Instinct (IMPLEMENTED: packages/apps/src/composio.ts, tools.ts, guidance.ts)
+        User->>Agent: "Connect my Gmail"
+        Agent->>ComposioApps: apps_list() / openSession(userId, toolkits)
+        ComposioApps->>Composio: sessions.use(saved.sessionId) or sessions.create(userId)
+        Composio-->>ComposioApps: session.toolkits() -> gmail isActive=false
+        Agent->>ComposioApps: apps_connect(toolkit="gmail")
+        ComposioApps->>Composio: session.authorize("gmail")
+        Composio-->>Agent: redirectUrl
+        Agent-->>User: Send OAuth redirectUrl
+        User->>Composio: Sign in & grant OAuth consent (tokens stored in Composio)
+        Note right of User: No COMPOSIO_WAIT_FOR_CONNECTIONS in Open Instinct code
+        User->>Agent: Next message ("done" / follow-up)
+        Agent->>ComposioApps: apps_list() [guidance.ts L41-44]
+        ComposioApps-->>Agent: gmail isActive=true
+        Agent->>Composio: app_GMAIL_FETCH_EMAILS via @earendil-works/pi-mcp
+    end
+
+    rect rgb(238, 250, 240)
+        Note over User,GoogleOAuth: JobPilot Current + Target Account Connection Manager (packages/mail/src/gmail-client.ts, packages/plugins/src/composio.ts)
+        User->>JobPilot: "Connect my Gmail" or Dashboard Settings OAuth click
+        JobPilot->>GoogleOAuth: Direct Google OAuth2 consent URL (GMAIL_OAUTH_SCOPES)
+        GoogleOAuth-->>User: Google Consent Screen (gmail.readonly, gmail.compose, gmail.send)
+        User->>JobPilot: OAuth callback code -> exchange tokens
+        JobPilot->>SecretsVault: Encrypt refreshToken + clientSecret -> SQLite settings("gmail_oauth")
+        Note right of GoogleOAuth: Zero third-party token custody; Composio remains optional plugin (ComposioLoggingPlugin)
+    end

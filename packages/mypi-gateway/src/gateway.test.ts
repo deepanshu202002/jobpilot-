@@ -111,6 +111,8 @@ describe('Stage 1: MyPiAgent Hardening', () => {
     const logger = createRedactedLogger((line) => logs.push(line));
     const turnRunner = vi.fn(async () => 'should not run');
     const replySender = vi.fn(async () => {});
+    const readReceiptSender = vi.fn(async () => {});
+    const typingSender = vi.fn(async () => {});
 
     const runtime = new HardenedGatewayRuntime(
       {
@@ -119,7 +121,7 @@ describe('Stage 1: MyPiAgent Hardening', () => {
         identity: 'testagent',
         allowedSenders: ['+15551234567'],
       },
-      { turnRunner, replySender, logger },
+      { turnRunner, replySender, readReceiptSender, typingSender, logger },
     );
 
     const signingKey = 'test_signing_secret_32bytes_long!!';
@@ -171,6 +173,8 @@ describe('Stage 1: MyPiAgent Hardening', () => {
 
       expect(turnRunner).not.toHaveBeenCalled();
       expect(replySender).not.toHaveBeenCalled();
+      expect(readReceiptSender).not.toHaveBeenCalled();
+      expect(typingSender).not.toHaveBeenCalled();
       expect(logs.some((l) => l.includes('"event":"stranger_ignored"'))).toBe(true);
       expect(logs.some((l) => l.includes('9998888'))).toBe(false);
 
@@ -203,6 +207,8 @@ describe('Stage 1: MyPiAgent Hardening', () => {
       await runtime.waitIdle();
 
       expect(turnRunner).toHaveBeenCalledTimes(1);
+      expect(readReceiptSender).toHaveBeenCalledWith('conv_user');
+      expect(typingSender).toHaveBeenCalledWith('conv_user');
       expect(replySender).toHaveBeenCalledTimes(1);
       expect(replySender).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -384,6 +390,90 @@ describe('Stage 1: MyPiAgent Hardening', () => {
       await runtime.waitIdle();
       expect(replies[1]).toContain('Sorry, I hit a problem handling that request:');
       expect(replies[1]).toContain('HTTP 503');
+    } finally {
+      await runtime.close();
+    }
+  });
+
+  it('automatically cycles through all free-tier models on 503 and 429 quota errors and cools down failed models', async () => {
+    const homeDir = makeTempDir('mypi-freetier-home-');
+    const wsDir = makeTempDir('mypi-freetier-ws-');
+    const replies: string[] = [];
+    const triedPerTurn: Array<Array<string | undefined>> = [];
+    let currentBatch: Array<string | undefined> = [];
+
+    const runtime = new HardenedGatewayRuntime(
+      {
+        homeDir,
+        workspaceDir: wsDir,
+        identity: 'testagent',
+        allowedSenders: ['+15551234567'],
+        model: 'google/gemini-flash-latest',
+        fallbackModels: ['google/gemini-3-flash-preview'],
+        autoFallbackFreeModels: true,
+      },
+      {
+        turnRunner: async ({ model }) => {
+          currentBatch.push(model);
+          if (model === 'google/gemini-flash-latest') {
+            throw new Error('Model error: HTTP 503 Service Unavailable');
+          }
+          if (model === 'google/gemini-3-flash-preview') {
+            throw new Error('Model error: HTTP 429 You exceeded your current quota');
+          }
+          if (model === 'google/gemini-2.5-flash') {
+            return 'Succeeded on free-tier gemini-2.5-flash!';
+          }
+          throw new Error(`Unexpected fallback model: ${model}`);
+        },
+        replySender: async ({ text }) => {
+          replies.push(text);
+        },
+        logger: createRedactedLogger(() => {}),
+      },
+    );
+
+    try {
+      await runtime.handleVerifiedEvent({
+        id: 'evt_ft_1',
+        event_type: 'imessage.received',
+        data: {
+          message: {
+            id: 'm_ft_1',
+            conversation_id: 'conv_ft',
+            sender_number: '+15551234567',
+            content: 'hello',
+          },
+        },
+      });
+      await runtime.waitIdle();
+      triedPerTurn.push([...currentBatch]);
+      currentBatch = [];
+
+      expect(triedPerTurn[0]).toEqual([
+        'google/gemini-flash-latest',
+        'google/gemini-3-flash-preview',
+        'google/gemini-2.5-flash',
+      ]);
+      expect(replies[0]).toBe('Succeeded on free-tier gemini-2.5-flash!');
+
+      // Second turn immediately skips models currently in 503/429 cooldown and goes straight to gemini-2.5-flash
+      await runtime.handleVerifiedEvent({
+        id: 'evt_ft_2',
+        event_type: 'imessage.received',
+        data: {
+          message: {
+            id: 'm_ft_2',
+            conversation_id: 'conv_ft',
+            sender_number: '+15551234567',
+            content: 'hello again',
+          },
+        },
+      });
+      await runtime.waitIdle();
+      triedPerTurn.push([...currentBatch]);
+      expect(triedPerTurn[1]).toEqual(['google/gemini-2.5-flash']);
+      expect(replies[1]).toBe('Succeeded on free-tier gemini-2.5-flash!');
     } finally {
       await runtime.close();
     }

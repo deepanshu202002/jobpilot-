@@ -509,6 +509,283 @@ export const SQLITE_MIGRATIONS: readonly Migration[] = [
         ON agent_digest_items(job_id);
     `,
   },
+  {
+    id: 'v9_durable_task_checkpoints',
+    sql: `
+      ALTER TABLE agent_tasks ADD COLUMN goal_text TEXT;
+      ALTER TABLE agent_tasks ADD COLUMN conversation_key TEXT;
+      ALTER TABLE agent_tasks ADD COLUMN step_index INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE agent_tasks ADD COLUMN cursor_json TEXT;
+      ALTER TABLE agent_tasks ADD COLUMN blocked_reason TEXT;
+      ALTER TABLE agent_tasks ADD COLUMN checkpointed_at TEXT;
+      ALTER TABLE agent_tasks ADD COLUMN budget_json TEXT;
+      ALTER TABLE agent_tasks ADD COLUMN usage_json TEXT;
+      CREATE INDEX IF NOT EXISTS agent_tasks_updated_idx ON agent_tasks(updated_at);
+    `,
+  },
+  {
+    id: 'v10_account_connections',
+    sql: `
+      CREATE TABLE IF NOT EXISTS account_connections (
+        provider TEXT PRIMARY KEY NOT NULL,
+        connection_type TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'not_connected',
+        account_label TEXT,
+        scopes_json TEXT NOT NULL DEFAULT '[]',
+        pending_auth_url TEXT,
+        pending_task_ids_json TEXT NOT NULL DEFAULT '[]',
+        last_checked_at TEXT,
+        last_error TEXT,
+        expires_at TEXT,
+        metadata_json TEXT NOT NULL DEFAULT '{}',
+        updated_at TEXT NOT NULL
+      );
+    `,
+  },
+  {
+    id: 'v11_takeover_sessions',
+    sql: `
+      CREATE TABLE IF NOT EXISTS takeover_sessions (
+        id TEXT PRIMARY KEY NOT NULL,
+        provider TEXT NOT NULL,
+        task_id TEXT,
+        job_id TEXT,
+        reason TEXT NOT NULL,
+        target_url TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'waiting_for_human',
+        detail TEXT NOT NULL DEFAULT '',
+        screenshot_path TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        resolved_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS takeover_sessions_status_idx
+        ON takeover_sessions(status, updated_at);
+    `,
+  },
+  {
+    id: 'v12_agent_memory',
+    sql: `
+      CREATE TABLE IF NOT EXISTS agent_memory (
+        id TEXT PRIMARY KEY NOT NULL,
+        kind TEXT NOT NULL,
+        memory_key TEXT NOT NULL,
+        summary TEXT NOT NULL,
+        source TEXT NOT NULL DEFAULT 'user',
+        untrusted INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS agent_memory_kind_key_unique_idx
+        ON agent_memory(kind, memory_key);
+      CREATE INDEX IF NOT EXISTS agent_memory_updated_idx
+        ON agent_memory(updated_at);
+    `,
+  },
+  {
+    id: 'v13_scheduled_agent_tasks',
+    sql: `
+      CREATE TABLE IF NOT EXISTS scheduled_agent_tasks (
+        id TEXT PRIMARY KEY NOT NULL,
+        name TEXT NOT NULL,
+        kind TEXT NOT NULL DEFAULT 'custom',
+        prompt TEXT NOT NULL,
+        cron TEXT,
+        tz TEXT NOT NULL DEFAULT 'UTC',
+        next_run_at TEXT,
+        last_run_at TEXT,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        one_shot INTEGER NOT NULL DEFAULT 0,
+        quiet_start_hour INTEGER,
+        quiet_end_hour INTEGER,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS scheduled_agent_tasks_due_idx
+        ON scheduled_agent_tasks(enabled, next_run_at);
+    `,
+  },
+  {
+    id: 'v14_site_credentials_vault',
+    sql: `
+      CREATE TABLE IF NOT EXISTS site_credentials (
+        id TEXT PRIMARY KEY NOT NULL,
+        user_id TEXT NOT NULL DEFAULT 'owner',
+        site_key TEXT NOT NULL,
+        label TEXT NOT NULL,
+        domain TEXT NOT NULL,
+        allowed_domains_json TEXT NOT NULL DEFAULT '[]',
+        login_url TEXT NOT NULL,
+        username_ciphertext TEXT NOT NULL,
+        username_masked TEXT NOT NULL,
+        password_ciphertext TEXT,
+        auth_type TEXT NOT NULL DEFAULT 'password',
+        last_used_at TEXT,
+        last_login_status TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS site_credentials_user_site_unique_idx
+        ON site_credentials(user_id, site_key);
+      CREATE INDEX IF NOT EXISTS site_credentials_user_domain_idx
+        ON site_credentials(user_id, domain);
+
+      CREATE TABLE IF NOT EXISTS encrypted_browser_sessions (
+        id TEXT PRIMARY KEY NOT NULL,
+        user_id TEXT NOT NULL DEFAULT 'owner',
+        site_key TEXT NOT NULL,
+        storage_state_ciphertext TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        last_accessed_at TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS encrypted_browser_sessions_user_site_idx
+        ON encrypted_browser_sessions(user_id, site_key);
+      CREATE INDEX IF NOT EXISTS encrypted_browser_sessions_expires_idx
+        ON encrypted_browser_sessions(expires_at);
+    `,
+  },
+  {
+    id: 'v15_assistant_permissions_and_learning',
+    sql: `
+      CREATE TABLE IF NOT EXISTS permission_decisions (
+        id TEXT PRIMARY KEY NOT NULL,
+        job_id TEXT,
+        kind TEXT NOT NULL DEFAULT 'application',
+        outcome TEXT NOT NULL,
+        reason_tag TEXT,
+        role_family TEXT NOT NULL DEFAULT 'unknown',
+        seniority TEXT NOT NULL DEFAULT 'unknown',
+        score INTEGER,
+        source TEXT NOT NULL DEFAULT 'unknown',
+        remote INTEGER NOT NULL DEFAULT 0,
+        company_type TEXT NOT NULL DEFAULT 'unknown',
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS permission_decisions_created_idx
+        ON permission_decisions(created_at);
+      CREATE INDEX IF NOT EXISTS permission_decisions_role_idx
+        ON permission_decisions(role_family, outcome);
+
+      CREATE TABLE IF NOT EXISTS automation_rules (
+        id TEXT PRIMARY KEY NOT NULL,
+        name TEXT NOT NULL,
+        description TEXT NOT NULL,
+        role_family TEXT NOT NULL,
+        seniority TEXT,
+        min_score INTEGER NOT NULL DEFAULT 80,
+        remote_only INTEGER NOT NULL DEFAULT 0,
+        source TEXT,
+        status TEXT NOT NULL DEFAULT 'proposed',
+        evidence_count INTEGER NOT NULL DEFAULT 0,
+        sample_job_ids_json TEXT NOT NULL DEFAULT '[]',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        decided_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS automation_rules_status_idx
+        ON automation_rules(status, updated_at);
+    `,
+  },
+  {
+    id: 'v16_conversation_proposals_and_state',
+    sql: `
+      CREATE TABLE IF NOT EXISTS agent_proposals (
+        id TEXT PRIMARY KEY NOT NULL,
+        thread_key TEXT NOT NULL,
+        approval_id TEXT,
+        action_kind TEXT NOT NULL,
+        job_ids_json TEXT NOT NULL DEFAULT '[]',
+        resume_id TEXT,
+        answers_json TEXT NOT NULL DEFAULT '{}',
+        payload_json TEXT NOT NULL DEFAULT '{}',
+        summary TEXT NOT NULL,
+        shown_in_message_id TEXT,
+        shown_at TEXT,
+        status TEXT NOT NULL DEFAULT 'open',
+        expires_at TEXT NOT NULL,
+        evidence_message_id TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS agent_proposals_thread_status_idx
+        ON agent_proposals(thread_key, status, expires_at);
+
+      CREATE TABLE IF NOT EXISTS conversation_messages (
+        id TEXT PRIMARY KEY NOT NULL,
+        thread_key TEXT NOT NULL,
+        role TEXT NOT NULL,
+        text TEXT NOT NULL,
+        topic TEXT,
+        proposal_ids_json TEXT NOT NULL DEFAULT '[]',
+        external_message_id TEXT,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS conversation_messages_thread_created_idx
+        ON conversation_messages(thread_key, created_at);
+
+      CREATE TABLE IF NOT EXISTS conversation_state (
+        thread_key TEXT PRIMARY KEY NOT NULL,
+        active_job_ids_json TEXT NOT NULL DEFAULT '[]',
+        active_proposal_ids_json TEXT NOT NULL DEFAULT '[]',
+        last_assistant_topic TEXT,
+        last_assistant_message_id TEXT,
+        last_shown_items_json TEXT NOT NULL DEFAULT '[]',
+        updated_at TEXT NOT NULL
+      );
+    `,
+  },
+  {
+    id: 'v17_inbound_evidence_messages',
+    sql: `
+      CREATE TABLE IF NOT EXISTS inbound_evidence_messages (
+        id TEXT PRIMARY KEY NOT NULL,
+        thread_key TEXT NOT NULL,
+        sender TEXT NOT NULL,
+        channel TEXT NOT NULL DEFAULT 'imessage',
+        text TEXT NOT NULL,
+        webhook_verified INTEGER NOT NULL DEFAULT 1,
+        allowlisted_sender INTEGER NOT NULL DEFAULT 1,
+        source_kind TEXT NOT NULL DEFAULT 'webhook',
+        received_at TEXT NOT NULL,
+        consumed_at TEXT,
+        consumed_for_proposal_id TEXT,
+        consumed_for_action TEXT
+      );
+      CREATE INDEX IF NOT EXISTS inbound_evidence_thread_received_idx
+        ON inbound_evidence_messages(thread_key, received_at);
+    `,
+  },
+  {
+    id: 'v18_standing_instructions',
+    sql: `
+      CREATE TABLE IF NOT EXISTS standing_instructions (
+        id TEXT PRIMARY KEY NOT NULL,
+        thread_key TEXT NOT NULL,
+        label TEXT NOT NULL,
+        action_scope TEXT NOT NULL,
+        min_score INTEGER NOT NULL DEFAULT 85,
+        role_families_json TEXT NOT NULL DEFAULT '[]',
+        allowed_sites_json TEXT NOT NULL DEFAULT '[]',
+        daily_cap INTEGER NOT NULL DEFAULT 10,
+        duration_days INTEGER,
+        expires_at TEXT,
+        read_back_text TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending_confirmation',
+        proposal_message_id TEXT,
+        confirm_message_id TEXT,
+        created_at TEXT NOT NULL,
+        confirmed_at TEXT,
+        revoked_at TEXT,
+        revoked_by TEXT
+      );
+      CREATE INDEX IF NOT EXISTS standing_instructions_status_idx
+        ON standing_instructions(status, created_at);
+      CREATE INDEX IF NOT EXISTS standing_instructions_thread_idx
+        ON standing_instructions(thread_key, status);
+    `,
+  },
 ];
 
 function reconcileAndNormalizeStoredJobs(sqlite: Database.Database): void {

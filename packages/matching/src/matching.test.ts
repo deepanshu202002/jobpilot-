@@ -722,4 +722,107 @@ describe('@jobpilot/matching', () => {
     expect(recallReport.recall).toBeGreaterThanOrEqual(0.85);
     expect(recallReport.missedRelevantIds).toEqual([]);
   });
+
+  it('rejects all real DB senior, unrelated, foreign, and stub regression cases from fixtures/relevance/bad-jobs.json', async () => {
+    const fs = await import('node:fs');
+    const badPath = path.resolve(
+      fileURLToPath(new URL('../../../fixtures/relevance/bad-jobs.json', import.meta.url)),
+    );
+    const cases = JSON.parse(fs.readFileSync(badPath, 'utf8')) as Array<{
+      id: string;
+      title: string;
+      company: string;
+      location: string;
+      remote: boolean;
+      description: string;
+      skipReason: string;
+    }>;
+    expect(cases.length).toBeGreaterThanOrEqual(12);
+
+    const internPrefs = profilePreferencesSchema.parse({
+      targetRoles: ['AI Engineer', 'ML Engineer'],
+      locations: ['bengaluru', 'gurugram', 'mumbai', 'noida'],
+      seniority: ['intern', 'entry'],
+      yearsOfExperience: 1,
+      scoreThreshold: 50,
+      reviewThreshold: 50,
+      highRecallMode: true,
+    });
+    const profile: Profile = {
+      id: 1,
+      fullName: 'Deepanshu',
+      email: 'user@example.com',
+      phone: '',
+      location: 'Bengaluru',
+      links: {},
+      preferences: internPrefs,
+      updatedAt: '2026-12-20T00:00:00.000Z',
+    };
+    const facts: ProfileFact[] = [
+      {
+        id: 'f-proj',
+        kind: 'project',
+        text: 'Built Python FastAPI LangChain RAG pipelines with React TypeScript UI and AWS Docker.',
+        structured: {},
+        sourceResumeId: null,
+        createdAt: '2026-12-20T00:00:00.000Z',
+      },
+    ];
+    const insight = await buildIntelligentCandidateProfile({ resumes: [], facts, profile });
+
+    const stubRepo = {
+      addScore: (entry: Record<string, unknown>) => ({
+        id: 'sc-1',
+        createdAt: '2026-12-20T00:00:00.000Z',
+        ...entry,
+      }),
+      updateStatus: () => null,
+    };
+    const stubLlm = {
+      completeJson: async () => {
+        throw new Error('No enabled providers configured');
+      },
+    };
+    const scorer = new JobScorer(stubRepo as never, stubLlm as never);
+
+    for (const c of cases) {
+      const job: Job = {
+        id: c.id,
+        source: 'linkedin',
+        externalId: c.id,
+        url: `https://example.com/jobs/${c.id}`,
+        company: c.company,
+        title: c.title,
+        location: c.location,
+        remote: c.remote,
+        description: c.description,
+        salaryText: null,
+        postedAt: '2026-12-20T00:00:00.000Z',
+        fetchedAt: '2026-12-20T00:00:00.000Z',
+        dedupeHash: `hash-${c.id}`,
+        searchQuery: 'ML Engineer',
+        status: 'new',
+      };
+      const retrieval = await retrieveCandidateJobs({
+        jobs: [job],
+        profile,
+        resumes: [],
+        facts,
+        insight,
+      });
+      const res = await scorer.scoreJob({
+        job,
+        profile,
+        resumes: [],
+        facts,
+        candidateInsight: insight,
+        retrievalSignal: retrieval.signalsByJobId.get(job.id),
+      });
+      expect(res.nextStatus, `Regression failed for ${c.id} (${c.title})`).not.toBe('scored');
+      expect(
+        res.jobScore.subScores?.decision,
+        `Decision must not be apply for ${c.id} (${c.title})`,
+      ).not.toBe('apply');
+    }
+  });
 });

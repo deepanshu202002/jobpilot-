@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ExternalLink, SlidersHorizontal } from 'lucide-react';
+import { ExternalLink, LayoutGrid, List, SkipForward, SlidersHorizontal, Sparkles } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import {
   type ExperienceFilterRange,
@@ -17,7 +17,9 @@ import { apiClient } from '../api/client.js';
 import { Badge } from '../components/ui/Badge.js';
 import { Button } from '../components/ui/Button.js';
 import { Card } from '../components/ui/Card.js';
+import { Checkbox } from '../components/ui/Checkbox.js';
 import { Input } from '../components/ui/Input.js';
+import { StatusChip } from '../components/ui/StatusChip.js';
 import { DateTimelineFilter } from '../components/DateTimelineFilter.js';
 import {
   LocationFilterBar,
@@ -69,6 +71,8 @@ export function JobsPage() {
   }, [search, locationFilter, minScore]);
   const [page, setPage] = useState(1);
   const [showSources, setShowSources] = useState(false);
+  const [viewMode, setViewMode] = useState<'cards' | 'table'>('cards');
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
 
   const [ghBoards, setGhBoards] = useState('');
   const [leverSites, setLeverSites] = useState('');
@@ -208,6 +212,48 @@ export function JobsPage() {
     },
   });
 
+  const skipJobMutation = useMutation({
+    mutationFn: (jobId: string) => apiClient.skipJob(jobId),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['jobs'] });
+      void queryClient.invalidateQueries({ queryKey: ['metrics'] });
+      pushToast({ title: 'Job skipped', variant: 'info' });
+    },
+  });
+
+  const bulkActionMutation = useMutation({
+    mutationFn: async ({ action, ids }: { action: 'approve' | 'skip'; ids: string[] }) => {
+      for (const id of ids) {
+        if (action === 'approve') {
+          await apiClient.requestJobApproval(id, { allowLocationOverride: true });
+        } else {
+          await apiClient.skipJob(id);
+        }
+      }
+      return ids.length;
+    },
+    onSuccess: (count, vars) => {
+      setSelectedIds([]);
+      void queryClient.invalidateQueries({ queryKey: ['jobs'] });
+      void queryClient.invalidateQueries({ queryKey: ['approvals'] });
+      void queryClient.invalidateQueries({ queryKey: ['metrics'] });
+      pushToast({
+        title:
+          vars.action === 'approve'
+            ? `Queued ${count} job(s) for approval`
+            : `Skipped ${count} job(s)`,
+        variant: 'success',
+      });
+    },
+    onError: (err) => {
+      pushToast({
+        title: 'Bulk action failed',
+        description: err instanceof Error ? err.message : 'Error',
+        variant: 'danger',
+      });
+    },
+  });
+
   if (jobsQuery.isPending) return <Skeleton className="h-64" />;
   if (jobsQuery.isError) {
     return (
@@ -252,10 +298,36 @@ export function JobsPage() {
             alerts.
           </p>
         </div>
-        <Button variant="secondary" size="sm" onClick={() => setShowSources((v) => !v)}>
-          <SlidersHorizontal className="h-3.5 w-3.5" />
-          Configure Job Boards
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex rounded-sm border border-border bg-surface-muted p-0.5">
+            <button
+              type="button"
+              onClick={() => setViewMode('cards')}
+              aria-label="Card view"
+              className={`inline-flex items-center gap-1 rounded-[6px] px-2.5 py-1 text-xs font-medium ${
+                viewMode === 'cards' ? 'bg-surface text-fg shadow-sm' : 'text-fg-muted hover:text-fg'
+              }`}
+            >
+              <LayoutGrid className="h-3.5 w-3.5" />
+              Cards
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('table')}
+              aria-label="Table view"
+              className={`inline-flex items-center gap-1 rounded-[6px] px-2.5 py-1 text-xs font-medium ${
+                viewMode === 'table' ? 'bg-surface text-fg shadow-sm' : 'text-fg-muted hover:text-fg'
+              }`}
+            >
+              <List className="h-3.5 w-3.5" />
+              Table
+            </button>
+          </div>
+          <Button variant="secondary" size="sm" onClick={() => setShowSources((v) => !v)}>
+            <SlidersHorizontal className="h-3.5 w-3.5" />
+            Configure Job Boards
+          </Button>
+        </div>
       </div>
 
       {showSources && (
@@ -789,29 +861,201 @@ export function JobsPage() {
         </div>
       </Card>
 
+      {selectedIds.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-accent/40 bg-accent/10 px-4 py-2.5 text-xs">
+          <span className="font-medium text-fg">
+            {selectedIds.length} job{selectedIds.length === 1 ? '' : 's'} selected
+          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              size="sm"
+              loading={bulkActionMutation.isPending}
+              onClick={() => bulkActionMutation.mutate({ action: 'approve', ids: selectedIds })}
+            >
+              Queue Approvals ({selectedIds.length})
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
+              loading={bulkActionMutation.isPending}
+              onClick={() => bulkActionMutation.mutate({ action: 'skip', ids: selectedIds })}
+            >
+              <SkipForward className="h-3.5 w-3.5" />
+              Skip Selected
+            </Button>
+            <Button variant="ghost" size="sm" onClick={() => setSelectedIds([])}>
+              Clear
+            </Button>
+          </div>
+        </div>
+      )}
+
       {items.length === 0 ? (
         <EmptyState
           title="No jobs match these filters"
           description="Configure job board tokens or trigger a pipeline run from Overview."
         />
+      ) : viewMode === 'table' ? (
+        <div className="overflow-x-auto rounded-md border border-border bg-surface">
+          <table className="w-full border-collapse text-left text-xs">
+            <thead className="bg-surface-muted font-semibold text-fg-muted">
+              <tr>
+                <th className="w-10 px-3 py-2.5">
+                  <Checkbox
+                    aria-label="Select all jobs on page"
+                    checked={items.length > 0 && items.every((j) => selectedIds.includes(j.id))}
+                    onChange={(e) =>
+                      setSelectedIds(e.target.checked ? items.map((j) => j.id) : [])
+                    }
+                  />
+                </th>
+                <th className="px-3 py-2.5">Score</th>
+                <th className="px-3 py-2.5">Role / Why this job</th>
+                <th className="px-3 py-2.5">Company & Location</th>
+                <th className="px-3 py-2.5">Source / Status</th>
+                <th className="px-3 py-2.5 text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-border">
+              {items.map((job) => {
+                const expMeta = inferJobExperienceMeta(job, job.latestScore?.requirements);
+                const senUnknown =
+                  !job.latestScore?.requirements?.seniority ||
+                  job.latestScore.requirements.seniority === 'unknown';
+                const matched = job.latestScore?.matchExplanation?.directMatchedSkills ?? [];
+                const missing = job.latestScore?.matchExplanation?.missingRequirements ?? [];
+                const checked = selectedIds.includes(job.id);
+                return (
+                  <tr key={job.id} className="hover:bg-surface-muted/40">
+                    <td className="px-3 py-2.5">
+                      <Checkbox
+                        aria-label={`Select ${job.title}`}
+                        checked={checked}
+                        onChange={(e) =>
+                          setSelectedIds((prev) =>
+                            e.target.checked ? [...prev, job.id] : prev.filter((x) => x !== job.id),
+                          )
+                        }
+                      />
+                    </td>
+                    <td className="px-3 py-2.5">
+                      <ScoreRing score={job.latestScore?.score} size={36} />
+                    </td>
+                    <td className="max-w-sm px-3 py-2.5">
+                      <Link
+                        to={`/jobs/${job.id}`}
+                        className="font-semibold text-fg hover:text-accent"
+                      >
+                        {job.title}
+                      </Link>
+                      {senUnknown && (
+                        <div className="mt-1">
+                          <StatusChip status="unverified" />
+                        </div>
+                      )}
+                      {(matched.length > 0 || missing.length > 0) && (
+                        <div className="mt-1 flex flex-wrap gap-1">
+                          {matched.slice(0, 3).map((s) => (
+                            <Badge key={s} variant="success">
+                              +{s}
+                            </Badge>
+                          ))}
+                          {missing.slice(0, 2).map((m) => (
+                            <Badge key={m} variant="warning">
+                              -{m}
+                            </Badge>
+                          ))}
+                        </div>
+                      )}
+                    </td>
+                    <td className="px-3 py-2.5 text-fg-muted">
+                      <div className="font-medium text-fg">{job.company}</div>
+                      <div>
+                        {job.remote ? 'Remote' : job.location || 'Unspecified'}
+                        {expMeta.label ? ` · ${expMeta.label}` : ''}
+                      </div>
+                    </td>
+                    <td className="px-3 py-2.5">
+                      <div className="flex flex-wrap gap-1">
+                        <Badge variant="neutral">{job.source}</Badge>
+                        <Badge
+                          variant={
+                            job.status === 'scored' || job.status === 'applied'
+                              ? 'success'
+                              : job.status === 'rejected_gate'
+                                ? 'danger'
+                                : 'info'
+                          }
+                        >
+                          {job.status}
+                        </Badge>
+                      </div>
+                    </td>
+                    <td className="px-3 py-2.5 text-right">
+                      <div className="inline-flex items-center gap-1.5">
+                        <Link
+                          to={`/jobs/${job.id}`}
+                          className="rounded-sm border border-border bg-surface px-2 py-1 font-medium text-fg hover:bg-surface-muted"
+                        >
+                          Details
+                        </Link>
+                        {job.status !== 'pending_approval' &&
+                          job.status !== 'approved' &&
+                          job.status !== 'applied' && (
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              onClick={() => requestApprovalMutation.mutate(job.id)}
+                            >
+                              Approve
+                            </Button>
+                          )}
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
       ) : (
-        <div className="space-y-2">
+        <div className="space-y-2.5">
           {items.map((job) => {
             const expMeta = inferJobExperienceMeta(job, job.latestScore?.requirements);
+            const senUnknown =
+              !job.latestScore?.requirements?.seniority ||
+              job.latestScore.requirements.seniority === 'unknown';
+            const matched = job.latestScore?.matchExplanation?.directMatchedSkills ?? [];
+            const missing = job.latestScore?.matchExplanation?.missingRequirements ?? [];
+            const checked = selectedIds.includes(job.id);
             return (
               <div
                 key={job.id}
-                className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-border bg-surface p-4"
+                className="flex flex-wrap items-start justify-between gap-3 rounded-md border border-border bg-surface p-4 shadow-sm transition-all duration-fast ease-standard hover:border-accent/40 hover:shadow-md"
               >
-                <div className="flex min-w-0 items-center gap-3">
+                <div className="flex min-w-0 flex-1 items-start gap-3">
+                  <div className="pt-2">
+                    <Checkbox
+                      aria-label={`Select ${job.title}`}
+                      checked={checked}
+                      onChange={(e) =>
+                        setSelectedIds((prev) =>
+                          e.target.checked ? [...prev, job.id] : prev.filter((x) => x !== job.id),
+                        )
+                      }
+                    />
+                  </div>
                   <ScoreRing score={job.latestScore?.score} />
-                  <div className="min-w-0">
-                    <Link
-                      to={`/jobs/${job.id}`}
-                      className="block truncate text-sm font-semibold text-fg hover:text-accent"
-                    >
-                      {job.title}
-                    </Link>
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Link
+                        to={`/jobs/${job.id}`}
+                        className="truncate text-sm font-semibold text-fg hover:text-accent"
+                      >
+                        {job.title}
+                      </Link>
+                      {senUnknown && <StatusChip status="unverified" />}
+                    </div>
                     <p className="text-xs text-fg-muted">
                       {job.company} · {job.location || 'Unspecified'} {job.remote ? '· Remote' : ''}
                       {expMeta.label ? ` · Exp: ${expMeta.label}` : ''}
@@ -820,20 +1064,34 @@ export function JobsPage() {
                       {' · '}Found: {new Date(job.fetchedAt).toLocaleDateString()}
                     </p>
                     {job.latestScore?.matchExplanation?.summary && (
-                      <p className="mt-0.5 line-clamp-1 text-xs text-fg-muted">
-                        {job.latestScore.matchExplanation.summary}
+                      <p className="line-clamp-1 text-xs text-fg-muted">
+                        Why: {job.latestScore.matchExplanation.summary}
                       </p>
+                    )}
+                    {(matched.length > 0 || missing.length > 0) && (
+                      <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                        {matched.slice(0, 4).map((s) => (
+                          <Badge key={s} variant="success">
+                            +{s}
+                          </Badge>
+                        ))}
+                        {missing.slice(0, 2).map((m) => (
+                          <Badge key={m} variant="warning">
+                            missing: {m}
+                          </Badge>
+                        ))}
+                      </div>
                     )}
                     {job.latestScore?.hardMismatches &&
                       job.latestScore.hardMismatches.length > 0 && (
-                        <p className="mt-0.5 truncate text-[11px] text-warning">
+                        <p className="truncate text-[11px] text-warning">
                           Filtered out: {job.latestScore.hardMismatches[0]}
                         </p>
                       )}
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <Badge variant="neutral">{job.source}</Badge>
                   {job.latestScore?.subScores?.decision && (
                     <Badge
@@ -848,22 +1106,6 @@ export function JobsPage() {
                       {job.latestScore.subScores.decision}
                     </Badge>
                   )}
-                  {job.latestScore?.subScores?.matchTier && (
-                    <Badge
-                      variant={
-                        job.latestScore.subScores.matchTier === 'direct'
-                          ? 'info'
-                          : job.latestScore.subScores.matchTier === 'adjacent'
-                            ? 'warning'
-                            : 'neutral'
-                      }
-                    >
-                      {job.latestScore.subScores.matchTier}
-                    </Badge>
-                  )}
-                  {(job.alternateLinks?.length ?? 0) > 0 && (
-                    <Badge variant="neutral">+{job.alternateLinks!.length} portal</Badge>
-                  )}
                   <Badge
                     variant={
                       job.status === 'scored' || job.status === 'applied'
@@ -877,6 +1119,13 @@ export function JobsPage() {
                   >
                     {job.status}
                   </Badge>
+                  <Link
+                    to={`/jobs/${job.id}#tailored-preview`}
+                    className="inline-flex h-8 items-center gap-1 rounded-sm border border-border bg-surface px-2.5 text-xs font-medium text-fg hover:bg-surface-muted"
+                  >
+                    <Sparkles className="h-3 w-3 text-accent" />
+                    Tailor
+                  </Link>
                   {job.status !== 'pending_approval' &&
                     job.status !== 'approved' &&
                     job.status !== 'applied' &&
@@ -892,9 +1141,21 @@ export function JobsPage() {
                         }
                         onClick={() => requestApprovalMutation.mutate(job.id)}
                       >
-                        + Add to Approval
+                        Approve
                       </Button>
                     )}
+                  {job.status !== 'skipped' && job.status !== 'applied' && (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      loading={
+                        skipJobMutation.isPending && skipJobMutation.variables === job.id
+                      }
+                      onClick={() => skipJobMutation.mutate(job.id)}
+                    >
+                      Skip
+                    </Button>
+                  )}
                   <a
                     href={job.url}
                     target="_blank"

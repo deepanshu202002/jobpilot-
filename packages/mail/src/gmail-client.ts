@@ -45,6 +45,27 @@ export interface MimeAttachment {
   contentType?: string;
 }
 
+export interface GoogleProxyBridge {
+  isAvailable(): boolean;
+  isToolkitConnected(toolkit: 'gmail' | 'googlecalendar'): Promise<{
+    connected: boolean;
+    accountLabel?: string | null;
+    error?: string | null;
+  }>;
+  authorizeToolkit(
+    toolkit: 'gmail' | 'googlecalendar',
+    callbackUrl?: string,
+  ): Promise<{ redirectUrl: string; connectionId: string }>;
+  revokeToolkit(toolkit: 'gmail' | 'googlecalendar'): Promise<void>;
+  proxyExecute(params: {
+    toolkit: 'gmail' | 'googlecalendar';
+    endpoint: string;
+    method: 'GET' | 'POST' | 'PUT' | 'DELETE' | 'PATCH';
+    body?: unknown;
+    parameters?: Array<{ name: string; value: string | number; in: 'query' | 'header' }>;
+  }): Promise<{ status: number; data: unknown }>;
+}
+
 export interface SendEmailResult {
   messageId: string;
   threadId: string | null;
@@ -70,6 +91,11 @@ export const GMAIL_OAUTH_SCOPES = [
   'https://www.googleapis.com/auth/gmail.readonly',
   'https://www.googleapis.com/auth/gmail.compose',
   'https://www.googleapis.com/auth/gmail.send',
+] as const;
+
+export const GOOGLE_CALENDAR_SCOPES = [
+  'https://www.googleapis.com/auth/calendar.readonly',
+  'https://www.googleapis.com/auth/calendar.events',
 ] as const;
 
 function base64Chunks(buf: Buffer): string {
@@ -259,6 +285,7 @@ async function sendViaGmailSmtp(params: {
 export class GmailClient {
   private readonly smtpSendFn: SmtpSendFn;
   private readonly gmailApiSendFn?: GmailApiSendFn;
+  private proxyBridge?: GoogleProxyBridge;
 
   constructor(
     private readonly settingsRepo: SettingsRepository,
@@ -266,10 +293,63 @@ export class GmailClient {
     options?: {
       smtpSendFn?: SmtpSendFn;
       gmailApiSendFn?: GmailApiSendFn;
+      proxyBridge?: GoogleProxyBridge;
     },
   ) {
     this.smtpSendFn = options?.smtpSendFn ?? sendViaGmailSmtp;
     this.gmailApiSendFn = options?.gmailApiSendFn;
+    this.proxyBridge = options?.proxyBridge;
+  }
+
+  setProxyBridge(bridge: GoogleProxyBridge | undefined): void {
+    this.proxyBridge = bridge;
+  }
+
+  getProxyBridge(): GoogleProxyBridge | undefined {
+    return this.proxyBridge;
+  }
+
+  getComposioState(): {
+    gmailConnected: boolean;
+    gmailUser: string | null;
+    calendarConnected: boolean;
+  } {
+    const raw = this.settingsRepo.get<{
+      gmailConnected?: boolean;
+      gmailUser?: string | null;
+      calendarConnected?: boolean;
+    }>('composio_google_state');
+    return {
+      gmailConnected: Boolean(raw?.gmailConnected),
+      gmailUser: raw?.gmailUser ?? null,
+      calendarConnected: Boolean(raw?.calendarConnected),
+    };
+  }
+
+  setComposioConnectedState(
+    toolkit: 'gmail' | 'googlecalendar',
+    connected: boolean,
+    accountLabel?: string | null,
+  ): void {
+    const cur = this.getComposioState();
+    const next = {
+      gmailConnected: toolkit === 'gmail' ? connected : cur.gmailConnected,
+      gmailUser:
+        toolkit === 'gmail'
+          ? connected
+            ? (accountLabel ?? cur.gmailUser)
+            : null
+          : cur.gmailUser,
+      calendarConnected: toolkit === 'googlecalendar' ? connected : cur.calendarConnected,
+      updatedAt: new Date().toISOString(),
+    };
+    this.settingsRepo.set('composio_google_state', next);
+    if (toolkit === 'gmail' && connected && accountLabel && accountLabel.includes('@')) {
+      const existing = this.settingsRepo.get<{ user?: string }>('gmail_config');
+      if (!existing?.user) {
+        this.settingsRepo.set('gmail_config', { user: accountLabel.trim() });
+      }
+    }
   }
 
   getCredentials(): GmailCredentials | null {
@@ -331,12 +411,17 @@ export class GmailClient {
   }
 
   isConfigured(): boolean {
-    return this.getOAuthConfig() !== null || this.getCredentials() !== null;
+    const comp = this.getComposioState();
+    return (
+      this.getOAuthConfig() !== null ||
+      this.getCredentials() !== null ||
+      (Boolean(this.proxyBridge?.isAvailable()) && comp.gmailConnected)
+    );
   }
 
   getConnectionStatus(): {
     configured: boolean;
-    mode: 'oauth2' | 'app_password' | 'none';
+    mode: 'oauth2' | 'app_password' | 'composio' | 'none';
     user: string | null;
     hasOAuth: boolean;
     hasAppPassword: boolean;
@@ -344,23 +429,86 @@ export class GmailClient {
   } {
     const oauth = this.getOAuthConfig();
     const creds = this.getCredentials();
+    if (oauth || creds) {
+      return {
+        configured: true,
+        mode: oauth ? 'oauth2' : 'app_password',
+        user: oauth?.user ?? creds?.user ?? null,
+        hasOAuth: Boolean(oauth),
+        hasAppPassword: Boolean(creds),
+        scopes: oauth?.scopes ?? (creds ? ['imap.gmail.com', 'smtp.gmail.com'] : []),
+      };
+    }
+    const comp = this.getComposioState();
+    if (this.proxyBridge?.isAvailable() && comp.gmailConnected) {
+      return {
+        configured: true,
+        mode: 'composio',
+        user: comp.gmailUser ?? 'Composio Gmail',
+        hasOAuth: true,
+        hasAppPassword: false,
+        scopes: ['composio:gmail'],
+      };
+    }
     return {
-      configured: Boolean(oauth || creds),
-      mode: oauth ? 'oauth2' : creds ? 'app_password' : 'none',
-      user: oauth?.user ?? creds?.user ?? null,
-      hasOAuth: Boolean(oauth),
-      hasAppPassword: Boolean(creds),
-      scopes: oauth?.scopes ?? (creds ? ['imap.gmail.com', 'smtp.gmail.com'] : []),
+      configured: false,
+      mode: 'none',
+      user: null,
+      hasOAuth: false,
+      hasAppPassword: false,
+      scopes: [],
     };
   }
 
-  buildOAuthUrl(clientId: string, clientSecret: string, redirectUri: string): string {
+  buildOAuthUrl(
+    clientId: string,
+    clientSecret: string,
+    redirectUri: string,
+    extraScopes: readonly string[] = [],
+  ): string {
     const oauth2 = new google.auth.OAuth2(clientId, clientSecret, redirectUri);
+    this.settingsRepo.set('google_oauth_app', {
+      clientId: clientId.trim(),
+      clientSecretCiphertext: this.vault.encrypt(clientSecret.trim()),
+      redirectUri: redirectUri.trim(),
+    });
     return oauth2.generateAuthUrl({
       access_type: 'offline',
       prompt: 'consent',
-      scope: [...GMAIL_OAUTH_SCOPES],
+      scope: Array.from(new Set([...GMAIL_OAUTH_SCOPES, ...extraScopes])),
     });
+  }
+
+  getStoredOAuthAppConfig(): {
+    clientId: string;
+    clientSecret: string;
+    redirectUri: string;
+  } | null {
+    const saved = this.settingsRepo.get<{
+      clientId?: string;
+      clientSecretCiphertext?: string;
+      redirectUri?: string;
+    }>('google_oauth_app');
+    if (saved?.clientId && saved?.clientSecretCiphertext && saved?.redirectUri) {
+      return {
+        clientId: saved.clientId,
+        clientSecret: this.vault.decrypt(saved.clientSecretCiphertext),
+        redirectUri: saved.redirectUri,
+      };
+    }
+    const envId = process.env.GOOGLE_OAUTH_CLIENT_ID;
+    const envSecret = process.env.GOOGLE_OAUTH_CLIENT_SECRET;
+    const envRedirect = process.env.GOOGLE_OAUTH_REDIRECT_URI || 'http://127.0.0.1:4310/api/connections/gmail/oauth-callback';
+    if (envId && envSecret) {
+      return { clientId: envId, clientSecret: envSecret, redirectUri: envRedirect };
+    }
+    return null;
+  }
+
+  hasOAuthScope(scope: string): boolean {
+    const oauth = this.getOAuthConfig();
+    if (!oauth) return false;
+    return oauth.scopes.includes(scope);
   }
 
   async exchangeOAuthCode(params: {
@@ -432,7 +580,7 @@ export class GmailClient {
     ok: boolean;
     message: string;
     fixHint?: string;
-    mode?: 'oauth2' | 'app_password';
+    mode?: 'oauth2' | 'app_password' | 'composio';
   }> {
     if (!override) {
       const oauthCtx = this.getOAuthClient();
@@ -458,11 +606,45 @@ export class GmailClient {
 
     const creds = override ?? this.getCredentials();
     if (!creds) {
+      if (!override && this.proxyBridge?.isAvailable()) {
+        try {
+          const check = await this.proxyBridge.isToolkitConnected('gmail');
+          if (!check.connected) {
+            this.setComposioConnectedState('gmail', false, null);
+            return {
+              ok: false,
+              mode: 'composio',
+              message: check.error || 'Composio Gmail is not authorized yet',
+              fixHint: 'Ask MyPiAgent "Connect my gmail" or authorize Gmail in Settings.',
+            };
+          }
+          const profileRes = await this.proxyBridge.proxyExecute({
+            toolkit: 'gmail',
+            endpoint: 'https://gmail.googleapis.com/gmail/v1/users/me/profile',
+            method: 'GET',
+          });
+          const data = (profileRes.data ?? {}) as { emailAddress?: string };
+          const email = data.emailAddress ?? check.accountLabel ?? 'Composio Gmail';
+          this.setComposioConnectedState('gmail', true, email);
+          return {
+            ok: true,
+            mode: 'composio',
+            message: `Connected to Gmail via Composio as ${email}`,
+          };
+        } catch (err) {
+          return {
+            ok: false,
+            mode: 'composio',
+            message: err instanceof Error ? err.message : String(err),
+            fixHint: 'Verify your COMPOSIO_API_KEY and re-authorize Gmail via Composio.',
+          };
+        }
+      }
       return {
         ok: false,
         message: 'Gmail credentials are not configured',
         fixHint:
-          'Enter your Gmail address and a 16-character Google App Password, or connect via Gmail OAuth2.',
+          'Enter your Gmail address and a 16-character Google App Password, connect via Gmail OAuth2, or enable Composio.',
       };
     }
 
@@ -487,11 +669,97 @@ export class GmailClient {
     }
   }
 
+  private async parseRawMimeMessage(
+    rawBuf: Buffer,
+    fallbackId: string,
+    threadId?: string | null,
+  ): Promise<GmailMessage> {
+    const parsed = await simpleParser(rawBuf);
+    const refs = Array.isArray(parsed.references)
+      ? parsed.references
+      : parsed.references
+        ? [parsed.references]
+        : [];
+    const failedHeader = parsed.headers.get('x-failed-recipients');
+    const autoSubmitted = String(parsed.headers.get('auto-submitted') ?? '');
+    return {
+      messageId: parsed.messageId ?? fallbackId,
+      threadId: threadId ?? parsed.inReplyTo ?? null,
+      inReplyTo: parsed.inReplyTo ?? null,
+      references: refs,
+      failedRecipient: typeof failedHeader === 'string' ? failedHeader : null,
+      isBounceHeader:
+        Boolean(failedHeader) || /auto-replied|auto-generated/i.test(autoSubmitted),
+      fromAddr: parsed.from?.text ?? 'unknown',
+      subject: parsed.subject ?? '(no subject)',
+      textBody: parsed.text ?? '',
+      htmlBody: typeof parsed.html === 'string' ? parsed.html : '',
+      receivedAt: (parsed.date ?? new Date()).toISOString(),
+    };
+  }
+
+  private async resolveComposioSenderEmail(): Promise<string> {
+    const cached = this.getComposioState().gmailUser ?? this.settingsRepo.get<{ user?: string }>('gmail_config')?.user;
+    if (cached && cached.includes('@')) return cached;
+    if (!this.proxyBridge?.isAvailable()) {
+      throw new ExternalServiceError('Gmail credentials not configured');
+    }
+    const profileRes = await this.proxyBridge.proxyExecute({
+      toolkit: 'gmail',
+      endpoint: 'https://gmail.googleapis.com/gmail/v1/users/me/profile',
+      method: 'GET',
+    });
+    if (profileRes.status >= 400) {
+      throw classifyMailTransportError(new Error(`HTTP ${profileRes.status}: Composio Gmail profile fetch failed`));
+    }
+    const email = (profileRes.data as { emailAddress?: string } | null)?.emailAddress;
+    if (email) {
+      this.setComposioConnectedState('gmail', true, email);
+      return email;
+    }
+    return 'me@gmail.com';
+  }
+
   async fetchRecentMessages(limit = 25): Promise<GmailMessage[]> {
     const creds = this.getCredentials();
     if (!creds) {
       const oauthCtx = this.getOAuthClient();
       if (!oauthCtx) {
+        if (this.proxyBridge?.isAvailable()) {
+          const listRes = await this.proxyBridge.proxyExecute({
+            toolkit: 'gmail',
+            endpoint: 'https://gmail.googleapis.com/gmail/v1/users/me/messages',
+            method: 'GET',
+            parameters: [{ name: 'maxResults', value: limit, in: 'query' }],
+          });
+          if (listRes.status >= 400) {
+            throw classifyMailTransportError(
+              new Error(`HTTP ${listRes.status}: Composio Gmail list failed`),
+            );
+          }
+          const listData = (listRes.data ?? {}) as { messages?: Array<{ id?: string }> };
+          const out: GmailMessage[] = [];
+          for (const item of listData.messages ?? []) {
+            if (!item.id) continue;
+            const msgRes = await this.proxyBridge.proxyExecute({
+              toolkit: 'gmail',
+              endpoint: `https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(item.id)}`,
+              method: 'GET',
+              parameters: [{ name: 'format', value: 'raw', in: 'query' }],
+            });
+            if (msgRes.status >= 400) continue;
+            const msgData = (msgRes.data ?? {}) as { raw?: string; threadId?: string };
+            if (!msgData.raw) continue;
+            out.push(
+              await this.parseRawMimeMessage(
+                Buffer.from(msgData.raw, 'base64url'),
+                item.id,
+                msgData.threadId ?? null,
+              ),
+            );
+          }
+          return out;
+        }
         throw new ExternalServiceError('Gmail credentials not configured');
       }
       const gmail = google.gmail({ version: 'v1', auth: oauthCtx.oauth2 });
@@ -505,29 +773,13 @@ export class GmailClient {
           format: 'raw',
         });
         if (!msg.data.raw) continue;
-        const rawBuf = Buffer.from(msg.data.raw, 'base64url');
-        const parsed = await simpleParser(rawBuf);
-        const refs = Array.isArray(parsed.references)
-          ? parsed.references
-          : parsed.references
-            ? [parsed.references]
-            : [];
-        const failedHeader = parsed.headers.get('x-failed-recipients');
-        const autoSubmitted = String(parsed.headers.get('auto-submitted') ?? '');
-        out.push({
-          messageId: parsed.messageId ?? item.id,
-          threadId: msg.data.threadId ?? parsed.inReplyTo ?? null,
-          inReplyTo: parsed.inReplyTo ?? null,
-          references: refs,
-          failedRecipient: typeof failedHeader === 'string' ? failedHeader : null,
-          isBounceHeader:
-            Boolean(failedHeader) || /auto-replied|auto-generated/i.test(autoSubmitted),
-          fromAddr: parsed.from?.text ?? 'unknown',
-          subject: parsed.subject ?? '(no subject)',
-          textBody: parsed.text ?? '',
-          htmlBody: typeof parsed.html === 'string' ? parsed.html : '',
-          receivedAt: (parsed.date ?? new Date()).toISOString(),
-        });
+        out.push(
+          await this.parseRawMimeMessage(
+            Buffer.from(msg.data.raw, 'base64url'),
+            item.id,
+            msg.data.threadId ?? null,
+          ),
+        );
       }
       return out;
     }
@@ -588,7 +840,11 @@ export class GmailClient {
   }): Promise<string> {
     const oauthCtx = this.getOAuthClient();
     const creds = this.getCredentials();
-    const fromUser = oauthCtx?.oauth.user ?? creds?.user;
+    const useComposio = !oauthCtx && !creds && Boolean(this.proxyBridge?.isAvailable());
+    const fromUser =
+      oauthCtx?.oauth.user ??
+      creds?.user ??
+      (useComposio ? await this.resolveComposioSenderEmail() : undefined);
     if (!fromUser) {
       throw new ExternalServiceError('Gmail credentials not configured');
     }
@@ -616,6 +872,29 @@ export class GmailClient {
           },
         });
         return res.data.id ?? `gmail-api-draft-${Date.now()}`;
+      } catch (err) {
+        throw classifyMailTransportError(err);
+      }
+    }
+
+    if (useComposio && this.proxyBridge) {
+      try {
+        const res = await this.proxyBridge.proxyExecute({
+          toolkit: 'gmail',
+          endpoint: 'https://gmail.googleapis.com/gmail/v1/users/me/drafts',
+          method: 'POST',
+          body: {
+            message: {
+              raw: Buffer.from(rawMime, 'utf8').toString('base64url'),
+              ...(params.threadId ? { threadId: params.threadId } : {}),
+            },
+          },
+        });
+        if (res.status >= 400) {
+          throw new Error(`HTTP ${res.status}: Composio Gmail draft create failed`);
+        }
+        const data = (res.data ?? {}) as { id?: string };
+        return data.id ?? `composio-draft-${Date.now()}`;
       } catch (err) {
         throw classifyMailTransportError(err);
       }
@@ -649,7 +928,12 @@ export class GmailClient {
   }): Promise<SendEmailResult> {
     const oauthCtx = this.getOAuthClient();
     const creds = this.getCredentials();
-    const fromUser = oauthCtx?.oauth.user ?? creds?.user;
+    const useComposio =
+      !oauthCtx && !creds && !this.gmailApiSendFn && Boolean(this.proxyBridge?.isAvailable());
+    const fromUser =
+      oauthCtx?.oauth.user ??
+      creds?.user ??
+      (useComposio ? await this.resolveComposioSenderEmail() : undefined);
     if (!fromUser) {
       throw new ExternalServiceError('Gmail credentials not configured');
     }
@@ -664,7 +948,7 @@ export class GmailClient {
       attachments: params.attachments,
     });
 
-    if (oauthCtx || this.gmailApiSendFn) {
+    if (oauthCtx || this.gmailApiSendFn || (useComposio && this.proxyBridge)) {
       const rawBase64Url = Buffer.from(rawMime, 'utf8').toString('base64url');
       try {
         if (this.gmailApiSendFn) {
@@ -676,6 +960,26 @@ export class GmailClient {
           return {
             messageId: sent.messageId,
             threadId: sent.threadId ?? params.threadId ?? null,
+            transport: 'gmail_api',
+          };
+        }
+        if (useComposio && this.proxyBridge) {
+          const res = await this.proxyBridge.proxyExecute({
+            toolkit: 'gmail',
+            endpoint: 'https://gmail.googleapis.com/gmail/v1/users/me/messages/send',
+            method: 'POST',
+            body: {
+              raw: rawBase64Url,
+              ...(params.threadId ? { threadId: params.threadId } : {}),
+            },
+          });
+          if (res.status >= 400) {
+            throw new Error(`HTTP ${res.status}: Composio Gmail send failed`);
+          }
+          const data = (res.data ?? {}) as { id?: string; threadId?: string };
+          return {
+            messageId: data.id ?? messageId,
+            threadId: data.threadId ?? params.threadId ?? null,
             transport: 'gmail_api',
           };
         }

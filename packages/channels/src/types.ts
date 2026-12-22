@@ -36,4 +36,5 @@ export interface Channel {
   sendOutreachApprovalRequest?(payload: OutreachApprovalPayload): Promise<string | null>;
   sendNotification(message: string): Promise<void>;
   askQuestion(prompt: string, timeoutMs?: number): Promise<string>;
+  canAskQuestions?(): boolean;
 }

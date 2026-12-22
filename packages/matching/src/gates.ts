@@ -128,6 +128,16 @@ const SENIORITY_RANK: Record<string, number> = {
   executive: 6,
 };
 
+const NON_TECH_FAMILIES = new Set([
+  'hr_recruiting',
+  'marketing_pr',
+  'finance_tax',
+  'ops_strategy',
+  'support_sales',
+  'design',
+  'solutions_arch',
+]);
+
 const BUILTIN_EXCLUDED_UNRELATED = [
   'account executive',
   'sales representative',
@@ -140,6 +150,16 @@ const BUILTIN_EXCLUDED_UNRELATED = [
   'recruiter',
   'talent acquisition',
   'deployment strategist',
+  'designer advocate',
+  'demand gen',
+  'public relations',
+  'workplace manager',
+  'customer success',
+  'partner sales',
+  'tax data',
+  'tax manager',
+  'strategic intelligence analyst',
+  'marketing manager',
   'nurse',
   'physician',
   'accountant',
@@ -152,8 +172,10 @@ function containsToken(text: string, token: string): boolean {
 }
 
 /**
- * Evaluates deterministic hard gates BEFORE any LLM scoring call.
- * Unknown fields do NOT auto-reject — they add warnings and lower downstream confidence.
+ * Evaluates ALL deterministic hard gates BEFORE any LLM scoring call without short-circuiting.
+ * Non-bypassable gates (location, blocked company, deal-breaker, excluded title, work auth, employment type,
+ * and unrelated non-engineering role families) are recorded independently so highRecallMode can never
+ * bypass a location or deal-breaker check.
  */
 export function evaluateHardGates(
   job: Pick<Job, 'title' | 'company' | 'location' | 'remote' | 'description'>,
@@ -174,61 +196,76 @@ export function evaluateHardGates(
   const companyLower = job.company.toLowerCase();
   const hayLower = `${job.title}\n${job.location}\n${job.description}`.toLowerCase();
 
-  // 1. Blocked companies
+  const failedGates: Array<{
+    gateName: string;
+    reason: string;
+    evidence: string | null;
+    nonBypassable: boolean;
+  }> = [];
+
+  const recordFail = (
+    gateName: string,
+    reason: string,
+    evidence: string | null,
+    nonBypassable: boolean,
+  ) => {
+    failedGates.push({ gateName, reason, evidence, nonBypassable });
+  };
+
+  // 1. Blocked companies (non-bypassable)
   for (const blocked of preferences.blockedCompanies ?? []) {
     const b = blocked.trim().toLowerCase();
     if (b && (companyLower === b || companyLower.includes(b))) {
-      return {
-        passed: false,
-        gateName: 'company_blocked',
-        reason: `Company "${job.company}" is on your blocklist`,
-        evidence: job.company,
-        unknownWarnings,
-      };
+      recordFail(
+        'company_blocked',
+        `Company "${job.company}" is on your blocklist`,
+        job.company,
+        true,
+      );
+      break;
     }
   }
 
-  // 2. Deal-breakers
+  // 2. Deal-breakers (non-bypassable)
   for (const breaker of preferences.dealBreakers ?? []) {
     const br = breaker.trim().toLowerCase();
     if (br && hayLower.includes(br)) {
-      return {
-        passed: false,
-        gateName: 'deal_breaker',
-        reason: `Deal-breaker matched: "${breaker}"`,
-        evidence: breaker,
-        unknownWarnings,
-      };
+      recordFail('deal_breaker', `Deal-breaker matched: "${breaker}"`, breaker, true);
+      break;
     }
   }
 
-  // 3. Excluded title keywords
+  // 3. Excluded title keywords (non-bypassable)
   const targetsCombined = (preferences.targetRoles ?? []).join(' ').toLowerCase();
+  let excludedHit = false;
   for (const kw of preferences.excludedTitleKeywords ?? []) {
     const k = kw.trim().toLowerCase();
     if (k && containsToken(titleLower, k)) {
-      return {
-        passed: false,
-        gateName: 'excluded_title_keyword',
-        reason: `Title contains excluded keyword "${kw}"`,
-        evidence: job.title,
-        unknownWarnings,
-      };
+      recordFail(
+        'excluded_title_keyword',
+        `Title contains excluded keyword "${kw}"`,
+        job.title,
+        true,
+      );
+      excludedHit = true;
+      break;
     }
   }
-  for (const bad of BUILTIN_EXCLUDED_UNRELATED) {
-    if (titleLower.includes(bad) && !targetsCombined.includes(bad)) {
-      return {
-        passed: false,
-        gateName: 'excluded_title_keyword',
-        reason: `Unrelated non-target role "${job.title}"`,
-        evidence: job.title,
-        unknownWarnings,
-      };
+  if (!excludedHit) {
+    for (const bad of BUILTIN_EXCLUDED_UNRELATED) {
+      if (titleLower.includes(bad) && !targetsCombined.includes(bad)) {
+        recordFail(
+          'excluded_title_keyword',
+          `Unrelated non-target role "${job.title}"`,
+          job.title,
+          true,
+        );
+        break;
+      }
     }
   }
 
-  // 4. Role alignment (targetRoles + synonyms)
+  // 4. Role alignment (targetRoles + synonyms + non-engineering rejection)
   if ((preferences.targetRoles ?? []).length > 0) {
     const allowedPhrases = new Set<string>();
     for (const r of preferences.targetRoles) {
@@ -252,17 +289,14 @@ export function evaluateHardGates(
       );
     });
 
-    if (!titleMatchesPhrase && requirements.roleFamily === 'support_sales') {
-      return {
-        passed: false,
-        gateName: 'role_mismatch',
-        reason: `Role "${job.title}" (${requirements.roleFamily}) does not match target roles`,
-        evidence: requirements.evidence.roleFamily ?? job.title,
-        unknownWarnings,
-      };
-    }
-    if (!titleMatchesPhrase && preferences.targetRoles.length > 0) {
-      // Allow close engineering domain match only if roleFamily aligns with at least one target role family
+    if (!titleMatchesPhrase && NON_TECH_FAMILIES.has(requirements.roleFamily)) {
+      recordFail(
+        'role_mismatch',
+        `Role "${job.title}" (${requirements.roleFamily}) does not match target roles`,
+        requirements.evidence.roleFamily ?? job.title,
+        true,
+      );
+    } else if (!titleMatchesPhrase) {
       const targetFamilies = new Set<string>(
         preferences.targetRoles.map((r) => {
           const rl = r.toLowerCase();
@@ -277,18 +311,17 @@ export function evaluateHardGates(
         }),
       );
       if (!targetFamilies.has(requirements.roleFamily)) {
-        return {
-          passed: false,
-          gateName: 'role_mismatch',
-          reason: `Title "${job.title}" (family=${requirements.roleFamily}) does not match target roles (${preferences.targetRoles.join(', ')})`,
-          evidence: job.title,
-          unknownWarnings,
-        };
+        recordFail(
+          'role_mismatch',
+          `Title "${job.title}" (family=${requirements.roleFamily}) does not match target roles (${preferences.targetRoles.join(', ')})`,
+          job.title,
+          false,
+        );
       }
     }
   }
 
-  // 5. Work authorization conflict
+  // 5. Work authorization conflict (non-bypassable)
   if (requirements.workAuthorization) {
     const reqAuth = requirements.workAuthorization.toLowerCase();
     const userAuth = (preferences.workAuthorization ?? '').toLowerCase();
@@ -297,77 +330,99 @@ export function evaluateHardGates(
         reqAuth,
       );
     if (isUsClearanceOrCit && !/\b(us\s*citizen|green\s*card|clearance)\b/i.test(userAuth)) {
-      return {
-        passed: false,
-        gateName: 'work_authorization',
-        reason: `Work authorization/clearance conflict: requires "${requirements.workAuthorization}"`,
-        evidence: requirements.evidence.workAuthorization ?? requirements.workAuthorization,
-        unknownWarnings,
-      };
+      recordFail(
+        'work_authorization',
+        `Work authorization/clearance conflict: requires "${requirements.workAuthorization}"`,
+        requirements.evidence.workAuthorization ?? requirements.workAuthorization,
+        true,
+      );
     }
   }
 
-  // 6. Employment type check (skip unknown cleanly)
+  // 6. Employment type check (non-bypassable when explicitly mismatching)
   const allowedEmpTypes = preferences.employmentTypes ?? ['full_time'];
   if (
     requirements.employmentType !== 'unknown' &&
     allowedEmpTypes.length > 0 &&
     !allowedEmpTypes.includes(requirements.employmentType)
   ) {
-    return {
-      passed: false,
-      gateName: 'employment_type',
-      reason: `Employment type "${requirements.employmentType}" not in allowed (${allowedEmpTypes.join(', ')})`,
-      evidence: requirements.evidence.employmentType ?? requirements.employmentType,
-      unknownWarnings,
-    };
+    recordFail(
+      'employment_type',
+      `Employment type "${requirements.employmentType}" not in allowed (${allowedEmpTypes.join(', ')})`,
+      requirements.evidence.employmentType ?? requirements.employmentType,
+      true,
+    );
   }
 
-  // 7. Seniority check
+  // 7. Seniority check (combining extracted seniority + title cue words)
   const allowedSeniorities = (preferences.seniority ?? [])
     .map((s) => s.trim().toLowerCase())
     .filter(Boolean);
-  if (requirements.seniority !== 'unknown') {
+  const onlyJuniorTarget =
+    allowedSeniorities.length > 0 &&
+    allowedSeniorities.every((s) => s === 'intern' || s === 'entry' || s === 'junior');
+  const titleHasSeniorWord =
+    (/\b(senior|sr\.?|staff\+?|\bstaff\b|principal|distinguished|architect|manager|director|vp|vice\s+president|chief|head\s+of|engineering\s+head|\blead\b|tech\s+lead|systems\s+phd)\b/i.test(
+      titleLower,
+    ) ||
+      /\b(?:scientist|engineer|developer)\s+(?:ii|iii|iv)\b/i.test(titleLower)) &&
+    !/\b(intern|internship|entry|fresher|junior|associate\s+product)\b/i.test(titleLower);
+
+  const effectiveJobSen =
+    requirements.seniority !== 'unknown'
+      ? requirements.seniority
+      : titleHasSeniorWord
+        ? 'senior'
+        : 'unknown';
+
+  if (effectiveJobSen !== 'unknown') {
     if (allowedSeniorities.length > 0) {
-      if (!allowedSeniorities.includes(requirements.seniority)) {
-        return {
-          passed: false,
-          gateName: 'seniority_mismatch',
-          reason: `Job seniority "${requirements.seniority}" is outside target seniority (${allowedSeniorities.join(', ')})`,
-          evidence: requirements.evidence.seniority ?? job.title,
-          unknownWarnings,
-        };
+      if (!allowedSeniorities.includes(effectiveJobSen)) {
+        const isMajorOverSeniority =
+          onlyJuniorTarget && (SENIORITY_RANK[effectiveJobSen] ?? 0) >= SENIORITY_RANK.senior!;
+        recordFail(
+          'seniority_mismatch',
+          `Job seniority "${effectiveJobSen}" is outside target seniority (${allowedSeniorities.join(', ')})`,
+          requirements.evidence.seniority ?? job.title,
+          isMajorOverSeniority,
+        );
       }
     } else if (
-      candidate.effectiveYears < 2 &&
-      (SENIORITY_RANK[requirements.seniority] ?? 0) >= SENIORITY_RANK.senior!
+      (preferences.yearsOfExperience ?? candidate.effectiveYears) < 2 &&
+      (SENIORITY_RANK[effectiveJobSen] ?? 0) >= SENIORITY_RANK.senior!
     ) {
-      return {
-        passed: false,
-        gateName: 'seniority_mismatch',
-        reason: `Seniority "${requirements.seniority}" exceeds candidate effective experience (${candidate.effectiveYears} yrs)`,
-        evidence: requirements.evidence.seniority ?? job.title,
-        unknownWarnings,
-      };
+      recordFail(
+        'seniority_mismatch',
+        `Seniority "${effectiveJobSen}" exceeds candidate experience (${preferences.yearsOfExperience ?? candidate.effectiveYears} yrs)`,
+        requirements.evidence.seniority ?? job.title,
+        true,
+      );
     }
+  } else if (onlyJuniorTarget && titleHasSeniorWord) {
+    recordFail(
+      'seniority_mismatch',
+      `Title "${job.title}" indicates senior/leadership role outside (${allowedSeniorities.join(', ')})`,
+      job.title,
+      true,
+    );
   }
 
-  // 8. Required minYears above candidate.effectiveYears + tolerance
+  // 8. Required minYears above experience + tolerance
+  const prefYears =
+    preferences.yearsOfExperience !== null && preferences.yearsOfExperience !== undefined
+      ? Math.max(candidate.effectiveYears, preferences.yearsOfExperience)
+      : candidate.effectiveYears;
   const tolerance = preferences.maxYearsGap ?? 1;
-  if (
-    requirements.minYears !== null &&
-    requirements.minYears > candidate.effectiveYears + tolerance
-  ) {
-    return {
-      passed: false,
-      gateName: 'years_gap',
-      reason: `Requires ${requirements.minYears}+ yrs; candidate has ${candidate.effectiveYears} yrs (tolerance ${tolerance} yr)`,
-      evidence: requirements.evidence.years ?? `${requirements.minYears}+ years required`,
-      unknownWarnings,
-    };
+  if (requirements.minYears !== null && requirements.minYears > prefYears + tolerance) {
+    recordFail(
+      'years_gap',
+      `Requires ${requirements.minYears}+ yrs; target/candidate has ${prefYears} yrs (tolerance ${tolerance} yr)`,
+      requirements.evidence.years ?? `${requirements.minYears}+ years required`,
+      requirements.minYears - prefYears >= 4,
+    );
   }
 
-  // 9. Location & Remote gate
+  // 9. Location & Remote gate (ALWAYS evaluated; ALWAYS non-bypassable)
   const jobLocLower = (job.location ?? '').toLowerCase();
   const userLocs = (preferences.locations ?? []).map((l) => l.trim().toLowerCase()).filter(Boolean);
   const specificCities = userLocs.filter(
@@ -380,16 +435,13 @@ export function evaluateHardGates(
     job.remote || requirements.remote === 'remote' || /\bremote\b/i.test(jobLocLower);
 
   if (preferences.remotePreference === 'remote_only' && !isRemote) {
-    return {
-      passed: false,
-      gateName: 'location_mismatch',
-      reason: 'Job is not remote while remote-only preference is set',
-      evidence: job.location || 'Onsite/unspecified',
-      unknownWarnings,
-    };
-  }
-
-  if (userLocs.length > 0 && specificCities.length > 0) {
+    recordFail(
+      'location_mismatch',
+      'Job is not remote while remote-only preference is set',
+      job.location || 'Onsite/unspecified',
+      true,
+    );
+  } else if (userLocs.length > 0 && specificCities.length > 0) {
     const cityMatched = specificCities.some((c) => {
       const aliases = CITY_ALIASES[c] ?? [c];
       return aliases.some((a) => containsToken(jobLocLower, a));
@@ -401,21 +453,40 @@ export function evaluateHardGates(
         !g.allowedIfPrefMatches.test(prefsJoined),
     );
     if (!cityMatched && (!isRemote || !allowsRemote || Boolean(foreignMatch))) {
-      return {
-        passed: false,
-        gateName: 'location_mismatch',
-        reason: `Location "${job.location || 'Unspecified'}" does not match preferred locations (${preferences.locations.join(', ')})`,
-        evidence: job.location || foreignMatch?.label || 'Location mismatch',
-        unknownWarnings,
-      };
+      recordFail(
+        'location_mismatch',
+        `Location "${job.location || 'Unspecified'}" does not match preferred locations (${preferences.locations.join(', ')})`,
+        job.location || foreignMatch?.label || 'Location mismatch',
+        true,
+      );
     }
   }
 
+  if (failedGates.length === 0) {
+    return {
+      passed: true,
+      gateName: null,
+      reason: null,
+      evidence: null,
+      unknownWarnings,
+      failedGates: [],
+      nonBypassableFailed: false,
+    };
+  }
+
+  const nonBypassable = failedGates.find((g) => g.nonBypassable);
+  const primary = failedGates[0]!;
   return {
-    passed: true,
-    gateName: null,
-    reason: null,
-    evidence: null,
+    passed: false,
+    gateName: primary.gateName,
+    reason: primary.reason,
+    evidence: primary.evidence,
     unknownWarnings,
+    failedGates: failedGates.map(({ gateName, reason, evidence }) => ({
+      gateName,
+      reason,
+      evidence,
+    })),
+    nonBypassableFailed: Boolean(nonBypassable),
   };
 }

@@ -6,6 +6,8 @@ import type {
   AuditLogEntry,
   AuthLoginInput,
   AuthMe,
+  AutomationRuleRecord,
+  StandingInstruction,
   CandidateProfileInsight,
   CompanyContextFact,
   CompanyRecord,
@@ -17,6 +19,9 @@ import type {
   ExperienceFilterRange,
   FactInput,
   FactKind,
+  GoogleAccountInput,
+  GoogleAccountSummary,
+  GoogleSessionPolicy,
   Job,
   JobScore,
   JobStatus,
@@ -28,6 +33,11 @@ import type {
   OutreachEvent,
   OutreachKind,
   OutreachTone,
+  PermissionCapability,
+  PermissionGrant,
+  SiteCredentialInput,
+  SiteCredentialSummary,
+  SiteLoginResult,
   Profile,
   ProfileFact,
   ProfileInput,
@@ -41,6 +51,7 @@ import type {
   SetupStatus,
   SuppressionEntry,
   SuppressionInput,
+  TrustProfile,
   TailoredDocument,
 } from '@jobpilot/shared';
 
@@ -276,6 +287,37 @@ export const apiClient = {
       method: 'POST',
     }),
 
+  getLearnedProfileProposals: () =>
+    request<{
+      proposals: Array<{
+        id: string;
+        field: string;
+        action: 'add' | 'remove' | 'set';
+        proposedValue: string | number;
+        reason: string;
+        source: 'chat' | 'decision_pattern';
+        status: 'proposed' | 'accepted' | 'rejected';
+        createdAt: string;
+        decidedAt: string | null;
+      }>;
+      undoAvailable: number;
+    }>('/profile/learned'),
+
+  decideLearnedProfileProposal: (id: string, decision: 'accepted' | 'rejected') =>
+    request<{ proposal: { id: string; status: string }; appliedPatchSummary: string | null }>(
+      `/profile/learned/${encodeURIComponent(id)}/decide`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ decision }),
+      },
+    ),
+
+  undoSearchProfile: () =>
+    request<{ undone: boolean; remainingUndoCount: number }>('/profile/undo', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
+
   getFacts: (kind?: FactKind) =>
     request<{ facts: ProfileFact[] }>(kind ? `/facts?kind=${encodeURIComponent(kind)}` : '/facts'),
 
@@ -398,6 +440,24 @@ export const apiClient = {
       },
     ),
 
+  editTailoredDocument: (id: string, patch: { summary?: string }) =>
+    request<{ tailoredDocument: TailoredDocument; violations: string[] }>(
+      `/documents/${encodeURIComponent(id)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      },
+    ),
+
+  decideTailoredDocument: (id: string, decision: 'accepted' | 'rejected') =>
+    request<{ decision: 'accepted' | 'rejected'; tailoredDocument: TailoredDocument }>(
+      `/documents/${encodeURIComponent(id)}/decide`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ decision }),
+      },
+    ),
+
   requestJobApproval: (id: string, opts?: { allowLocationOverride?: boolean }) =>
     request<{ approval: Approval }>(`/jobs/${encodeURIComponent(id)}/request-approval`, {
       method: 'POST',
@@ -420,7 +480,7 @@ export const apiClient = {
       telegram: { hasToken: boolean; chatId: string | null; running: boolean };
       gmail: {
         configured: boolean;
-        mode?: 'oauth2' | 'app_password' | 'none';
+        mode?: 'oauth2' | 'app_password' | 'composio' | 'none';
         user: string | null;
         hasOAuth?: boolean;
         hasAppPassword?: boolean;
@@ -439,7 +499,7 @@ export const apiClient = {
         connectCommand: string | null;
         running: boolean;
       };
-      composio: { enabled: boolean };
+      composio: { enabled: boolean; hasApiKey?: boolean };
     }>('/connections'),
 
   linkTelegram: (body: { botToken: string; chatId?: string }) =>
@@ -507,6 +567,60 @@ export const apiClient = {
 
   disconnectGmailOAuth: () =>
     request<{ ok: boolean }>('/connections/gmail/disconnect', { method: 'POST' }),
+
+  getGoogleAccount: () =>
+    request<{ googleAccount: GoogleAccountSummary | null; googleSessionPolicy: GoogleSessionPolicy }>(
+      '/credentials/google',
+    ),
+
+  saveGoogleAccount: (body: GoogleAccountInput) =>
+    request<{ googleAccount: GoogleAccountSummary }>('/credentials/google', {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+
+  removeGoogleAccount: () =>
+    request<{ removed: boolean }>('/credentials/google', {
+      method: 'DELETE',
+    }),
+
+  testGoogleAccountSignIn: () =>
+    request<{ result: SiteLoginResult }>('/credentials/google/test', {
+      method: 'POST',
+    }),
+
+  getSiteCredentials: () =>
+    request<{ credentials: SiteCredentialSummary[] }>('/credentials'),
+
+  saveSiteCredential: (body: SiteCredentialInput) =>
+    request<{ credential: SiteCredentialSummary }>('/credentials', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  deleteSiteCredential: (siteKey: string) =>
+    request<{ deleted: boolean }>(`/credentials/${encodeURIComponent(siteKey)}`, {
+      method: 'DELETE',
+    }),
+
+  clearSiteCredentialSession: (siteKey: string) =>
+    request<{ cleared: boolean }>(`/credentials/${encodeURIComponent(siteKey)}/session`, {
+      method: 'DELETE',
+    }),
+
+  revealSiteCredential: (siteKey: string, passcode: string) =>
+    request<{ username: string; password: string | null }>(
+      `/credentials/${encodeURIComponent(siteKey)}/reveal`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ passcode }),
+      },
+    ),
+
+  testSiteCredentialLogin: (siteKey: string) =>
+    request<{ result: SiteLoginResult }>(`/credentials/${encodeURIComponent(siteKey)}/test`, {
+      method: 'POST',
+    }),
 
   getJobContacts: (jobId: string) =>
     request<{
@@ -777,6 +891,84 @@ export const apiClient = {
 
   clearChatHistory: (sessionId = 'dashboard') =>
     request<{ cleared: boolean }>(`/chat/history?sessionId=${encodeURIComponent(sessionId)}`, {
+      method: 'DELETE',
+    }),
+
+  getPermissions: () =>
+    request<{
+      grant: PermissionGrant;
+      effectiveGrant: PermissionGrant;
+      modeLabel: string;
+      rules: AutomationRuleRecord[];
+      standingInstructions: StandingInstruction[];
+      hardCaps: {
+        maxDailyCap: number;
+        minAutoApplyScore: number;
+        maxDurationDays: number;
+        defaultDailyCap: number;
+        defaultAutoApplyScore: number;
+      };
+      decisionsCount: number;
+      decisionThreshold: number;
+      recentAudit: AuditLogEntry[];
+    }>('/permissions'),
+
+  editStandingInstruction: (
+    id: string,
+    patch: { minScore?: number; dailyCap?: number; allowedSites?: string[]; durationDays?: number | null },
+  ) =>
+    request<{ instruction: StandingInstruction }>(
+      `/permissions/standing-instructions/${encodeURIComponent(id)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      },
+    ),
+
+  revokeStandingInstruction: (id: string) =>
+    request<{ instruction: StandingInstruction }>(
+      `/permissions/standing-instructions/${encodeURIComponent(id)}`,
+      {
+        method: 'DELETE',
+      },
+    ),
+
+  downgradePermissions: (body: { paused?: boolean; reason?: string }) =>
+    request<{ grant: PermissionGrant; modeLabel: string }>('/permissions/downgrade', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  updatePermissions: (body: {
+    mode: TrustProfile;
+    allowedCapabilities: PermissionCapability[];
+    allowedSites: string[];
+    dailyApplicationCap: number;
+    expiresAt: string | null;
+    paused: boolean;
+  }) =>
+    request<{ grant: PermissionGrant; modeLabel: string }>('/permissions/update', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  decideAutomationRule: (id: string, status: 'accepted' | 'rejected' | 'snoozed') =>
+    request<{ rule: AutomationRuleRecord }>(`/permissions/rules/${encodeURIComponent(id)}/decide`, {
+      method: 'POST',
+      body: JSON.stringify({ status }),
+    }),
+
+  editAutomationRule: (
+    id: string,
+    patch: { minScore?: number; seniority?: string | null; remoteOnly?: boolean },
+  ) =>
+    request<{ rule: AutomationRuleRecord }>(`/permissions/rules/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+
+  deleteAutomationRule: (id: string) =>
+    request<{ deleted: boolean }>(`/permissions/rules/${encodeURIComponent(id)}`, {
       method: 'DELETE',
     }),
 };

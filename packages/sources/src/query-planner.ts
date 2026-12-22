@@ -117,9 +117,7 @@ export function buildDiscoveryQueries(params: {
     params.yearsOfExperience !== undefined &&
     params.yearsOfExperience <= 2
   ) {
-    const autoNegs = hasExpanded
-      ? ['Staff', 'Principal', 'Director', 'VP']
-      : ['Senior', 'Staff', 'Principal', 'Lead', 'Manager', 'Director'];
+    const autoNegs = ['Senior', 'Staff', 'Principal', 'Lead', 'Manager', 'Director', 'VP'];
     for (const senTerm of autoNegs) {
       if (!negSet.has(senTerm)) negSet.add(senTerm);
     }

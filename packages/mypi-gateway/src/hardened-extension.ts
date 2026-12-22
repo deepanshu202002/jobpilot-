@@ -1,4 +1,5 @@
 import { JOBPILOT_TOOL_SPECS, invokeJobPilotBackendTool } from './jobpilot-tools.js';
+import { loadSkillByName } from './skills-catalog.js';
 import { assertNoForbiddenTools } from './tool-policy.js';
 
 export interface PiToolInfoLike {
@@ -56,6 +57,7 @@ interface HardenedTurnPayload {
   allowedToolNames: string[];
   jobpilotApiUrl: string;
   jobpilotToken: string;
+  skillsDir?: string;
   maxToolCalls: number;
   untrustedTrigger: boolean;
 }
@@ -92,6 +94,7 @@ function readTurnPayload(): HardenedTurnPayload {
       : [],
     jobpilotApiUrl: typeof parsed.jobpilotApiUrl === 'string' ? parsed.jobpilotApiUrl : '',
     jobpilotToken: typeof parsed.jobpilotToken === 'string' ? parsed.jobpilotToken : '',
+    skillsDir: typeof parsed.skillsDir === 'string' ? parsed.skillsDir : undefined,
     maxToolCalls: Math.max(1, Math.min(50, Math.floor(rawMax))),
     untrustedTrigger: Boolean(parsed.untrustedTrigger),
   };
@@ -148,6 +151,36 @@ export function hardenedMyPiExtension(pi: PiExtensionApiLike): void {
               details: { ok: false, status: 400 },
             };
           }
+        },
+      });
+    }
+
+    if (allowedSet.has('load_skill')) {
+      pi.registerTool({
+        name: 'load_skill',
+        label: 'Load Skill Playbook',
+        description:
+          'Load the full instructions for a playbook listed in <available_skills> by its exact name.',
+        parameters: {
+          type: 'object',
+          properties: {
+            name: { type: 'string', description: 'Exact skill name from <available_skills>' },
+          },
+          required: ['name'],
+        },
+        execute: async (_toolCallId, params) => {
+          const skillName = typeof params.name === 'string' ? params.name : '';
+          const res = loadSkillByName(skillName, turn.skillsDir);
+          if (!res.ok) {
+            return {
+              content: [{ type: 'text', text: res.error }],
+              details: { ok: false, status: 404 },
+            };
+          }
+          return {
+            content: [{ type: 'text', text: res.content }],
+            details: { ok: true, name: res.name },
+          };
         },
       });
     }

@@ -25,7 +25,7 @@ export class ApprovalManager {
       eventBus: EventBus;
       auditLogger: AuditLogger;
     },
-  ) {}
+  ) { }
 
   registerChannel(channel: Channel): void {
     if (!this.channels.some((c) => c.id === channel.id)) {
@@ -145,11 +145,7 @@ export class ApprovalManager {
         payload: { approvalId, kind: existing.kind ?? 'application' },
       });
 
-      if (
-        decision === 'approved' &&
-        this.onApproved &&
-        (existing.kind ?? 'application') === 'application'
-      ) {
+      if (decision === 'approved' && this.onApproved && (existing.kind ?? 'application') === 'application') {
         await this.onApproved(existing.jobId);
       }
     } else {
@@ -233,12 +229,20 @@ export class ApprovalManager {
     }
   }
 
+  canAskInteractive(): boolean {
+    return this.channels.some(
+      (c) => c.isConfigured() && (c.canAskQuestions ? c.canAskQuestions() : true),
+    );
+  }
+
   async askMissingField(
     job: Pick<Job, 'company' | 'title'>,
     question: string,
     timeoutMs = 120_000,
   ): Promise<string> {
-    const ch = this.channels.find((c) => c.isConfigured());
+    const ch = this.channels.find(
+      (c) => c.isConfigured() && (c.canAskQuestions ? c.canAskQuestions() : true),
+    );
     if (!ch) {
       throw new ExternalServiceError(
         'No interactive chat channel configured to ask for missing form field',
@@ -248,7 +252,9 @@ export class ApprovalManager {
   }
 
   async askOtp(job: Pick<Job, 'company'>, site: string, timeoutMs = 120_000): Promise<string> {
-    const ch = this.channels.find((c) => c.isConfigured());
+    const ch = this.channels.find(
+      (c) => c.isConfigured() && (c.canAskQuestions ? c.canAskQuestions() : true),
+    );
     if (!ch) {
       throw new ExternalServiceError('No interactive chat channel configured for OTP prompt');
     }

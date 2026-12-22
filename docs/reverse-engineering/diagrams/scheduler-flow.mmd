@@ -1,0 +1,20 @@
+flowchart TD
+    %% Open Instinct Proactive Scheduler vs JobPilot Deterministic Scheduler + Proactive Agent Wake
+    subgraph OI_SCH["Open Instinct Scheduler (IMPLEMENTED: packages/core/src/scheduler.ts, server/src/maritime-schedules.ts)"]
+        OI_CRON["schedules.json (5-field cron in IANA tz or one-shot nextRunAt)"]
+        OI_WAKE["In-process Scheduler.due() OR Maritime GET /schedules wake ping"]
+        OI_EXEC["AgentRuntime.runScheduled(entry) -> isolated conv scheduled:<id>"]
+        OI_TOOL["Model uses skills (e.g. daily-brief) & calls tools as owner"]
+        OI_OUT["AgentRuntime.sendToOwner() -> Inkbox iMessage bubble"]
+        OI_CRON --> OI_WAKE --> OI_EXEC --> OI_TOOL --> OI_OUT
+    end
+
+    subgraph JP_SCH["JobPilot Current & Target Proactive Scheduler (packages/core/src/scheduler.ts, apps/server, mypi-gateway)"]
+        JP_CRON["Scheduler (croner w/ protect:true + interval parser) in apps/server"]
+        JP_PIPE["PipelineOrchestrator.runOnce() deterministic scrape -> score -> persist -> buildAndPersistRunDigest"]
+        JP_EV["agent_notifications table (task_completed, approval_needed, reply_received)"]
+        JP_POLL["NotificationPoller (rate-limited: hourly/daily caps + quiet-hours/batching)"]
+        JP_TARGET["Target: Scheduled Agent Tasks enqueue wakes / briefings -> MyPiAgent composes proactive digest"]
+        JP_CRON --> JP_PIPE --> JP_EV --> JP_POLL
+        JP_CRON -. "Target proactive wake" .-> JP_TARGET
+    end

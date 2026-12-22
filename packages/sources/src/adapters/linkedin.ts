@@ -82,7 +82,7 @@ export class LinkedInJobsSource implements JobSource {
             settingsRepo: options.settingsRepo,
             policyGuard: this.policyGuard,
             shouldOpenDetail: (job) => {
-              if (detailOpens >= 6) return false;
+              if (detailOpens >= 20) return false;
               const tl = job.title.toLowerCase();
               if (excluded.some((k) => k && tl.includes(k))) return false;
               if (/\b(staff|principal|director|vp|manager|lead|senior|sr\.)\b/i.test(tl))

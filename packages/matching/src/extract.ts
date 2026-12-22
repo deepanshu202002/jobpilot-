@@ -85,17 +85,58 @@ const KNOWN_SKILLS = [
   'evals',
 ];
 
-const ROLE_FAMILY_RULES: Array<{ family: string; patterns: RegExp[] }> = [
+const ROLE_FAMILY_RULES: Array<{ family: string; patterns: RegExp[]; isNonTech?: boolean }> = [
+  {
+    family: 'hr_recruiting',
+    isNonTech: true,
+    patterns: [/\b(recruit(?:er|ing)|talent\s+acquisition|sourcer|hrbp|people\s+ops)\b/i],
+  },
+  {
+    family: 'marketing_pr',
+    isNonTech: true,
+    patterns: [
+      /\b(marketing|public\s+relations|demand\s+gen|communications|brand\s+manager|designer\s+advocate|evangelist)\b/i,
+    ],
+  },
+  {
+    family: 'finance_tax',
+    isNonTech: true,
+    patterns: [/\b(tax\s+data|tax\s+manager|accountant|accounting|controller|treasury|auditor)\b/i],
+  },
+  {
+    family: 'ops_strategy',
+    isNonTech: true,
+    patterns: [
+      /\b(strategy\s*&\s*operations|business\s+operations|workplace\s+manager|chief\s+of\s+staff|customer\s+success)\b/i,
+    ],
+  },
+  {
+    family: 'support_sales',
+    isNonTech: true,
+    patterns: [
+      /\b(customer\s+support|service\s+desk|technical\s+support|helpdesk|sales|account\s+executive|business\s+development|bdr|sdr|deployment\s+strategist|pre-?sales)\b/i,
+    ],
+  },
+  {
+    family: 'design',
+    isNonTech: true,
+    patterns: [/\b(product\s+designer|ux\s+designer|ui\/ux|graphic\s+design|visual\s+design)\b/i],
+  },
+  {
+    family: 'solutions_arch',
+    isNonTech: true,
+    patterns: [/\b(solutions\s+architect|enterprise\s+architect|field\s+architect)\b/i],
+  },
   {
     family: 'ai_ml',
     patterns: [
-      /\b(ai|ml|machine\s+learning|deep\s+learning|gen\s*ai|generative\s+ai|llm|nlp|computer\s+vision|agentic|rag|mlops|applied\s+ai|ai\/ml)\b/i,
+      /\b(ai|ml|machine\s+learning|deep\s+learning|gen\s*ai|generative\s+ai|llm|nlp|computer\s+vision|agentic|rag|mlops|applied\s+ai|applied\s+scientist|ai\/ml)\b/i,
     ],
   },
   {
     family: 'data',
     patterns: [
-      /\b(data\s+scien|data\s+analy|business\s+analy|data\s+engineer|analytics\s+engineer|bi\s+engineer)\b/i,
+      /\b(data\s+scien|data\s+analy|business\s+analy|data\s+engineer|analytics\s+engineer|bi\s+engineer|engineer\s+data)\b/i,
     ],
   },
   {
@@ -125,12 +166,6 @@ const ROLE_FAMILY_RULES: Array<{ family: string; patterns: RegExp[] }> = [
   {
     family: 'qa_test',
     patterns: [/\b(qa\s+|quality\s+assurance|sdet|test\s+engineer|automation\s+tester)\b/i],
-  },
-  {
-    family: 'support_sales',
-    patterns: [
-      /\b(customer\s+support|service\s+desk|technical\s+support|helpdesk|sales|account\s+executive|business\s+development|bdr|sdr|deployment\s+strategist|pre-?sales)\b/i,
-    ],
   },
   {
     family: 'mobile',
@@ -201,6 +236,7 @@ export function extractYearsDeterministic(
 
   // Filter out company-history boilerplate like "10+ years in business" / "over 15 years of innovation"
   const candidates: Array<{ min: number; max: number | null; snippet: string }> = [];
+  const coveredSpans: Array<[number, number]> = [];
 
   // Pattern A: ranges like "0-2 years", "3 - 5 yrs", "2 to 4 years of experience", "2–5 years"
   const rangeRe =
@@ -220,6 +256,7 @@ export function extractYearsDeterministic(
         fullText.length < 400
       ) {
         candidates.push({ min: a, max: b, snippet });
+        coveredSpans.push([idx, idx + m[0].length]);
       }
     }
   }
@@ -233,6 +270,7 @@ export function extractYearsDeterministic(
     const plus = m[3] ?? '';
     const tail = m[4] ?? '';
     const idx = m.index ?? 0;
+    if (coveredSpans.some(([s, e]) => idx >= s && idx < e) && !prefix) continue;
     const snippet = findSentenceEvidence(fullText, idx, m[0].length);
     if (!prefix && !plus && !/\b(?:experience|exp)\b/i.test(tail)) continue;
     if (
@@ -272,9 +310,27 @@ export function extractYearsDeterministic(
     };
   }
 
-  // Prefer the most specific explicit requirement (highest conservative min when range/minimums listed,
-  // or lowest required threshold among mandatory qualifications)
-  candidates.sort((a, b) => a.min - b.min);
+  // Prefer authoritative overall-experience requirement when present alongside minor skill bullets
+  candidates.sort((a, b) => {
+    const aAuth = /\b(minimum|at\s+least|min\.?|overall|professional|industry|qualifications?|required)\b/i.test(
+      a.snippet,
+    )
+      ? 1
+      : 0;
+    const bAuth = /\b(minimum|at\s+least|min\.?|overall|professional|industry|qualifications?|required)\b/i.test(
+      b.snippet,
+    )
+      ? 1
+      : 0;
+    if (aAuth !== bAuth) return bAuth - aAuth;
+    // If title explicitly indicates senior/staff/lead/manager/director, keep highest required year bar
+    if (
+      /\b(senior|sr\.?|staff|principal|lead|manager|director|architect|vp|phd)\b/i.test(title)
+    ) {
+      return b.min - a.min;
+    }
+    return a.min - b.min;
+  });
   const picked = candidates[0]!;
   if (picked.min === 0) freshersAllowed = true;
   if (picked.min >= 2 && freshersAllowed === null) freshersAllowed = false;
@@ -300,11 +356,18 @@ export function extractSeniorityDeterministic(
   if (/\b(intern|internship|trainee|apprentice)\b/i.test(titleLower)) {
     return { seniority: 'intern', evidence: `Title: "${title}"` };
   }
-  if (/\b(vp|vice\s+president|chief|cto|ceo|cio|cpo|head\s+of)\b/i.test(titleLower)) {
+  if (
+    /\b(vp|vice\s+president|chief|cto|ceo|cio|cpo|cmo|cfo|head\s+of|engineering\s+head)\b/i.test(
+      titleLower,
+    ) ||
+    /\bhead\s*[,:-]/i.test(titleLower)
+  ) {
     return { seniority: 'executive', evidence: `Title: "${title}"` };
   }
   if (
-    /\b(engineering\s+manager|manager|director)\b/i.test(titleLower) &&
+    /\b(engineering\s+manager|associate\s+director|senior\s+manager|sr\.?\s*manager|director|\bmanager\b)\b/i.test(
+      titleLower,
+    ) &&
     !/\b(product\s+manager|associate\s+product)\b/i.test(titleLower)
   ) {
     return { seniority: 'manager', evidence: `Title: "${title}"` };
@@ -316,14 +379,25 @@ export function extractSeniorityDeterministic(
     return { seniority: 'mid', evidence: `Title: "${title}"` };
   }
   if (
-    /\b(principal|staff|distinguished|architect|team\s+lead|tech\s+lead|\blead\b)\b/i.test(
+    /\b(principal|staff\+?|\bstaff\b|distinguished|architect|team\s+lead|tech\s+lead|\blead\b|l7|ic[56]|sde[\s-]*(?:iv|4))\b/i.test(
       titleLower,
     )
   ) {
     return { seniority: 'lead', evidence: `Title: "${title}"` };
   }
-  if (/\b(senior|sr\.?|sde[\s-]*(?:iii|3)|level\s*[345]|l[56])\b/i.test(titleLower)) {
+  if (
+    /\b(senior|sr\.?|sde[\s-]*(?:iii|3)|swe[\s-]*(?:iii|3)|l[56]|ic[4]|systems\s+phd|\bphd\b)\b/i.test(
+      titleLower,
+    ) ||
+    /\b(?:scientist|engineer|developer)\s+(?:iii|iv)\b/i.test(titleLower)
+  ) {
     return { seniority: 'senior', evidence: `Title: "${title}"` };
+  }
+  if (
+    /\b(?:scientist|engineer|developer|analyst)\s+ii\b/i.test(titleLower) ||
+    /\b(sde|swe)[\s-]*(?:ii|2)\b/i.test(titleLower)
+  ) {
+    return { seniority: 'mid', evidence: `Title: "${title}"` };
   }
   if (
     /\b(junior|jr\.?|associate|sde[\s-]*(?:i|1)|swe[\s-]*1|l3|graduate\s+engineer)\b/i.test(
@@ -432,10 +506,22 @@ export function extractRoleFamily(
       return { roleFamily: rule.family, evidence: `Title "${title}" -> ${rule.family}` };
     }
   }
-  const intro = cleanDescription.slice(0, 600);
-  for (const rule of ROLE_FAMILY_RULES) {
-    if (rule.patterns.some((p) => p.test(intro))) {
-      return { roleFamily: rule.family, evidence: `Description intro -> ${rule.family}` };
+  // Prefer actual role summary / responsibilities headings over company-mission intro boilerplate
+  const roleIdx = cleanDescription.search(
+    /\b(the\s+role|about\s+the\s+role|your\s+role|responsibilities|what\s+you(?:'ll|\s+will)\s+do)\b/i,
+  );
+  const roleSlice =
+    roleIdx >= 0
+      ? cleanDescription.slice(roleIdx, roleIdx + 700)
+      : cleanDescription.slice(0, 600);
+  // Check non-tech families first so company AI boilerplate cannot misclassify marketing/ops/HR roles
+  const orderedRules = [
+    ...ROLE_FAMILY_RULES.filter((r) => r.isNonTech),
+    ...ROLE_FAMILY_RULES.filter((r) => !r.isNonTech),
+  ];
+  for (const rule of orderedRules) {
+    if (rule.patterns.some((p) => p.test(roleSlice))) {
+      return { roleFamily: rule.family, evidence: `Role section -> ${rule.family}` };
     }
   }
   return { roleFamily: 'unknown', evidence: null };
@@ -660,7 +746,10 @@ export async function extractJobRequirements(
         seniority: req.seniority !== 'unknown' ? req.seniority : (d.seniority ?? 'unknown'),
         employmentType:
           req.employmentType !== 'unknown' ? req.employmentType : (d.employmentType ?? 'unknown'),
-        roleFamily: req.roleFamily !== 'unknown' ? req.roleFamily : (d.roleFamily ?? 'unknown'),
+        roleFamily:
+          req.roleFamily !== 'unknown' && !req.evidence.roleFamily?.startsWith('Role section')
+            ? req.roleFamily
+            : (d.roleFamily ?? req.roleFamily ?? 'unknown'),
         mustHaveSkills:
           req.mustHaveSkills.length > 0 ? req.mustHaveSkills : (d.mustHaveSkills ?? []),
         niceToHaveSkills:

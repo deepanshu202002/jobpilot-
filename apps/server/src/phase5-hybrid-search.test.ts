@@ -204,4 +204,85 @@ describe('Phase 5: Hybrid Web Search, Privacy Sanitizer & Company Context Reuse'
     expect(apiRes.body.webStatus).toBe('disabled_local_only');
     expect(apiRes.body.formattedText).toContain('Applied Scientist II at Swiggy');
   });
+
+  it('performs Phase 8 multi-hop web research, detects ATS, blocks SSRF redirects, and triggers JS browser fallback', async () => {
+    let browserFallbackCalled = false;
+    const mockFetch: typeof fetch = async (input) => {
+      const u = typeof input === 'string' ? input : input.toString();
+      if (u === 'https://acme.ai/careers') {
+        return new Response(
+          `<html><body><h1>Acme AI Careers</h1><a href="https://boards.greenhouse.io/acmeai">View Jobs</a></body></html>`,
+          { status: 200 },
+        );
+      }
+      if (u === 'https://acme.ai/spa-jobs') {
+        return new Response(
+          `<html><body><div id="root"></div><noscript>Enable JavaScript</noscript></body></html>`,
+          { status: 200 },
+        );
+      }
+      if (u === 'https://evil.example.com/bounce') {
+        return new Response('', {
+          status: 302,
+          headers: { location: 'http://127.0.0.1:4310/api/status' },
+        });
+      }
+      return new Response('Not found', { status: 404 });
+    };
+
+    const svc = new HybridSearchService({
+      jobs: ctx.repos.jobs,
+      profile: ctx.repos.profile,
+      contacts: ctx.repos.contacts,
+      settings: ctx.repos.settings,
+      policyGuard: ctx.policyGuard,
+      agentRepo: ctx.repos.agent,
+      fetchImpl: mockFetch,
+      resolveWebProvider: () => ({
+        id: 'mock_search',
+        requiresKey: false,
+        search: async (sanitizedQ) => {
+          expect(sanitizedQ).not.toContain('Deepanshu');
+          return [
+            {
+              title: 'Acme AI Careers',
+              url: 'https://acme.ai/careers',
+              snippet: 'Engineering roles at Acme AI.',
+            },
+            {
+              title: 'SPA Jobs',
+              url: 'https://acme.ai/spa-jobs',
+              snippet: 'Interactive board.',
+            },
+            {
+              title: 'Redirect Trap',
+              url: 'https://evil.example.com/bounce',
+              snippet: 'Trap.',
+            },
+          ];
+        },
+      }),
+      browserInspectFallback: async () => {
+        browserFallbackCalled = true;
+        return { title: 'Acme SPA Jobs', text: 'Senior AI Engineer Open' };
+      },
+    });
+
+    const out = await svc.deepResearchTopic({
+      objective: 'Research Acme AI engineering careers for Deepanshu Moorjani',
+      company: 'Acme AI',
+      maxPages: 3,
+    });
+
+    expect(out.queriesUsed.length).toBeGreaterThanOrEqual(2);
+    expect(out.detectedAts?.provider).toBe('greenhouse');
+    expect(out.detectedAts?.boardUrl).toBe('https://boards.greenhouse.io/acmeai');
+    expect(browserFallbackCalled).toBe(true);
+    expect(out.warnings.some((w) => w.includes('Blocked private/loopback URL host'))).toBe(true);
+    expect(out.untrustedWebWrapped).toContain(UNTRUSTED_DATA_START);
+    expect(ctx.repos.contacts.getCompanyByName('Acme AI')?.careersUrl).toBe(
+      'https://boards.greenhouse.io/acmeai',
+    );
+    expect(ctx.repos.agent.searchMemory('greenhouse').length).toBeGreaterThanOrEqual(1);
+  });
 });

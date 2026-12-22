@@ -302,65 +302,54 @@ describe('Phase 4: Digest Replies, Detail Cards, Low-Risk Undo & YES Code Securi
     expect(ctx.repos.profile.getProfile()?.preferences.remotePreference).toBe('any');
   });
 
-  it('issues 4-digit YES confirmation for "apply to 1", rejects agent token on /human-confirm, and executes once with human credential', async () => {
+  it('stages application proposals without confirmation codes or per-job iMessage push, removes /human-confirm, and keeps /gated/* closed', async () => {
     seedRankedJobs();
 
-    // User says "apply to 1" -> prepare_application with itemNumber=1
+    // User says "apply to 1" -> prepare_application creates pending approval record without issuing codes
     const prepRes = await request(app)
       .post('/api/agent/applications/prepare')
       .set('Authorization', `Bearer ${agentToken}`)
       .send({ itemNumber: 1, idempotencyKey: 'prep_item_1' });
     expect(prepRes.status).toBe(200);
-    expect(prepRes.body.status).toBe('pending_confirmation');
-    // Plaintext confirmation code NEVER exposed to LLM tool result
+    expect(prepRes.body.status).toBe('pending_approval');
+    expect(prepRes.body.approvalId).toBeTruthy();
     expect(prepRes.body.code).toBeUndefined();
+    expect(containsRawUuid(prepRes.body.renderedSummary)).toBe(false);
 
+    // No per-job approval_needed notification pushed to iMessage
     const notif = ctx.repos.agent
       .listDueNotifications(20)
-      .find((n) => n.eventType === 'approval_needed' && n.metadata.confirmCode === true);
-    expect(notif).toBeTruthy();
-    expect(notif!.verbatimText).toMatch(/Reply YES \d{4} within 15 minutes/i);
-    expect(containsRawUuid(notif!.verbatimText)).toBe(false);
-    const code = notif!.verbatimText.match(/Reply YES (\d{4})/i)![1]!;
+      .find((n) => n.eventType === 'approval_needed');
+    expect(notif).toBeUndefined();
 
-    // Stub actual Playwright navigation inside offline sandbox while exercising full real /human-confirm code path
-    const applySpy = vi.spyOn(ctx.applicationRunner, 'applyToJob').mockResolvedValue({
-      id: 'app_mock_1',
-      jobId: 'job_1',
-      tailoredDocumentId: null,
-      mode: 'dry_run',
-      status: 'filled',
-      submittedAt: null,
-      screenshotPath: null,
-      error: null,
-    });
+    // Legacy /human-confirm routes are completely unmounted and fall through to auth middleware (401)
+    const removedPendingHuman = await request(app)
+      .get('/api/agent/human-confirm/pending')
+      .set('Authorization', `Bearer ${humanToken}`);
+    expect(removedPendingHuman.status).toBe(401);
+    const removedPendingAgent = await request(app)
+      .get('/api/agent/human-confirm/pending')
+      .set('Authorization', `Bearer ${agentToken}`);
+    expect(removedPendingAgent.status).toBe(401);
 
-    // Security check: agent's OWN token (with read,write,gated) CANNOT confirm /human-confirm!
-    const agentTry = await request(app)
+    const removedConfirmAgent = await request(app)
       .post('/api/agent/human-confirm')
       .set('Authorization', `Bearer ${agentToken}`)
-      .send({ confirmationCode: code, channel: 'imessage' });
-    expect(agentTry.status).toBe(403);
+      .send({ confirmLatest: true, channel: 'imessage' });
+    expect(removedConfirmAgent.status).toBe(401);
+
+    // Gated submit endpoint fails closed until Phase 3 evidence verification
+    const applySpy = vi.spyOn(ctx.applicationRunner, 'applyToJob');
+    const gatedTry = await request(app)
+      .post('/api/agent/gated/submit-application')
+      .set('Authorization', `Bearer ${agentToken}`)
+      .send({ jobRef: 'job_1', idempotencyKey: 'gated_no_ev' });
+    expect(gatedTry.status).toBe(403);
     expect(applySpy).not.toHaveBeenCalled();
 
-    // Deterministic human-decision credential CAN confirm YES <code> cleanly
-    const humanRes = await request(app)
-      .post('/api/agent/human-confirm')
-      .set('Authorization', `Bearer ${humanToken}`)
-      .send({ confirmationCode: code, channel: 'imessage' });
-    expect(humanRes.status).toBe(200);
-    expect(humanRes.body.ok).toBe(true);
-    expect(humanRes.body.kind).toBe('application');
-    expect(humanRes.body.replyText).toContain('Swiggy');
-    expect(applySpy).toHaveBeenCalledTimes(1);
-
-    // Replay of the exact same YES <code> MUST fail with 403
-    const replay = await request(app)
-      .post('/api/agent/human-confirm')
-      .set('Authorization', `Bearer ${humanToken}`)
-      .send({ confirmationCode: code, channel: 'imessage' });
-    expect(replay.status).toBe(403);
-    expect(applySpy).toHaveBeenCalledTimes(1);
+    // Dashboard approvals queue remains active as the source of truth
+    const storedApproval = ctx.repos.approvals.getById(prepRes.body.approvalId);
+    expect(storedApproval?.status).toBe('pending');
   }, 60_000);
 
   it('catches hallucinated URLs, invented scores/counts, and leaked UUIDs in verifyOutgoingReply', () => {

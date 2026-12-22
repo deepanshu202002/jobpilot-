@@ -1,0 +1,30 @@
+flowchart TD
+    %% Open Instinct Agent Runtime Guard vs JobPilot Hardened MyPiGateway
+    subgraph OI["Open Instinct (IMPLEMENTED: packages/core/src/runtime.ts, approvals.ts, policy.ts)"]
+        OI_IN["InboundMessage -> AgentRuntime.handleInbound"]
+        OI_PRINC["resolvePrincipal (owner / staff / partner / family / friend / contact / stranger)"]
+        OI_WRAP["Non-owner text wrapped in untrusted tags (wrapUntrusted)"]
+        OI_PI["Pi Agent loop (tools filtered by tier, transformContext: trimContext)"]
+        OI_BEFORE["beforeToolCall -> AgentRuntime.guard() -> PolicyEngine.evaluate()"]
+        OI_DEC{Outcome}
+        OI_DENY["deny -> block + OwnerNotifier"]
+        OI_ASK["ask -> ApprovalStore 4-char token (2h TTL) + block turn"]
+        OI_ALLOW["allow / consumed approval -> execute -> AuditLog (audit.jsonl)"]
+        OI_IN --> OI_PRINC --> OI_WRAP --> OI_PI --> OI_BEFORE --> OI_DEC
+        OI_DEC -->|deny| OI_DENY
+        OI_DEC -->|ask| OI_ASK
+        OI_DEC -->|allow| OI_ALLOW
+    end
+
+    subgraph JP["JobPilot Current (packages/mypi-gateway/src/gateway.ts, hardened-extension.ts, pi-runner.ts)"]
+        JP_IN["Inkbox Webhook -> authorizeInboundEvent (HMAC + timestamp + INKBOX_PI_ALLOWED_SENDERS)"]
+        JP_CODE{Matches YES / NO + code?}
+        JP_DET["Deterministic Gateway Confirm -> POST /api/agent/human-confirm (Human token only)"]
+        JP_PI["Pi RPC subprocess (hardened-extension.ts: NO bash/fs/inkbox_* tools, startup self-check)"]
+        JP_HOOK["tool_call hook: allowedToolNames + maxToolCalls budget"]
+        JP_API["apps/server/src/routes/agent.ts (Zod validation + idempotencyKey + PolicyGuard + AuditLogger)"]
+        JP_VER["verifyOutgoingReply() strips hallucinated numbers/URLs/markdown"]
+        JP_IN --> JP_CODE
+        JP_CODE -->|Yes| JP_DET
+        JP_CODE -->|No| JP_PI --> JP_HOOK --> JP_API --> JP_VER
+    end

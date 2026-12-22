@@ -86,8 +86,11 @@ export function JobDetailPage() {
   });
 
   const feedbackMutation = useMutation({
-    mutationFn: (label: 'good_match' | 'wrong_match') =>
-      apiClient.submitJobFeedback(id, { label, reason: feedbackReason.trim() }),
+    mutationFn: ({ label, reason }: { label: 'good_match' | 'wrong_match'; reason?: string }) =>
+      apiClient.submitJobFeedback(id, {
+        label,
+        reason: reason ?? feedbackReason.trim(),
+      }),
     onSuccess: (res) => {
       setFeedbackReason('');
       void queryClient.invalidateQueries({ queryKey: ['job', id] });
@@ -95,6 +98,37 @@ export function JobDetailPage() {
         title: `Saved label: ${res.score.feedback?.label ?? 'updated'}`,
         description: 'Added to evaluation dataset.',
         variant: 'success',
+      });
+    },
+  });
+
+  const [editingSummary, setEditingSummary] = useState(false);
+  const [summaryDraft, setSummaryDraft] = useState('');
+
+  const editTailoredMutation = useMutation({
+    mutationFn: ({ docId, summary }: { docId: string; summary: string }) =>
+      apiClient.editTailoredDocument(docId, { summary }),
+    onSuccess: (res) => {
+      setEditingSummary(false);
+      void queryClient.invalidateQueries({ queryKey: ['job', id] });
+      pushToast({
+        title:
+          res.violations.length === 0
+            ? 'Summary updated & grounding verified'
+            : 'Summary saved with grounding warnings',
+        variant: res.violations.length === 0 ? 'success' : 'info',
+      });
+    },
+  });
+
+  const decideTailoredMutation = useMutation({
+    mutationFn: ({ docId, decision }: { docId: string; decision: 'accepted' | 'rejected' }) =>
+      apiClient.decideTailoredDocument(docId, decision),
+    onSuccess: (res) => {
+      void queryClient.invalidateQueries({ queryKey: ['job', id] });
+      pushToast({
+        title: `Tailored document ${res.decision}`,
+        variant: res.decision === 'accepted' ? 'success' : 'info',
       });
     },
   });
@@ -493,7 +527,7 @@ export function JobDetailPage() {
                   size="sm"
                   variant="secondary"
                   loading={feedbackMutation.isPending}
-                  onClick={() => feedbackMutation.mutate('good_match')}
+                  onClick={() => feedbackMutation.mutate({ label: 'good_match' })}
                 >
                   Mark Good Match
                 </Button>
@@ -502,7 +536,29 @@ export function JobDetailPage() {
                   size="sm"
                   variant="danger"
                   loading={feedbackMutation.isPending}
-                  onClick={() => feedbackMutation.mutate('wrong_match')}
+                  onClick={() =>
+                    feedbackMutation.mutate({ label: 'wrong_match', reason: 'too_senior' })
+                  }
+                >
+                  Too Senior
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="danger"
+                  loading={feedbackMutation.isPending}
+                  onClick={() =>
+                    feedbackMutation.mutate({ label: 'wrong_match', reason: 'wrong_field' })
+                  }
+                >
+                  Wrong Field
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="danger"
+                  loading={feedbackMutation.isPending}
+                  onClick={() => feedbackMutation.mutate({ label: 'wrong_match' })}
                 >
                   Mark Wrong Match
                 </Button>
@@ -513,6 +569,7 @@ export function JobDetailPage() {
       )}
 
       {tailoredDocument && (
+        <div id="tailored-preview" className="scroll-mt-20">
         <Card
           title="Tailored Resume & Cover Letter"
           description={`Generated ${new Date(tailoredDocument.createdAt).toLocaleString()}`}
@@ -526,10 +583,78 @@ export function JobDetailPage() {
               >
                 Grounding: {tailoredDocument.validationStatus}
               </Badge>
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                onClick={() => {
+                  setSummaryDraft(
+                    tailoredDocument.content.summary.map((s) => s.text).join('\n'),
+                  );
+                  setEditingSummary((v) => !v);
+                }}
+              >
+                {editingSummary ? 'Cancel Edit' : 'Edit Summary'}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                loading={decideTailoredMutation.isPending}
+                onClick={() =>
+                  decideTailoredMutation.mutate({
+                    docId: tailoredDocument.id,
+                    decision: 'accepted',
+                  })
+                }
+              >
+                Accept
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="danger"
+                loading={decideTailoredMutation.isPending}
+                onClick={() =>
+                  decideTailoredMutation.mutate({
+                    docId: tailoredDocument.id,
+                    decision: 'rejected',
+                  })
+                }
+              >
+                Reject
+              </Button>
             </div>
           }
         >
           <div className="space-y-5">
+            {editingSummary && (
+              <div className="space-y-2 rounded-sm border border-border bg-surface-muted/40 p-3">
+                <label className="block text-xs font-medium text-fg">
+                  Edit Tailored Summary (re-checked by grounding validator)
+                </label>
+                <textarea
+                  rows={3}
+                  value={summaryDraft}
+                  onChange={(e) => setSummaryDraft(e.target.value)}
+                  className="w-full rounded-sm border border-border bg-surface px-3 py-2 text-xs text-fg"
+                />
+                <div className="flex justify-end">
+                  <Button
+                    type="button"
+                    size="sm"
+                    loading={editTailoredMutation.isPending}
+                    onClick={() =>
+                      editTailoredMutation.mutate({
+                        docId: tailoredDocument.id,
+                        summary: summaryDraft,
+                      })
+                    }
+                  >
+                    Save & Re-validate
+                  </Button>
+                </div>
+              </div>
+            )}
             <DiffViewer
               original={chosenResume?.parsed ?? null}
               tailored={tailoredDocument.content}
@@ -579,15 +704,64 @@ export function JobDetailPage() {
             </div>
           </div>
         </Card>
+        </div>
       )}
 
       <WriteEmailPanel job={job} tailoredDocument={tailoredDocument} />
 
       <Card title="Job Description">
+        {(latestScore?.requirements?.mustHaveSkills?.length ?? 0) > 0 && (
+          <div className="mb-3 flex flex-wrap items-center gap-1.5 border-b border-border pb-2.5 text-xs">
+            <span className="font-medium text-fg-muted">Highlighted requirements:</span>
+            {latestScore!.requirements!.mustHaveSkills.map((sk) => {
+              const matched = (latestScore?.matchExplanation?.directMatchedSkills ?? []).some(
+                (m) => m.toLowerCase() === sk.toLowerCase(),
+              );
+              return (
+                <Badge key={sk} variant={matched ? 'success' : 'warning'}>
+                  {sk}
+                </Badge>
+              );
+            })}
+          </div>
+        )}
         <pre className="whitespace-pre-wrap font-sans text-xs leading-relaxed text-fg">
           {job.description || 'No description provided.'}
         </pre>
       </Card>
+
+      {/* Sticky quick-action bar */}
+      <div className="sticky bottom-16 z-20 flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-surface/95 px-4 py-2.5 shadow-md backdrop-blur md:bottom-4">
+        <div className="min-w-0 truncate text-xs text-fg-muted">
+          <strong className="font-semibold text-fg">{job.title}</strong> · {job.company}
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            size="sm"
+            loading={tailorMutation.isPending}
+            onClick={() => tailorMutation.mutate(locationRejected)}
+          >
+            <Sparkles className="h-3.5 w-3.5" />
+            Tailor Resume
+          </Button>
+          <Button
+            variant="secondary"
+            size="sm"
+            loading={requestApprovalMutation.isPending}
+            onClick={() => requestApprovalMutation.mutate(locationRejected)}
+          >
+            Request Approval
+          </Button>
+          <Button
+            variant="ghost"
+            size="sm"
+            loading={skipMutation.isPending}
+            onClick={() => skipMutation.mutate()}
+          >
+            Skip
+          </Button>
+        </div>
+      </div>
     </div>
   );
 }

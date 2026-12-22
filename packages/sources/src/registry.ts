@@ -101,16 +101,22 @@ export class SourceRegistry {
           }
         }
         const sourceStats = source.getLastRunStats?.();
-        telemetry[id] = sourceStats ?? {
-          siteId: id,
-          pagesVisited: 1,
-          scrollGestures: 0,
-          cardsSeen: fetched.length,
-          newJobs: newCount,
-          duplicates: dupCount,
-          browsingSeconds: Math.max(0, Math.round((Date.now() - tStart) / 1000)),
-          stopReason: 'exhausted',
-        };
+        telemetry[id] = sourceStats
+          ? {
+              ...sourceStats,
+              newJobs: newCount,
+              duplicates: sourceStats.duplicates + dupCount,
+            }
+          : {
+              siteId: id,
+              pagesVisited: 1,
+              scrollGestures: 0,
+              cardsSeen: fetched.length,
+              newJobs: newCount,
+              duplicates: dupCount,
+              browsingSeconds: Math.max(0, Math.round((Date.now() - tStart) / 1000)),
+              stopReason: 'exhausted',
+            };
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         counts[id] = 0;

@@ -203,7 +203,7 @@ export function createRequireHumanDecisionAuth(
       return;
     }
 
-    // Explicitly block agent tokens (even with 'gated' scope) from calling human-confirm
+    // Explicitly block agent tokens (even with 'gated' scope) from calling evidence-recording endpoints
     if (agentRepo.verifyToken(token)) {
       next(
         new ForbiddenError(

@@ -168,4 +168,79 @@ describe('Phase 1: Job Normalization, Validation, and Friendly Posted Dates', ()
     expect(out.jobs[0]!.status).toBe('new');
     expect(out.jobs[1]!.status).toBe('incomplete');
   });
+
+  it('reconciles SourceRegistry telemetry newJobs and duplicates with collapsed cross-source dedupe counts', async () => {
+    const reg = new SourceRegistry();
+    reg.register({
+      id: 'src-a',
+      name: 'Source A',
+      allowedHosts: ['example.com'],
+      fetchRecent: async () => [
+        {
+          source: 'src-a',
+          externalId: 'a1',
+          url: 'https://example.com/jobs/101',
+          company: 'Acme Labs',
+          title: 'Junior AI Engineer',
+          location: 'Bengaluru',
+          remote: false,
+          description: 'Entry role',
+          salaryText: null,
+          postedAt: new Date().toISOString(),
+          dedupeHash: 'h1',
+        },
+      ],
+      getLastRunStats: () => ({
+        siteId: 'src-a',
+        pagesVisited: 2,
+        scrollGestures: 5,
+        cardsSeen: 10,
+        newJobs: 1,
+        duplicates: 0,
+        browsingSeconds: 4,
+        stopReason: 'exhausted',
+      }),
+    });
+    reg.register({
+      id: 'src-b',
+      name: 'Source B',
+      allowedHosts: ['other.com'],
+      fetchRecent: async () => [
+        {
+          source: 'src-b',
+          externalId: 'b1',
+          url: 'https://other.com/jobs/101',
+          company: 'Acme Labs',
+          title: 'Junior AI Engineer',
+          location: 'Bengaluru',
+          remote: false,
+          description: 'Duplicate cross-source posting',
+          salaryText: null,
+          postedAt: new Date().toISOString(),
+          dedupeHash: 'h2',
+        },
+      ],
+      getLastRunStats: () => ({
+        siteId: 'src-b',
+        pagesVisited: 1,
+        scrollGestures: 2,
+        cardsSeen: 4,
+        newJobs: 1,
+        duplicates: 0,
+        browsingSeconds: 2,
+        stopReason: 'exhausted',
+      }),
+    });
+
+    const out = await reg.fetchEnabled(['src-a', 'src-b'], {
+      lookbackHours: 24,
+      keywords: [],
+      config: { greenhouseBoards: [], leverSites: [], ashbyBoards: [] },
+    });
+    expect(out.jobs).toHaveLength(1);
+    const totalTelemetryNew = Object.values(out.telemetry).reduce((s, t) => s + t.newJobs, 0);
+    expect(totalTelemetryNew).toBe(out.jobs.length);
+    expect(out.telemetry['src-b']?.newJobs).toBe(0);
+    expect(out.telemetry['src-b']?.duplicates).toBe(1);
+  });
 });

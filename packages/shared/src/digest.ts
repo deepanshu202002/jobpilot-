@@ -32,7 +32,9 @@ export const digestSummarySchema = z.object({
   freshnessLast3Days: z.number().int().nonnegative(),
   rejectedCount: z.number().int().nonnegative(),
   topRejectionReasons: z.array(digestCountEntrySchema).default([]),
+  unverifiedCount: z.number().int().nonnegative().optional(),
   warnings: z.array(z.string()).default([]),
+  modeLabel: z.string().optional(),
 });
 export type DigestSummary = z.infer<typeof digestSummarySchema>;
 
@@ -50,6 +52,8 @@ export const digestPickItemSchema = z.object({
   postedFriendly: z.string(),
   roleFamily: z.string().default('general'),
   seniority: z.string().default('unknown'),
+  experienceText: z.string().optional(),
+  keySkills: z.array(z.string()).optional(),
 });
 export type DigestPickItem = z.infer<typeof digestPickItemSchema>;
 
@@ -141,7 +145,17 @@ function formatPickLine(pick: DigestPickItem, maxTitleLen = 36, maxCompanyLen = 
     ? 'Remote'
     : truncateClean(cleanJobFieldText(pick.location, 'location') || 'Remote', 18);
   const scorePart = pick.score !== null ? `, ${Math.round(pick.score)}` : '';
-  return `${pick.itemNumber}. ${title} - ${company}, ${loc}${scorePart}, ${pick.postedFriendly}`;
+  const senPart =
+    pick.seniority && pick.seniority !== 'unknown'
+      ? ` [${pick.seniority}]`
+      : pick.experienceText
+        ? ` [${pick.experienceText}]`
+        : '';
+  const skillsPart =
+    pick.keySkills && pick.keySkills.length > 0
+      ? ` (${pick.keySkills.slice(0, 2).join('/')})`
+      : '';
+  return `${pick.itemNumber}. ${title}${senPart} - ${company}, ${loc}${scorePart}${skillsPart}, ${pick.postedFriendly}`;
 }
 
 /**
@@ -192,12 +206,20 @@ export function renderDigestMessages(
         }.`
       : '';
 
+  const unverifiedLine =
+    (summary.unverifiedCount ?? 0) > 0
+      ? `Unverified experience (missing years/level): ${summary.unverifiedCount} held out of approvals.`
+      : '';
+
   const warningLine =
     summary.warnings.length > 0
       ? truncateClean(`Warning: ${summary.warnings.slice(0, 2).join('; ')}.`, 160)
       : '';
 
-  const summaryLines = [line1, line2, line3, line4, warningLine].filter(Boolean);
+  const modeHeader = summary.modeLabel ? truncateClean(`Mode: ${summary.modeLabel}.`, 110) : '';
+  const summaryLines = [line1, line2, line3, line4, unverifiedLine, warningLine, modeHeader].filter(
+    Boolean,
+  );
 
   const visiblePicks = picks.slice(0, topN);
   const pickLines =

@@ -329,7 +329,7 @@ export function createApp(
 
   api.get('/runs/scraper-window', (_req, res) => {
     const enabled =
-      ctx.repos.settings.get<{ enabled?: boolean }>('scraper_visible_browser')?.enabled ?? true;
+      ctx.repos.settings.get<{ enabled?: boolean }>('scraper_visible_browser')?.enabled ?? false;
     res.json({ visibleBrowser: enabled });
   });
 

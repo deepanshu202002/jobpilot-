@@ -1,0 +1,23 @@
+flowchart TD
+    %% Open Instinct Iterative Research Playbook vs JobPilot Hybrid Search & Contact Discovery
+    subgraph OI_RES["Open Instinct Research (IMPLEMENTED: skills/research/SKILL.md, core-tools.ts, net-guard.ts)"]
+        OI_SCOPE["Scope clarification (1-line goal & depth: Quick / Standard / Deep)"]
+        OI_Q["web_search (context_answers / You.com / Brave / DuckDuckGo) with 2-3 queries"]
+        OI_FETCH["web_fetch via fetchPublic() (DNS check, SSRF block RFC1918/127/169.254, <=3 redirects, 1 MiB cap)"]
+        OI_WRAP["HTML -> text wrapped in untrusted data delimiters"]
+        OI_COMP["Heavy JS / interactive fallback: desktopd / Maritime computer screenshots"]
+        OI_OUT["4-8 line phone brief + workspace/research/*.md + optional create_pdf + send_file"]
+        OI_SCOPE --> OI_Q --> OI_FETCH --> OI_WRAP --> OI_OUT
+        OI_FETCH -. "JS/viewer needed" .-> OI_COMP --> OI_OUT
+    end
+
+    subgraph JP_RES["JobPilot Research & Hybrid Search (apps/server/src/hybrid-search.ts, packages/contacts)"]
+        JP_PII["sanitizeWebSearchQuery() strips candidate name, email, phone, URLs, resume cues"]
+        JP_DB["Internal SQLite lookup (jobs, scores, companies, contacts, facts)"]
+        JP_WEB["Tavily / DuckDuckGo Search + SSRF-guarded fetch + rate limit (10/min) + TTL cache"]
+        JP_SEP["Render strictly separated sections: 'From your jobs data' vs 'From the web' + URLs"]
+        JP_TARGET["Target: Multi-hop iterative Research loop + career page ATS discovery & company dossier"]
+        JP_PII --> JP_DB --> JP_SEP
+        JP_PII --> JP_WEB --> JP_SEP
+        JP_WEB -. "Target multi-hop synthesis" .-> JP_TARGET
+    end

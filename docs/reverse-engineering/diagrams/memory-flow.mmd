@@ -1,0 +1,25 @@
+flowchart LR
+    %% Open Instinct Markdown Memory vs JobPilot Structured SQLite Facts + Hybrid Memory
+    subgraph OI_MEM["Open Instinct Memory (IMPLEMENTED: packages/core/src/memory.ts, runtime.ts)"]
+        OI_MFILE["memory/MEMORY.md (durable facts, owner editable)"]
+        OI_JFILE["memory/journal/YYYY-MM-DD.md (daily log)"]
+        OI_SESS["sessions/{key}.jsonl (kept <= 60 msgs / 240k chars / 2 images)"]
+        OI_DIGEST["MemoryStore.digest(4000 chars): 60% MEMORY.md + 25% today + 15% yesterday"]
+        OI_READ["memory_read / memory_write / journal_append tools"]
+        OI_PROMPT["Injected into systemPrompt every turn (prompt.ts)"]
+        OI_MFILE --> OI_DIGEST --> OI_PROMPT
+        OI_JFILE --> OI_DIGEST
+        OI_READ --> OI_MFILE
+        OI_READ --> OI_JFILE
+    end
+
+    subgraph JP_MEM["JobPilot Source-of-Truth + Target Hybrid Memory (packages/db, packages/rag, packages/mypi-gateway)"]
+        JP_FACTS["SQLite profile + profile_facts + profile_fact_versions (user-confirmed provenance)"]
+        JP_APPS["SQLite jobs, applications, contacts, answer_bank, suppression_list"]
+        JP_RAG["FactRetriever + EmbeddingService (packages/rag) for prompt-time retrieval"]
+        JP_PI_SESS["Pi JSONL session per thread (mypi-gateway) + agent_digests / agent_tasks"]
+        JP_TARGET["Target Additive Markdown Preferences (user-preferences & learnings) w/ confirmed-fact lock"]
+        JP_FACTS --> JP_RAG
+        JP_FACTS --> JP_TARGET
+        JP_APPS --> JP_TARGET
+    end

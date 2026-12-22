@@ -4,6 +4,8 @@ import {
   APPLICATION_STATUSES,
   APPROVAL_STATUSES,
   AUDIT_ACTORS,
+  CONNECTION_STATUSES,
+  CONNECTION_TYPES,
   CONTACT_CONFIDENCE_LEVELS,
   CONTACT_MX_STATUSES,
   CONTACT_STATUSES,
@@ -26,6 +28,19 @@ import {
   RETRIEVAL_STRATEGIES,
   RUN_STATUSES,
   RUN_TRIGGERS,
+  type SCHEDULED_TASK_KINDS,
+  type TAKEOVER_REASONS,
+  type TAKEOVER_STATUSES,
+  CREDENTIAL_AUTH_TYPES,
+  CREDENTIAL_LOGIN_OUTCOMES,
+  GOOGLE_SESSION_POLICIES,
+  PERMISSION_CAPABILITIES,
+  PERMISSION_DECISION_OUTCOMES,
+  PERMISSION_RULE_STATUSES,
+  SKIP_REASON_TAGS,
+  TRUST_ACTIONS,
+  TRUST_PROFILES,
+  AGENT_MEMORY_KINDS,
   AGENT_NOTIFICATION_TYPES,
   AGENT_TASK_KINDS,
   AGENT_TASK_STATUSES,
@@ -282,6 +297,12 @@ export const providerUsageSchema = z.object({
 export type ProviderUsage = z.infer<typeof providerUsageSchema>;
 
 // Profile & Preferences
+export const trustProfileSchema = z.enum(TRUST_PROFILES);
+export type TrustProfile = z.infer<typeof trustProfileSchema>;
+
+export const trustActionSchema = z.enum(TRUST_ACTIONS);
+export type TrustAction = z.infer<typeof trustActionSchema>;
+
 export const profilePreferencesSchema = z.object({
   targetRoles: z.array(z.string()).default([]),
   roleResumeMap: z.record(z.string(), z.string()).default({}),
@@ -324,9 +345,12 @@ export const profilePreferencesSchema = z.object({
   mailFollowUpWaitDays: z.number().int().min(1).max(30).optional(),
   scheduleCron: z.string().default('interval:45m'),
   approvalExpiryHours: z.number().int().min(1).max(168).default(48),
+  trustProfile: trustProfileSchema.default('guarded').optional(),
+  googleSessionPolicy: z.enum(GOOGLE_SESSION_POLICIES).default('keep_session').optional(),
   liveMode: z.boolean().default(false),
   autoApplyEnabled: z.boolean().default(false),
   autoApplyMinScore: z.number().int().min(50).max(100).default(85),
+  applyHoldSeconds: z.number().int().min(0).max(60).default(15).optional(),
   localOnlyMode: z.boolean().default(false),
   enabledSources: z
     .array(z.string())
@@ -588,6 +612,16 @@ export const gateResultSchema = z.object({
   reason: z.string().nullable().default(null),
   evidence: z.string().nullable().default(null),
   unknownWarnings: z.array(z.string()).default([]),
+  failedGates: z
+    .array(
+      z.object({
+        gateName: z.string(),
+        reason: z.string(),
+        evidence: z.string().nullable().default(null),
+      }),
+    )
+    .optional(),
+  nonBypassableFailed: z.boolean().optional(),
 });
 export type GateResult = z.infer<typeof gateResultSchema>;
 
@@ -1170,6 +1204,22 @@ export interface AgentServiceTokenRecord {
   createdAt: string;
 }
 
+export const agentTaskBudgetSchema = z.object({
+  maxSteps: z.number().int().min(1).max(200).optional(),
+  maxToolCalls: z.number().int().min(1).max(500).optional(),
+  maxTokens: z.number().int().min(1000).optional(),
+  maxWallMs: z.number().int().min(1000).optional(),
+});
+export type AgentTaskBudget = z.infer<typeof agentTaskBudgetSchema>;
+
+export const agentTaskUsageSchema = z.object({
+  toolCalls: z.number().int().min(0).default(0),
+  tokens: z.number().int().min(0).default(0),
+  wallMs: z.number().int().min(0).default(0),
+  resumes: z.number().int().min(0).default(0),
+});
+export type AgentTaskUsage = z.infer<typeof agentTaskUsageSchema>;
+
 export interface AgentTaskRecord {
   id: string;
   kind: AgentTaskKind;
@@ -1177,6 +1227,14 @@ export interface AgentTaskRecord {
   runId: string | null;
   jobId: string | null;
   idempotencyKey: string | null;
+  goalText: string | null;
+  conversationKey: string | null;
+  stepIndex: number;
+  cursor: Record<string, unknown> | null;
+  blockedReason: string | null;
+  checkpointedAt: string | null;
+  budget: AgentTaskBudget | null;
+  usage: AgentTaskUsage | null;
   progress: Record<string, unknown>;
   resultSummary: Record<string, unknown> | null;
   error: string | null;
@@ -1198,6 +1256,83 @@ export interface AgentNotificationRecord {
   createdAt: string;
 }
 
+export const connectionTypeSchema = z.enum(CONNECTION_TYPES);
+export type ConnectionType = z.infer<typeof connectionTypeSchema>;
+
+export const connectionStatusSchema = z.enum(CONNECTION_STATUSES);
+export type ConnectionStatus = z.infer<typeof connectionStatusSchema>;
+
+export interface AccountConnectionRecord {
+  provider: string;
+  connectionType: ConnectionType;
+  status: ConnectionStatus;
+  accountLabel: string | null;
+  scopes: string[];
+  pendingAuthUrl: string | null;
+  pendingTaskIds: string[];
+  lastCheckedAt: string | null;
+  lastError: string | null;
+  expiresAt: string | null;
+  metadata: Record<string, unknown>;
+  updatedAt: string;
+}
+
+export const agentMemoryKindSchema = z.enum(AGENT_MEMORY_KINDS);
+export type AgentMemoryKind = z.infer<typeof agentMemoryKindSchema>;
+
+export const agentMemoryInputSchema = z.object({
+  kind: agentMemoryKindSchema,
+  memoryKey: z.string().min(1).max(120),
+  summary: z.string().min(1).max(1200),
+  source: z.enum(['user', 'agent_observed', 'untrusted_external']).default('user'),
+  untrusted: z.boolean().default(false),
+});
+
+export type ScheduledTaskKind = (typeof SCHEDULED_TASK_KINDS)[number];
+
+export interface ScheduledAgentTaskRecord {
+  id: string;
+  name: string;
+  kind: ScheduledTaskKind;
+  prompt: string;
+  cron: string | null;
+  tz: string;
+  nextRunAt: string | null;
+  lastRunAt: string | null;
+  enabled: boolean;
+  oneShot: boolean;
+  quietStartHour: number | null;
+  quietEndHour: number | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AgentMemoryRecord {
+  id: string;
+  kind: AgentMemoryKind;
+  memoryKey: string;
+  summary: string;
+  source: 'user' | 'agent_observed' | 'untrusted_external';
+  untrusted: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TakeoverSessionRecord {
+  id: string;
+  provider: string;
+  taskId: string | null;
+  jobId: string | null;
+  reason: (typeof TAKEOVER_REASONS)[number];
+  targetUrl: string;
+  status: (typeof TAKEOVER_STATUSES)[number];
+  detail: string;
+  screenshotPath: string | null;
+  createdAt: string;
+  updatedAt: string;
+  resolvedAt: string | null;
+}
+
 export const compactJobSummarySchema = z.object({
   shortRef: z.string(),
   id: z.string(),
@@ -1211,3 +1346,367 @@ export const compactJobSummarySchema = z.object({
   status: jobStatusSchema,
 });
 export type CompactJobSummary = z.infer<typeof compactJobSummarySchema>;
+
+export const credentialAuthTypeSchema = z.enum(CREDENTIAL_AUTH_TYPES);
+export type CredentialAuthType = z.infer<typeof credentialAuthTypeSchema>;
+
+export const credentialLoginOutcomeSchema = z.enum(CREDENTIAL_LOGIN_OUTCOMES);
+export type CredentialLoginOutcome = z.infer<typeof credentialLoginOutcomeSchema>;
+
+export const googleSessionPolicySchema = z.enum(GOOGLE_SESSION_POLICIES);
+export type GoogleSessionPolicy = z.infer<typeof googleSessionPolicySchema>;
+
+export const googleAccountInputSchema = z.object({
+  email: z.string().trim().email().max(240),
+  password: z.string().min(1).max(500).optional(),
+});
+export type GoogleAccountInput = z.infer<typeof googleAccountInputSchema>;
+
+export interface GoogleAccountSummary {
+  saved: boolean;
+  emailMasked: string | null;
+  hasPassword: boolean;
+  lastUsedAt: string | null;
+  lastLoginStatus: CredentialLoginOutcome | null;
+  updatedAt: string | null;
+}
+
+export const siteCredentialInputSchema = z.object({
+  siteKey: z
+    .string()
+    .trim()
+    .min(1)
+    .max(64)
+    .regex(/^[a-z0-9][a-z0-9._-]{0,63}$/i),
+  label: z.string().trim().min(1).max(120),
+  domain: z.string().trim().min(3).max(200),
+  allowedDomains: z.array(z.string().trim().min(3).max(200)).max(12).default([]),
+  loginUrl: z
+    .string()
+    .trim()
+    .refine((v) => v === '' || /^https?:\/\/.+/i.test(v), 'Login URL must start with http:// or https://')
+    .default(''),
+  username: z.string().trim().min(1).max(240),
+  password: z.string().min(1).max(500).optional(),
+  authType: credentialAuthTypeSchema.default('password'),
+});
+export type SiteCredentialInput = z.infer<typeof siteCredentialInputSchema>;
+
+export interface SiteCredentialSummary {
+  id: string;
+  userId: string;
+  siteKey: string;
+  label: string;
+  domain: string;
+  allowedDomains: string[];
+  loginUrl: string;
+  usernameMasked: string;
+  hasPassword: boolean;
+  authType: CredentialAuthType;
+  hasActiveSession: boolean;
+  sessionExpiresAt: string | null;
+  lastUsedAt: string | null;
+  lastLoginStatus: CredentialLoginOutcome | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SiteLoginResult {
+  outcome: CredentialLoginOutcome;
+  siteKey: string;
+  domain: string;
+  verificationKind?:
+    | 'captcha'
+    | 'otp'
+    | 'mfa'
+    | 'passkey'
+    | 'google_approval'
+    | 'consent_scope'
+    | 'browser_blocked'
+    | 'recovery'
+    | 'login'
+    | null;
+  promptNumber?: string | null;
+  requestedScopes?: string[];
+  takeoverId?: string | null;
+  sessionExpiresAt?: string | null;
+  message: string;
+}
+
+export const permissionCapabilitySchema = z.enum(PERMISSION_CAPABILITIES);
+export type PermissionCapability = z.infer<typeof permissionCapabilitySchema>;
+
+export const permissionDecisionOutcomeSchema = z.enum(PERMISSION_DECISION_OUTCOMES);
+export type PermissionDecisionOutcome = z.infer<typeof permissionDecisionOutcomeSchema>;
+
+export const permissionRuleStatusSchema = z.enum(PERMISSION_RULE_STATUSES);
+export type PermissionRuleStatus = z.infer<typeof permissionRuleStatusSchema>;
+
+export const skipReasonTagSchema = z.enum(SKIP_REASON_TAGS);
+export type SkipReasonTag = z.infer<typeof skipReasonTagSchema>;
+
+export const permissionGrantSchema = z.object({
+  mode: trustProfileSchema.default('guarded'),
+  allowedCapabilities: z
+    .array(permissionCapabilitySchema)
+    .default(['discovery', 'tailor']),
+  allowedSites: z.array(z.string().trim().min(1)).default([]),
+  dailyApplicationCap: z.number().int().min(1).max(50).default(20),
+  expiresAt: z.string().nullable().default(null),
+  paused: z.boolean().default(false),
+  updatedAt: z.string().default(() => new Date().toISOString()),
+  grantedByMessageId: z.string().nullable().default(null),
+  lastReason: z.string().nullable().default(null),
+});
+export type PermissionGrant = z.infer<typeof permissionGrantSchema>;
+
+export const permissionDecisionInputSchema = z.object({
+  jobId: z.string().min(1).optional().nullable(),
+  kind: z.string().min(1).default('application'),
+  outcome: permissionDecisionOutcomeSchema,
+  reasonTag: z.string().max(80).nullable().optional(),
+  roleFamily: z.string().max(80).default('unknown'),
+  seniority: z.string().max(40).default('unknown'),
+  score: z.number().min(0).max(100).nullable().optional(),
+  source: z.string().max(80).default('unknown'),
+  remote: z.boolean().default(false),
+  companyType: z.string().max(80).default('unknown'),
+});
+export type PermissionDecisionInput = z.input<typeof permissionDecisionInputSchema>;
+
+export interface PermissionDecisionRecord {
+  id: string;
+  jobId: string | null;
+  kind: string;
+  outcome: PermissionDecisionOutcome;
+  reasonTag: string | null;
+  roleFamily: string;
+  seniority: string;
+  score: number | null;
+  source: string;
+  remote: boolean;
+  companyType: string;
+  createdAt: string;
+}
+
+export interface AutomationRuleRecord {
+  id: string;
+  name: string;
+  description: string;
+  roleFamily: string;
+  seniority: string | null;
+  minScore: number;
+  remoteOnly: boolean;
+  source: string | null;
+  status: PermissionRuleStatus;
+  evidenceCount: number;
+  sampleJobIds: string[];
+  createdAt: string;
+  updatedAt: string;
+  decidedAt: string | null;
+}
+
+/**
+ * Formats an active PermissionGrant into a concise plain-text label for iMessage and UI.
+ */
+export function formatPermissionModeLabel(
+  grant: Pick<
+    PermissionGrant,
+    'mode' | 'paused' | 'allowedSites' | 'allowedCapabilities' | 'dailyApplicationCap' | 'expiresAt'
+  >,
+  nowMs = Date.now(),
+): string {
+  if (grant.paused) {
+    return 'paused (all automatic actions halted)';
+  }
+  if (grant.expiresAt && Number.isFinite(Date.parse(grant.expiresAt)) && Date.parse(grant.expiresAt) <= nowMs) {
+    return 'asking before every application (timed grant expired)';
+  }
+  if (grant.mode === 'guarded') {
+    return 'asking before every application';
+  }
+  const siteScope =
+    grant.allowedSites.length > 0 ? `on ${grant.allowedSites.join(', ')}` : 'on all enabled sites';
+  const emailAllowed = grant.allowedCapabilities.includes('send_application_inbox');
+  const expSuffix = grant.expiresAt
+    ? `, ends ${new Date(grant.expiresAt).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}`
+    : '';
+  const modeName = grant.mode === 'full_auto_test' ? 'full auto' : 'balanced auto-apply';
+  return `${modeName} ${siteScope} (cap ${grant.dailyApplicationCap}/day${emailAllowed ? ', email allowed' : ''}${expSuffix})`;
+}
+
+// Conversational Apply & Approval Flow (Phase 2)
+export const PROPOSAL_STATUSES = [
+  'open',
+  'approved',
+  'cancelled',
+  'executed',
+  'expired',
+] as const;
+export const proposalStatusSchema = z.enum(PROPOSAL_STATUSES);
+export type ProposalStatus = z.infer<typeof proposalStatusSchema>;
+
+export const PROPOSAL_ACTION_KINDS = [
+  'apply',
+  'tailor',
+  'send_email',
+  'send_followup',
+  'create_account',
+  'update_fact',
+  'update_resume',
+  'settings_change',
+  'standing_instruction',
+  'delete_record',
+] as const;
+export const proposalActionKindSchema = z.enum(PROPOSAL_ACTION_KINDS);
+export type ProposalActionKind = z.infer<typeof proposalActionKindSchema>;
+
+export const CONVERSATION_INTENTS = [
+  'approve',
+  'modify',
+  'skip',
+  'reject',
+  'question',
+  'details',
+  'settings_change',
+  'standing_instruction',
+  'status',
+  'pause_stop',
+  'small_talk',
+] as const;
+export const conversationIntentSchema = z.enum(CONVERSATION_INTENTS);
+export type ConversationIntent = z.infer<typeof conversationIntentSchema>;
+
+export const proposalSchema = z.object({
+  id: z.string(),
+  threadKey: z.string(),
+  approvalId: z.string().nullable(),
+  actionKind: proposalActionKindSchema,
+  jobIds: z.array(z.string()),
+  resumeId: z.string().nullable(),
+  answers: z.record(z.string()),
+  payload: z.record(z.unknown()),
+  summary: z.string(),
+  shownInMessageId: z.string().nullable(),
+  shownAt: z.string().nullable(),
+  status: proposalStatusSchema,
+  expiresAt: z.string(),
+  evidenceMessageId: z.string().nullable(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type Proposal = z.infer<typeof proposalSchema>;
+
+export const shownListItemSchema = z.object({
+  number: z.number().int().positive(),
+  jobId: z.string(),
+  title: z.string(),
+  company: z.string(),
+  proposalId: z.string().nullable().optional(),
+});
+export type ShownListItem = z.infer<typeof shownListItemSchema>;
+
+export const conversationMessageSchema = z.object({
+  id: z.string(),
+  threadKey: z.string(),
+  role: z.enum(['user', 'assistant']),
+  text: z.string(),
+  topic: z.string().nullable(),
+  proposalIds: z.array(z.string()),
+  externalMessageId: z.string().nullable(),
+  createdAt: z.string(),
+});
+export type ConversationMessage = z.infer<typeof conversationMessageSchema>;
+
+export const conversationStateSchema = z.object({
+  threadKey: z.string(),
+  activeJobIds: z.array(z.string()),
+  activeProposalIds: z.array(z.string()),
+  lastAssistantTopic: z.string().nullable(),
+  lastAssistantMessageId: z.string().nullable(),
+  lastShownItems: z.array(shownListItemSchema),
+  updatedAt: z.string(),
+});
+export type ConversationState = z.infer<typeof conversationStateSchema>;
+
+export const classifiedIntentItemSchema = z.object({
+  intent: conversationIntentSchema,
+  confidence: z.number().min(0).max(1).default(0.8),
+  references: z.array(z.string()).default([]),
+  isBareAffirmative: z.boolean().default(false),
+  reason: z.string().nullable().optional(),
+  modifyHint: z.string().nullable().optional(),
+  resumeHint: z.string().nullable().optional(),
+  questionText: z.string().nullable().optional(),
+});
+export type ClassifiedIntentItem = z.infer<typeof classifiedIntentItemSchema>;
+
+export const intentClassificationSchema = z.object({
+  intents: z.array(classifiedIntentItemSchema).min(1),
+  source: z.enum(['llm', 'fallback']),
+});
+export type IntentClassification = z.infer<typeof intentClassificationSchema>;
+
+export const referenceResolutionSchema = z.object({
+  status: z.enum(['resolved', 'clarify', 'none', 'not_approval']),
+  proposalIds: z.array(z.string()).default([]),
+  jobIds: z.array(z.string()).default([]),
+  clarifyingQuestion: z.string().nullable().default(null),
+  reason: z.string().nullable().default(null),
+});
+export type ReferenceResolution = z.infer<typeof referenceResolutionSchema>;
+
+export const inboundEvidenceMessageSchema = z.object({
+  id: z.string(),
+  threadKey: z.string(),
+  sender: z.string(),
+  channel: z.string(),
+  text: z.string(),
+  webhookVerified: z.boolean(),
+  allowlistedSender: z.boolean(),
+  sourceKind: z.enum(['webhook', 'tool', 'web', 'email']),
+  receivedAt: z.string(),
+  consumedAt: z.string().nullable(),
+  consumedForProposalId: z.string().nullable(),
+  consumedForAction: z.string().nullable(),
+});
+export type InboundEvidenceMessage = z.infer<typeof inboundEvidenceMessageSchema>;
+
+// Phase 7: Standing Instructions (Mandatory Two-Message Rule + Hard Caps)
+export const STANDING_ACTION_SCOPES = ['auto_apply', 'auto_followup', 'auto_prepare'] as const;
+export const standingActionScopeSchema = z.enum(STANDING_ACTION_SCOPES);
+export type StandingActionScope = z.infer<typeof standingActionScopeSchema>;
+
+export const STANDING_STATUSES = ['pending_confirmation', 'active', 'revoked', 'expired'] as const;
+export const standingStatusSchema = z.enum(STANDING_STATUSES);
+export type StandingStatus = z.infer<typeof standingStatusSchema>;
+
+export const STANDING_HARD_CAPS = {
+  maxDailyCap: 20,
+  minAutoApplyScore: 70,
+  maxDurationDays: 30,
+  defaultDailyCap: 10,
+  defaultAutoApplyScore: 85,
+} as const;
+
+export const standingInstructionSchema = z.object({
+  id: z.string(),
+  threadKey: z.string(),
+  label: z.string(),
+  actionScope: standingActionScopeSchema,
+  minScore: z.number().int().min(0).max(100),
+  roleFamilies: z.array(z.string()).default([]),
+  allowedSites: z.array(z.string()).default([]),
+  dailyCap: z.number().int().min(1).max(STANDING_HARD_CAPS.maxDailyCap),
+  durationDays: z.number().int().min(1).max(STANDING_HARD_CAPS.maxDurationDays).nullable(),
+  expiresAt: z.string().nullable(),
+  readBackText: z.string(),
+  status: standingStatusSchema,
+  proposalMessageId: z.string().nullable(),
+  confirmMessageId: z.string().nullable(),
+  createdAt: z.string(),
+  confirmedAt: z.string().nullable(),
+  revokedAt: z.string().nullable(),
+  revokedBy: z.string().nullable(),
+});
+export type StandingInstruction = z.infer<typeof standingInstructionSchema>;

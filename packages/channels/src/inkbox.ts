@@ -1,7 +1,7 @@
 import { Inkbox } from '@inkbox/sdk';
 import type { SecretsVault } from '@jobpilot/core';
 import type { SettingsRepository } from '@jobpilot/db';
-import { formatApprovalText, formatOutreachApprovalText } from './templates.js';
+import { formatOutreachApprovalText } from './templates.js';
 import type { ApprovalRequestPayload, Channel, OutreachApprovalPayload } from './types.js';
 
 export interface InkboxChannelConfig {
@@ -47,6 +47,7 @@ export class InkboxChannel implements Channel {
   private running = false;
   private pendingAnswerResolve: ((text: string) => void) | null = null;
   private pendingAnswerReject: ((err: Error) => void) | null = null;
+  private unansweredQuotaPausedUntil = 0;
 
   constructor(
     private readonly settingsRepo: SettingsRepository,
@@ -156,6 +157,25 @@ export class InkboxChannel implements Channel {
     return this.loadConfig() !== null;
   }
 
+  /**
+   * Inbound iMessage polling is intentionally handled solely by @jobpilot/mypi-gateway,
+   * so InkboxChannel cannot synchronously wait on a reply to askQuestion().
+   */
+  canAskQuestions(): boolean {
+    return false;
+  }
+
+  private handleInkboxSendError(err: unknown): never {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (/unanswered_message_quota_exceeded|consecutive unanswered-message limit/i.test(msg)) {
+      this.unansweredQuotaPausedUntil = Date.now() + 60 * 60_000;
+      throw new Error(
+        'iMessage notification paused: Inkbox reached its 30 consecutive unanswered-message limit. Reply once in iMessage to reset the quota.',
+      );
+    }
+    throw err instanceof Error ? err : new Error(msg);
+  }
+
   async setupIMessage(input: {
     apiKey?: string;
     agentHandle: string;
@@ -240,27 +260,6 @@ export class InkboxChannel implements Channel {
     };
   }
 
-  private recordShortCode(approvalId: string): string {
-    const state = this.settingsRepo.get<{ next?: number; map?: Record<string, string> }>(
-      'inkbox_approval_codes',
-    ) ?? { next: 1, map: {} };
-    const code = String(state.next ?? 1);
-    const map = { ...(state.map ?? {}), [code]: approvalId };
-    // Keep last 50 codes bounded
-    const keys = Object.keys(map);
-    if (keys.length > 50) {
-      for (const old of keys.slice(0, keys.length - 50)) {
-        delete map[old];
-      }
-    }
-    this.settingsRepo.set('inkbox_approval_codes', {
-      next: (state.next ?? 1) + 1,
-      latestApprovalId: approvalId,
-      map,
-    });
-    return code;
-  }
-
   /**
    * Resolves a pending interactive question (e.g. from dashboard or MyPiAgent API relay).
    */
@@ -306,8 +305,8 @@ export class InkboxChannel implements Channel {
     if (cfg.recipientEmail) {
       const msg = await identity.sendEmail({
         to: [cfg.recipientEmail],
-        subject: `[jobpilot] Approval: ${payload.job.title} at ${payload.job.company}`,
-        bodyText: `${formatApprovalText(payload)}\n\nReview in dashboard to Approve or Skip.`,
+        subject: `[jobpilot] Review: ${payload.job.title} at ${payload.job.company}`,
+        bodyText: `${payload.job.title} at ${payload.job.company} (${payload.job.location}). Open the Dashboard Approvals page to review or decide.`,
       });
       return msg.id;
     }
@@ -345,14 +344,21 @@ export class InkboxChannel implements Channel {
   async sendNotification(message: string): Promise<void> {
     const cfg = this.loadConfig();
     if (!cfg) return;
+    if (Date.now() < this.unansweredQuotaPausedUntil) {
+      return;
+    }
     const client = new Inkbox({ apiKey: cfg.apiKey });
     const identity = await client.getIdentity(cfg.agentHandle);
 
     if (cfg.recipientPhone) {
-      await identity.sendIMessage({
-        to: cfg.recipientPhone,
-        text: message,
-      });
+      try {
+        await identity.sendIMessage({
+          to: cfg.recipientPhone,
+          text: message,
+        });
+      } catch (err) {
+        this.handleInkboxSendError(err);
+      }
       return;
     }
 
@@ -370,12 +376,26 @@ export class InkboxChannel implements Channel {
     if (!cfg || !cfg.recipientPhone) {
       throw new Error('Inkbox iMessage phone number is not configured');
     }
+    if (!this.canAskQuestions()) {
+      throw new Error(
+        'InkboxChannel is outbound-only; answer missing fields via Dashboard Answer Bank or MyPiAgent chat.',
+      );
+    }
+    if (Date.now() < this.unansweredQuotaPausedUntil) {
+      throw new Error(
+        'iMessage notification paused after 30 consecutive unanswered messages. Reply in iMessage or answer on Dashboard.',
+      );
+    }
     const client = new Inkbox({ apiKey: cfg.apiKey });
     const identity = await client.getIdentity(cfg.agentHandle);
-    await identity.sendIMessage({
-      to: cfg.recipientPhone,
-      text: prompt,
-    });
+    try {
+      await identity.sendIMessage({
+        to: cfg.recipientPhone,
+        text: prompt,
+      });
+    } catch (err) {
+      this.handleInkboxSendError(err);
+    }
 
     if (!this.running) {
       await this.start();

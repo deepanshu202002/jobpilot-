@@ -5,6 +5,7 @@ import {
   type DigestPickItem,
   type DigestRecord,
   type DigestSummary,
+  formatPermissionModeLabel,
   humanizeRejectionReason,
   humanizeRoleFamily,
   renderDigestMessages,
@@ -14,6 +15,7 @@ import {
 import type {
   DigestRepository,
   JobRepository,
+  PermissionLearningRepository,
   ProfileRepository,
   RunRepository,
 } from '@jobpilot/db';
@@ -82,6 +84,7 @@ export function buildAndPersistRunDigest(params: {
     profile: ProfileRepository;
     runs: RunRepository;
     digests: DigestRepository;
+    permissions?: PermissionLearningRepository;
   };
   runId?: string | null;
   kind?: 'run' | 'daily' | 'filtered';
@@ -169,6 +172,7 @@ export function buildAndPersistRunDigest(params: {
   let aboveThreshold = 0;
   let reviewBandCount = 0;
   let rejectedCount = 0;
+  let unverifiedCount = 0;
   let freshnessToday = 0;
   let freshnessLast3Days = 0;
 
@@ -187,8 +191,15 @@ export function buildAndPersistRunDigest(params: {
   }> = [];
 
   for (const row of poolRows) {
+    if (row.status === 'unverified') {
+      unverifiedCount += 1;
+      continue;
+    }
     const sc = row.latestScore?.score ?? null;
-    const gatePassed = row.status !== 'rejected_gate' && row.latestScore?.gate?.passed !== false;
+    const gatePassed =
+      row.status !== 'rejected_gate' &&
+      row.status !== 'incomplete' &&
+      row.latestScore?.gate?.passed !== false;
     const decision = row.latestScore?.subScores?.decision;
 
     const isApply =
@@ -307,6 +318,12 @@ export function buildAndPersistRunDigest(params: {
     ),
     roleFamily: entry.roleFamily,
     seniority: entry.seniority,
+    experienceText:
+      entry.row.latestScore?.requirements?.minYears !== null &&
+      entry.row.latestScore?.requirements?.minYears !== undefined
+        ? `${entry.row.latestScore.requirements.minYears}+ yrs`
+        : undefined,
+    keySkills: entry.row.latestScore?.matchExplanation?.directMatchedSkills?.slice(0, 3),
   }));
 
   const summary: DigestSummary = {
@@ -327,8 +344,12 @@ export function buildAndPersistRunDigest(params: {
     freshnessToday,
     freshnessLast3Days,
     rejectedCount,
+    unverifiedCount,
     topRejectionReasons: toSortedCounts(reasonMap).slice(0, 2),
     warnings,
+    modeLabel: params.repos.permissions
+      ? formatPermissionModeLabel(params.repos.permissions.getActiveGrant(nowMs).effectiveGrant, nowMs)
+      : undefined,
   };
 
   const messages = renderDigestMessages(summary, items, {

@@ -476,6 +476,14 @@ export const agentTasks = sqliteTable(
     runId: text('run_id'),
     jobId: text('job_id'),
     idempotencyKey: text('idempotency_key'),
+    goalText: text('goal_text'),
+    conversationKey: text('conversation_key'),
+    stepIndex: integer('step_index').notNull().default(0),
+    cursorJson: text('cursor_json'),
+    blockedReason: text('blocked_reason'),
+    checkpointedAt: text('checkpointed_at'),
+    budgetJson: text('budget_json'),
+    usageJson: text('usage_json'),
     progressJson: text('progress_json').notNull().default('{}'),
     resultSummaryJson: text('result_summary_json'),
     error: text('error'),
@@ -526,6 +534,79 @@ export const agentDigests = sqliteTable(
   ],
 );
 
+export const accountConnections = sqliteTable('account_connections', {
+  provider: text('provider').primaryKey(),
+  connectionType: text('connection_type').notNull(),
+  status: text('status').notNull().default('not_connected'),
+  accountLabel: text('account_label'),
+  scopesJson: text('scopes_json').notNull().default('[]'),
+  pendingAuthUrl: text('pending_auth_url'),
+  pendingTaskIdsJson: text('pending_task_ids_json').notNull().default('[]'),
+  lastCheckedAt: text('last_checked_at'),
+  lastError: text('last_error'),
+  expiresAt: text('expires_at'),
+  metadataJson: text('metadata_json').notNull().default('{}'),
+  updatedAt: text('updated_at').notNull(),
+});
+
+export const takeoverSessions = sqliteTable(
+  'takeover_sessions',
+  {
+    id: text('id').primaryKey(),
+    provider: text('provider').notNull(),
+    taskId: text('task_id'),
+    jobId: text('job_id'),
+    reason: text('reason').notNull(),
+    targetUrl: text('target_url').notNull(),
+    status: text('status').notNull().default('waiting_for_human'),
+    detail: text('detail').notNull().default(''),
+    screenshotPath: text('screenshot_path'),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+    resolvedAt: text('resolved_at'),
+  },
+  (table) => [index('takeover_sessions_status_idx').on(table.status, table.updatedAt)],
+);
+
+export const agentMemory = sqliteTable(
+  'agent_memory',
+  {
+    id: text('id').primaryKey(),
+    kind: text('kind').notNull(),
+    memoryKey: text('memory_key').notNull(),
+    summary: text('summary').notNull(),
+    source: text('source').notNull().default('user'),
+    untrusted: integer('untrusted').notNull().default(0),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (table) => [
+    uniqueIndex('agent_memory_kind_key_unique_idx').on(table.kind, table.memoryKey),
+    index('agent_memory_updated_idx').on(table.updatedAt),
+  ],
+);
+
+export const scheduledAgentTasks = sqliteTable(
+  'scheduled_agent_tasks',
+  {
+    id: text('id').primaryKey(),
+    name: text('name').notNull(),
+    kind: text('kind').notNull().default('custom'),
+    prompt: text('prompt').notNull(),
+    cron: text('cron'),
+    tz: text('tz').notNull().default('UTC'),
+    nextRunAt: text('next_run_at'),
+    lastRunAt: text('last_run_at'),
+    enabled: integer('enabled').notNull().default(1),
+    oneShot: integer('one_shot').notNull().default(0),
+    quietStartHour: integer('quiet_start_hour'),
+    quietEndHour: integer('quiet_end_hour'),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (table) => [index('scheduled_agent_tasks_due_idx').on(table.enabled, table.nextRunAt)],
+);
+
 export const agentDigestItems = sqliteTable(
   'agent_digest_items',
   {
@@ -546,5 +627,190 @@ export const agentDigestItems = sqliteTable(
   (table) => [
     uniqueIndex('agent_digest_items_num_unique_idx').on(table.digestId, table.itemNumber),
     index('agent_digest_items_job_id_idx').on(table.jobId),
+  ],
+);
+
+export const siteCredentials = sqliteTable(
+  'site_credentials',
+  {
+    id: text('id').primaryKey(),
+    userId: text('user_id').notNull().default('owner'),
+    siteKey: text('site_key').notNull(),
+    label: text('label').notNull(),
+    domain: text('domain').notNull(),
+    allowedDomainsJson: text('allowed_domains_json').notNull().default('[]'),
+    loginUrl: text('login_url').notNull(),
+    usernameCiphertext: text('username_ciphertext').notNull(),
+    usernameMasked: text('username_masked').notNull(),
+    passwordCiphertext: text('password_ciphertext'),
+    authType: text('auth_type').notNull().default('password'),
+    lastUsedAt: text('last_used_at'),
+    lastLoginStatus: text('last_login_status'),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (table) => [
+    uniqueIndex('site_credentials_user_site_unique_idx').on(table.userId, table.siteKey),
+    index('site_credentials_user_domain_idx').on(table.userId, table.domain),
+  ],
+);
+
+export const encryptedBrowserSessions = sqliteTable(
+  'encrypted_browser_sessions',
+  {
+    id: text('id').primaryKey(),
+    userId: text('user_id').notNull().default('owner'),
+    siteKey: text('site_key').notNull(),
+    storageStateCiphertext: text('storage_state_ciphertext').notNull(),
+    expiresAt: text('expires_at').notNull(),
+    lastAccessedAt: text('last_accessed_at').notNull(),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (table) => [
+    uniqueIndex('encrypted_browser_sessions_user_site_idx').on(table.userId, table.siteKey),
+    index('encrypted_browser_sessions_expires_idx').on(table.expiresAt),
+  ],
+);
+
+export const permissionDecisions = sqliteTable(
+  'permission_decisions',
+  {
+    id: text('id').primaryKey(),
+    jobId: text('job_id'),
+    kind: text('kind').notNull().default('application'),
+    outcome: text('outcome').notNull(),
+    reasonTag: text('reason_tag'),
+    roleFamily: text('role_family').notNull().default('unknown'),
+    seniority: text('seniority').notNull().default('unknown'),
+    score: integer('score'),
+    source: text('source').notNull().default('unknown'),
+    remote: integer('remote').notNull().default(0),
+    companyType: text('company_type').notNull().default('unknown'),
+    createdAt: text('created_at').notNull(),
+  },
+  (table) => [
+    index('permission_decisions_created_idx').on(table.createdAt),
+    index('permission_decisions_role_idx').on(table.roleFamily, table.outcome),
+  ],
+);
+
+export const automationRules = sqliteTable(
+  'automation_rules',
+  {
+    id: text('id').primaryKey(),
+    name: text('name').notNull(),
+    description: text('description').notNull(),
+    roleFamily: text('role_family').notNull(),
+    seniority: text('seniority'),
+    minScore: integer('min_score').notNull().default(80),
+    remoteOnly: integer('remote_only').notNull().default(0),
+    source: text('source'),
+    status: text('status').notNull().default('proposed'),
+    evidenceCount: integer('evidence_count').notNull().default(0),
+    sampleJobIdsJson: text('sample_job_ids_json').notNull().default('[]'),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+    decidedAt: text('decided_at'),
+  },
+  (table) => [index('automation_rules_status_idx').on(table.status, table.updatedAt)],
+);
+
+export const agentProposals = sqliteTable(
+  'agent_proposals',
+  {
+    id: text('id').primaryKey(),
+    threadKey: text('thread_key').notNull(),
+    approvalId: text('approval_id'),
+    actionKind: text('action_kind').notNull(),
+    jobIdsJson: text('job_ids_json').notNull().default('[]'),
+    resumeId: text('resume_id'),
+    answersJson: text('answers_json').notNull().default('{}'),
+    payloadJson: text('payload_json').notNull().default('{}'),
+    summary: text('summary').notNull(),
+    shownInMessageId: text('shown_in_message_id'),
+    shownAt: text('shown_at'),
+    status: text('status').notNull().default('open'),
+    expiresAt: text('expires_at').notNull(),
+    evidenceMessageId: text('evidence_message_id'),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (table) => [
+    index('agent_proposals_thread_status_idx').on(table.threadKey, table.status, table.expiresAt),
+  ],
+);
+
+export const conversationMessages = sqliteTable(
+  'conversation_messages',
+  {
+    id: text('id').primaryKey(),
+    threadKey: text('thread_key').notNull(),
+    role: text('role').notNull(),
+    text: text('text').notNull(),
+    topic: text('topic'),
+    proposalIdsJson: text('proposal_ids_json').notNull().default('[]'),
+    externalMessageId: text('external_message_id'),
+    createdAt: text('created_at').notNull(),
+  },
+  (table) => [index('conversation_messages_thread_created_idx').on(table.threadKey, table.createdAt)],
+);
+
+export const conversationState = sqliteTable('conversation_state', {
+  threadKey: text('thread_key').primaryKey(),
+  activeJobIdsJson: text('active_job_ids_json').notNull().default('[]'),
+  activeProposalIdsJson: text('active_proposal_ids_json').notNull().default('[]'),
+  lastAssistantTopic: text('last_assistant_topic'),
+  lastAssistantMessageId: text('last_assistant_message_id'),
+  lastShownItemsJson: text('last_shown_items_json').notNull().default('[]'),
+  updatedAt: text('updated_at').notNull(),
+});
+
+export const inboundEvidenceMessages = sqliteTable(
+  'inbound_evidence_messages',
+  {
+    id: text('id').primaryKey(),
+    threadKey: text('thread_key').notNull(),
+    sender: text('sender').notNull(),
+    channel: text('channel').notNull().default('imessage'),
+    text: text('text').notNull(),
+    webhookVerified: integer('webhook_verified', { mode: 'boolean' }).notNull().default(true),
+    allowlistedSender: integer('allowlisted_sender', { mode: 'boolean' }).notNull().default(true),
+    sourceKind: text('source_kind').notNull().default('webhook'),
+    receivedAt: text('received_at').notNull(),
+    consumedAt: text('consumed_at'),
+    consumedForProposalId: text('consumed_for_proposal_id'),
+    consumedForAction: text('consumed_for_action'),
+  },
+  (table) => [
+    index('inbound_evidence_thread_received_idx').on(table.threadKey, table.receivedAt),
+  ],
+);
+
+export const standingInstructions = sqliteTable(
+  'standing_instructions',
+  {
+    id: text('id').primaryKey(),
+    threadKey: text('thread_key').notNull(),
+    label: text('label').notNull(),
+    actionScope: text('action_scope').notNull(),
+    minScore: integer('min_score').notNull().default(85),
+    roleFamiliesJson: text('role_families_json').notNull().default('[]'),
+    allowedSitesJson: text('allowed_sites_json').notNull().default('[]'),
+    dailyCap: integer('daily_cap').notNull().default(10),
+    durationDays: integer('duration_days'),
+    expiresAt: text('expires_at'),
+    readBackText: text('read_back_text').notNull(),
+    status: text('status').notNull().default('pending_confirmation'),
+    proposalMessageId: text('proposal_message_id'),
+    confirmMessageId: text('confirm_message_id'),
+    createdAt: text('created_at').notNull(),
+    confirmedAt: text('confirmed_at'),
+    revokedAt: text('revoked_at'),
+    revokedBy: text('revoked_by'),
+  },
+  (table) => [
+    index('standing_instructions_status_idx').on(table.status, table.createdAt),
+    index('standing_instructions_thread_idx').on(table.threadKey, table.status),
   ],
 );

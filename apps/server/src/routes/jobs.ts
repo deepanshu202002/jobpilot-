@@ -16,6 +16,7 @@ import {
   formatAtsFilename,
   renderTailoredDocumentHtml,
   resolveSafePdfPath,
+  validateTailoredContent,
 } from '@jobpilot/tailor';
 import type { ServerContext } from '../context.js';
 import { parseBody, parseQuery } from '../middleware.js';
@@ -101,8 +102,27 @@ export function createJobsAndSourcesRouter(ctx: ServerContext): Router {
 
   router.post('/jobs/:id/skip', async (req, res) => {
     const id = String(req.params.id);
+    const body = parseBody(
+      z.object({
+        reasonTag: z.string().max(80).optional(),
+      }),
+      req.body ?? {},
+    );
     const job = ctx.repos.jobs.updateStatus(id, 'skipped');
     if (!job) throw new NotFoundError('Job not found');
+
+    const latestScore = ctx.repos.jobs.getLatestScore(id);
+    ctx.repos.permissions.recordDecision({
+      jobId: job.id,
+      kind: 'job_skip',
+      outcome: 'skipped',
+      reasonTag: body.reasonTag ?? null,
+      roleFamily: latestScore?.requirements?.roleFamily ?? 'unknown',
+      seniority: latestScore?.requirements?.seniority ?? 'unknown',
+      score: latestScore?.score ?? null,
+      source: job.source,
+      remote: job.remote,
+    });
 
     ctx.eventBus.emit({
       type: 'job.updated',
@@ -114,6 +134,7 @@ export function createJobsAndSourcesRouter(ctx: ServerContext): Router {
       actor: 'user',
       action: 'job.skip',
       target: job.id,
+      payload: body.reasonTag ? { reasonTag: body.reasonTag } : undefined,
     });
 
     res.json({ job });
@@ -132,6 +153,17 @@ export function createJobsAndSourcesRouter(ctx: ServerContext): Router {
     if (!updatedScore) {
       throw new ValidationError('Score the job before adding match feedback.');
     }
+    ctx.repos.permissions.recordDecision({
+      jobId: job.id,
+      kind: 'job_feedback',
+      outcome: body.label === 'good_match' ? 'approved' : 'rejected',
+      reasonTag: body.reason?.trim() || (body.label === 'wrong_match' ? 'wrong_field' : 'good_fit'),
+      roleFamily: updatedScore.requirements?.roleFamily ?? 'unknown',
+      seniority: updatedScore.requirements?.seniority ?? 'unknown',
+      score: updatedScore.score,
+      source: job.source,
+      remote: job.remote,
+    });
     await ctx.auditLogger.log({
       actor: 'user',
       action: 'job.feedback',
@@ -220,6 +252,121 @@ export function createJobsAndSourcesRouter(ctx: ServerContext): Router {
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', `inline; filename="${filename}"`);
     res.sendFile(safePath);
+  });
+
+  router.patch('/documents/:id', async (req, res) => {
+    const id = String(req.params.id);
+    const doc = ctx.repos.jobs.getTailoredDocumentById(id);
+    if (!doc) throw new NotFoundError('Tailored document not found');
+    const job = ctx.repos.jobs.getById(doc.jobId);
+    if (!job) throw new NotFoundError('Job not found');
+
+    const body = parseBody(
+      z.object({
+        summary: z.string().min(5).max(3000).optional(),
+        summaryFactIds: z.array(z.string()).min(1).optional(),
+        coverLetterParagraphs: z
+          .array(
+            z.object({
+              text: z.string().min(1).max(3000),
+              factIds: z.array(z.string()),
+            }),
+          )
+          .optional(),
+      }),
+      req.body ?? {},
+    );
+
+    const facts = ctx.repos.profile
+      .listFacts(undefined, { confirmedOnly: true })
+      .map(({ embedding: _e, ...rest }) => rest);
+
+    const existingSummaryFactIds =
+      body.summaryFactIds && body.summaryFactIds.length > 0
+        ? body.summaryFactIds
+        : doc.content.summary[0]?.factIds && doc.content.summary[0].factIds.length > 0
+          ? doc.content.summary[0].factIds
+          : doc.factIds;
+
+    const nextContent = {
+      ...doc.content,
+      ...(body.summary !== undefined
+        ? {
+            summary: [
+              {
+                text: body.summary.trim(),
+                factIds: existingSummaryFactIds,
+              },
+            ],
+          }
+        : {}),
+      ...(body.coverLetterParagraphs !== undefined
+        ? { coverLetterParagraphs: body.coverLetterParagraphs }
+        : {}),
+    };
+
+    const validation = validateTailoredContent(nextContent, facts, {
+      company: job.company,
+      title: job.title,
+    });
+
+    const updated = ctx.repos.jobs.updateTailoredDocument(id, {
+      content: nextContent,
+      validationStatus: validation.valid ? 'passed' : 'failed',
+      violations: validation.violations,
+    });
+
+    await ctx.auditLogger.log({
+      actor: 'user',
+      action: 'tailor.edit',
+      target: id,
+      payload: {
+        jobId: job.id,
+        valid: validation.valid,
+        violationCount: validation.violations.length,
+      },
+    });
+
+    res.json({
+      tailoredDocument: updated,
+      violations: validation.violations,
+    });
+  });
+
+  router.post('/documents/:id/decide', async (req, res) => {
+    const id = String(req.params.id);
+    const doc = ctx.repos.jobs.getTailoredDocumentById(id);
+    if (!doc) throw new NotFoundError('Tailored document not found');
+    const body = parseBody(
+      z.object({ decision: z.enum(['accepted', 'rejected']) }),
+      req.body ?? {},
+    );
+    const map =
+      ctx.repos.settings.get<Record<string, 'accepted' | 'rejected'>>(
+        'tailored_document_decisions',
+      ) ?? {};
+    map[id] = body.decision;
+    ctx.repos.settings.set('tailored_document_decisions', map);
+
+    const updated =
+      body.decision === 'rejected'
+        ? ctx.repos.jobs.updateTailoredDocument(id, {
+            status: 'failed',
+            errorMessage: 'Rejected by user review',
+          })
+        : doc;
+
+    await ctx.auditLogger.log({
+      actor: 'user',
+      action: `tailor.${body.decision}`,
+      target: id,
+      payload: { jobId: doc.jobId },
+    });
+
+    res.json({
+      decision: body.decision,
+      tailoredDocument: updated,
+    });
   });
 
   router.get('/documents/:id/download', (req, res) => {
