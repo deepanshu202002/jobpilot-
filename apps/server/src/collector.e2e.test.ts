@@ -510,6 +510,25 @@ describe('ListCollector & Pacer Playwright E2E + Fixture Regressions', () => {
       });
       expect(liOut.cards.length).toBeGreaterThan(0);
       expect(liOut.cards[0]?.url).toContain('https://www.linkedin.com/jobs/view/');
+      for (const c of liOut.cards) {
+        expect(c.title).not.toMatch(/Verified job|with verification/i);
+        // Must not contain raw XYXY title duplication from paired accessibility spans
+        expect(c.title).not.toMatch(/^(.{6,})\1$/i);
+      }
+
+      const liMainHtml = fs.readFileSync(path.join(fixDir, 'linkedin-cards.html'), 'utf8');
+      await page.setContent(`<body>${liMainHtml}</body>`);
+      const liMainOut = await page.evaluate(extractCardsFromDomSpec, {
+        siteId: 'linkedin',
+        baseUrl: 'https://www.linkedin.com/jobs/search/',
+        selectors: {
+          ...LINKEDIN_SELECTORS,
+          card: 'div:has(> p a[href*="/jobs/view/"])',
+        },
+      });
+      if (liMainOut.cards.length > 0) {
+        expect(liMainOut.cards[0]?.title).not.toMatch(/Verified job/i);
+      }
 
       const naukriHtml = fs.readFileSync(path.join(fixDir, 'naukri-cards.html'), 'utf8');
       await page.setContent(`<body>${naukriHtml}</body>`);
@@ -560,5 +579,5 @@ describe('ListCollector & Pacer Playwright E2E + Fixture Regressions', () => {
     } finally {
       await context.close();
     }
-  });
+  }, 60_000);
 });

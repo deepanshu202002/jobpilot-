@@ -1,5 +1,11 @@
 import { type PolicyGuard } from '@jobpilot/core';
-import { canonicalizeUrl, computeDedupeHash } from '../normalize.js';
+import {
+  canonicalizeUrl,
+  cleanJobFieldText,
+  computeDedupeHash,
+  parseSourcePostedDate,
+  validateJobForMessage,
+} from '../normalize.js';
 import type { JobSource, NormalizedJob, SourceFetchOptions } from '../types.js';
 import { type BrowserJobScraper, randomHumanDelayMs } from './browser-types.js';
 
@@ -59,19 +65,31 @@ export class CompanyCareersSource implements JobSource {
       for (let idx = 0; idx < chosen.length; idx++) {
         const c = chosen[idx]!;
         const cleanUrl = canonicalizeUrl(c.url);
-        const company = c.company || defaultCompany;
+        const company = cleanJobFieldText(c.company || defaultCompany, 'company');
+        const cleanTitle = cleanJobFieldText(c.title, 'title');
+        const cleanLoc = cleanJobFieldText(c.location, 'location') || 'See posting';
+        const cleanDesc = cleanJobFieldText(c.snippet, 'snippet') || `${cleanTitle} at ${company}`;
+        const dateInfo = parseSourcePostedDate(c.snippet);
+        const validity = validateJobForMessage({
+          title: cleanTitle,
+          company,
+          url: cleanUrl,
+          postedAt: dateInfo.postedAt,
+        });
         results.push({
           source: this.id,
           externalId: `career-${idx}-${cleanUrl.slice(-24)}`,
           url: cleanUrl,
           company,
-          title: c.title,
-          location: c.location || 'See posting',
-          remote: /remote/i.test(`${c.location} ${c.title} ${c.snippet}`),
-          description: c.snippet || `${c.title} at ${company}`,
+          title: cleanTitle,
+          location: cleanLoc,
+          remote: /remote/i.test(`${cleanLoc} ${cleanTitle} ${cleanDesc}`),
+          description: cleanDesc,
           salaryText: null,
-          postedAt: new Date().toISOString(),
-          dedupeHash: computeDedupeHash(company, c.title, c.location || 'See posting', cleanUrl),
+          postedAt: dateInfo.postedAt,
+          sourcePostedText: dateInfo.sourcePostedText,
+          dedupeHash: computeDedupeHash(company, cleanTitle, cleanLoc, cleanUrl),
+          status: validity.valid ? 'new' : 'incomplete',
         });
       }
     }

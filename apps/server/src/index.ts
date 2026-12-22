@@ -6,9 +6,19 @@ import { createApp } from './app.js';
 import { createServerContext } from './context.js';
 
 export * from './app.js';
+export * from './agent-auth.js';
 export * from './auth.js';
+export * from './autonomy-eval.js';
 export * from './context.js';
 export * from './middleware.js';
+export {
+  BrowserProfileIsolationError,
+  assertDedicatedBrowserProfileDir,
+  inspectDedicatedBrowserProfile,
+  isBrowserProfileLocked,
+  type BrowserLockStatus,
+  type DedicatedBrowserInspection,
+} from '@jobpilot/apply';
 
 export async function startServer(options?: { host?: string; port?: number }) {
   const config = loadConfig();
@@ -50,6 +60,31 @@ export async function startServer(options?: { host?: string; port?: number }) {
       await ctx.approvalManager.notify(summary);
     } catch (err) {
       ctx.logger.error({ err }, 'Daily summary dispatch failed');
+    }
+  });
+
+  // Periodic Gmail reply/bounce sync (every 30m)
+  ctx.scheduler.schedule('mail-reply-sync', 'interval:30m', async () => {
+    try {
+      if (ctx.gmailClient.isConfigured()) {
+        await ctx.replyTracker.syncFromGmail(25);
+      }
+    } catch (err) {
+      ctx.logger.warn({ err }, 'Scheduled Gmail sync failed');
+    }
+  });
+
+  // Single polite follow-up draft check (every 6h; drafts only, never auto-sends)
+  ctx.scheduler.schedule('mail-follow-up-drafts', 'interval:6h', async () => {
+    try {
+      const drafts = await ctx.outreachService.generateFollowUpDrafts();
+      if (drafts.length > 0) {
+        await ctx.approvalManager.notify(
+          `Drafted ${drafts.length} polite follow-up email(s) awaiting your approval in Outreach & Mail.`,
+        );
+      }
+    } catch (err) {
+      ctx.logger.warn({ err }, 'Follow-up draft check failed');
     }
   });
 

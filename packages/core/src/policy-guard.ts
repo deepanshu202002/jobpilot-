@@ -1,4 +1,12 @@
-import { PolicyViolationError, UNTRUSTED_DATA_END, UNTRUSTED_DATA_START } from '@jobpilot/shared';
+import {
+  type PermissionCapability,
+  type PermissionGrant,
+  PolicyViolationError,
+  type TrustAction,
+  type TrustProfile,
+  UNTRUSTED_DATA_END,
+  UNTRUSTED_DATA_START,
+} from '@jobpilot/shared';
 
 const PRIVATE_IP_PATTERNS = [
   /^127\./,
@@ -163,6 +171,22 @@ export class PolicyGuard {
       throw new PolicyViolationError(`Blocked private/loopback URL host: ${hostname}`);
     }
 
+    const blockedGoogleWorkspace = [
+      'mail.google.com',
+      'drive.google.com',
+      'calendar.google.com',
+      'contacts.google.com',
+      'photos.google.com',
+      'docs.google.com',
+      'sheets.google.com',
+    ];
+    if (blockedGoogleWorkspace.some((d) => hostname === d || hostname.endsWith(`.${d}`))) {
+      throw new PolicyViolationError(
+        `Blocked Google Workspace host "${hostname}" in browser automation; Gmail and Calendar access stay API-only.`,
+        { hostname },
+      );
+    }
+
     if (allowedHosts && allowedHosts.length > 0) {
       const matched = allowedHosts.some((allowed) => {
         const norm = allowed.toLowerCase();
@@ -177,6 +201,36 @@ export class PolicyGuard {
     }
 
     return parsed;
+  }
+
+  assertAllowedPortalOrAtsUrl(rawUrl: string, portalUrl: string): URL {
+    let portalHost = '';
+    try {
+      portalHost = new URL(portalUrl).hostname.toLowerCase().replace(/^www\./, '');
+    } catch {
+      portalHost = '';
+    }
+    const allowedAtsHosts = [
+      'greenhouse.io',
+      'lever.co',
+      'ashbyhq.com',
+      'myworkdayjobs.com',
+      'workday.com',
+      'smartrecruiters.com',
+      'workable.com',
+      'icims.com',
+      'jobvite.com',
+      'bamboohr.com',
+      'recruitee.com',
+      'breezy.hr',
+      'wellfound.com',
+      'naukri.com',
+      'linkedin.com',
+      'instahyre.com',
+      'cutshort.io',
+    ];
+    const allowed = portalHost ? [portalHost, ...allowedAtsHosts] : allowedAtsHosts;
+    return this.assertAllowedUrl(rawUrl, allowed);
   }
 
   assertToolRateLimit(toolName: string, maxPerMinute: number): void {
@@ -227,6 +281,352 @@ export class PolicyGuard {
       'Live submission blocked: explicit approval or qualifying auto-apply score required',
     );
   }
+
+  assertCanSendOutreach(params: {
+    mailSendMode: 'draft' | 'send';
+    status: string;
+    approvalHash: string | null | undefined;
+    expectedApprovalHash: string;
+    suppressed: boolean;
+    companyBlocked: boolean;
+    contactType: string;
+    eligibleContactTypes: readonly string[];
+    confirmedSensitiveContact: boolean;
+    attachmentsOk: boolean;
+    attachmentError?: string;
+    duplicateSent: boolean;
+    lastSentToDomainAt: string | null;
+    domainCooldownDays: number;
+    sentTodayCount: number;
+    dailyCap: number;
+    activeHoursStart: number | null;
+    activeHoursEnd: number | null;
+    currentHour?: number;
+    body: string;
+  }): void {
+    if (params.mailSendMode !== 'send') {
+      throw new PolicyViolationError(
+        'Email sending is disabled (Draft-only mode is active in Settings).',
+      );
+    }
+    if (params.status !== 'approved') {
+      throw new PolicyViolationError(
+        `Email must be explicitly approved by the user before sending (current status: ${params.status}).`,
+      );
+    }
+    if (!params.approvalHash || params.approvalHash !== params.expectedApprovalHash) {
+      throw new PolicyViolationError(
+        'Approval is void because the message or attachments changed after approval. Re-approve before sending.',
+      );
+    }
+    if (params.suppressed) {
+      throw new PolicyViolationError('Recipient or domain is on the suppression list.');
+    }
+    if (params.companyBlocked) {
+      throw new PolicyViolationError('Company is in your blocked companies list.');
+    }
+    const typeAllowed =
+      params.eligibleContactTypes.includes(params.contactType) ||
+      ((params.contactType === 'generic_info' || params.contactType === 'personal') &&
+        params.confirmedSensitiveContact);
+    if (!typeAllowed) {
+      throw new PolicyViolationError(
+        `Contact type "${params.contactType}" requires explicit user confirmation before sending.`,
+      );
+    }
+    if (!params.attachmentsOk) {
+      throw new PolicyViolationError(
+        params.attachmentError || 'Required attachment verification failed.',
+      );
+    }
+    if (params.duplicateSent) {
+      throw new PolicyViolationError(
+        'Duplicate outreach to this contact for the same job is blocked.',
+      );
+    }
+    if (params.lastSentToDomainAt && params.domainCooldownDays > 0) {
+      const elapsedMs = Date.now() - Date.parse(params.lastSentToDomainAt);
+      const minMs = params.domainCooldownDays * 86_400_000;
+      if (Number.isFinite(elapsedMs) && elapsedMs < minMs) {
+        const daysLeft = Math.ceil((minMs - elapsedMs) / 86_400_000);
+        throw new PolicyViolationError(
+          `Per-domain cooldown active (${params.domainCooldownDays}d interval; wait ${daysLeft} more day(s)).`,
+        );
+      }
+    }
+    const hardCap = Math.max(0, Math.min(25, params.dailyCap));
+    this.assertDailyCap('outreach', params.sentTodayCount, hardCap);
+
+    if (params.activeHoursStart !== null && params.activeHoursEnd !== null) {
+      const hour = params.currentHour ?? new Date().getHours();
+      const inWindow =
+        params.activeHoursStart <= params.activeHoursEnd
+          ? hour >= params.activeHoursStart && hour < params.activeHoursEnd
+          : hour >= params.activeHoursStart || hour < params.activeHoursEnd;
+      if (!inWindow) {
+        throw new PolicyViolationError(
+          `Outside configured active sending hours (${params.activeHoursStart}:00-${params.activeHoursEnd}:00).`,
+        );
+      }
+    }
+
+    if (
+      /<img\b|display\s*:\s*none|visibility\s*:\s*hidden|[\u200B-\u200D\uFEFF]/i.test(
+        params.body,
+      ) ||
+      /https?:\/\/(?:bit\.ly|tinyurl\.com|t\.co|goo\.gl|ow\.ly)\//i.test(params.body)
+    ) {
+      throw new PolicyViolationError(
+        'Email body contains disallowed tracking pixels, hidden text, or link shorteners.',
+      );
+    }
+
+    this.assertToolRateLimit('mail.send', 5);
+  }
+
+  evaluateTrustAction(
+    profile: TrustProfile,
+    action: TrustAction,
+    ctx: TrustPolicyContext = {},
+  ): TrustPolicyDecision {
+    return evaluateTrustPolicy(profile, action, ctx);
+  }
+}
+
+export interface TrustPolicyContext {
+  score?: number;
+  applyThreshold?: number;
+  verifiedAts?: boolean;
+  liveMode?: boolean;
+  capRemaining?: boolean;
+  untrustedTrigger?: boolean;
+  site?: string;
+  grant?: PermissionGrant | null;
+  nowMs?: number;
+}
+
+export interface TrustPolicyDecision {
+  decision: 'auto' | 'ask' | 'takeover';
+  reason: string;
+  effectiveMode?: TrustProfile;
+  expired?: boolean;
+}
+
+const ACTION_TO_CAPABILITY: Partial<Record<TrustAction, PermissionCapability>> = {
+  discovery: 'discovery',
+  tailor: 'tailor',
+  apply_verified_ats: 'apply_verified_ats',
+  send_application_inbox: 'send_application_inbox',
+};
+
+export function resolveEffectivePermissionMode(
+  fallbackProfile: TrustProfile,
+  grant?: PermissionGrant | null,
+  nowMs = Date.now(),
+): { mode: TrustProfile; expired: boolean; paused: boolean } {
+  if (!grant) {
+    return { mode: fallbackProfile, expired: false, paused: false };
+  }
+  if (grant.paused) {
+    return { mode: 'guarded', expired: false, paused: true };
+  }
+  if (grant.expiresAt) {
+    const expMs = Date.parse(grant.expiresAt);
+    if (Number.isFinite(expMs) && expMs <= nowMs) {
+      return { mode: 'guarded', expired: true, paused: false };
+    }
+  }
+  return { mode: grant.mode, expired: false, paused: false };
+}
+
+const HIGH_RISK_ACTIONS: ReadonlySet<TrustAction> = new Set([
+  'apply_verified_ats',
+  'apply_unknown_portal',
+  'send_application_inbox',
+  'send_sensitive_contact',
+  'calendar_write',
+  'calendar_external_invite',
+  'profile_fact_change',
+  'settings_or_delete',
+]);
+
+export function evaluateTrustPolicy(
+  profile: TrustProfile,
+  action: TrustAction,
+  ctx: TrustPolicyContext = {},
+): TrustPolicyDecision {
+  const { mode: effectiveMode, expired, paused } = resolveEffectivePermissionMode(
+    profile,
+    ctx.grant,
+    ctx.nowMs,
+  );
+
+  // Immutable safety invariants across ALL trust profiles & grants:
+  if (action === 'captcha_otp_login' || action === 'apply_unknown_portal') {
+    return {
+      decision: 'takeover',
+      effectiveMode,
+      expired,
+      reason: `${action} always requires assisted human takeover regardless of trust profile.`,
+    };
+  }
+  if (action === 'profile_fact_change' || action === 'settings_or_delete') {
+    return {
+      decision: 'ask',
+      effectiveMode,
+      expired,
+      reason: `${action} always requires explicit human confirmation.`,
+    };
+  }
+  if (ctx.untrustedTrigger && HIGH_RISK_ACTIONS.has(action)) {
+    return {
+      decision: 'ask',
+      effectiveMode,
+      expired,
+      reason: `High-impact action "${action}" was triggered from untrusted external content and requires human confirmation.`,
+    };
+  }
+
+  // Low-risk / read / draft actions allowed cleanly unless explicitly paused:
+  if (
+    action === 'discovery' ||
+    action === 'memory_write' ||
+    action === 'tailor' ||
+    action === 'draft_email'
+  ) {
+    if (paused && action === 'discovery') {
+      return {
+        decision: 'ask',
+        effectiveMode,
+        expired,
+        reason: 'Assistant mode is paused; confirmation required before starting discovery.',
+      };
+    }
+    return {
+      decision: 'auto',
+      effectiveMode,
+      expired,
+      reason: `Routine action "${action}" allowed under ${effectiveMode} profile.`,
+    };
+  }
+
+  if (paused) {
+    return {
+      decision: 'ask',
+      effectiveMode: 'guarded',
+      expired,
+      reason: 'Assistant mode is paused by user command.',
+    };
+  }
+
+  if (expired) {
+    return {
+      decision: 'ask',
+      effectiveMode: 'guarded',
+      expired: true,
+      reason: 'Timed permission grant expired; reverted to guarded (ask before every action).',
+    };
+  }
+
+  if (effectiveMode === 'guarded') {
+    return {
+      decision: 'ask',
+      effectiveMode,
+      expired: false,
+      reason: `Guarded mode requires explicit YES <code> confirmation for "${action}".`,
+    };
+  }
+
+  if (ctx.grant) {
+    const reqCap = ACTION_TO_CAPABILITY[action];
+    if (reqCap && !ctx.grant.allowedCapabilities.includes(reqCap)) {
+      return {
+        decision: 'ask',
+        effectiveMode,
+        expired: false,
+        reason: `Capability "${reqCap}" is not enabled in the current permission grant.`,
+      };
+    }
+    if (ctx.grant.allowedSites.length > 0 && ctx.site) {
+      const siteLow = ctx.site.trim().toLowerCase();
+      const matched = ctx.grant.allowedSites.some((s) => {
+        const sl = s.trim().toLowerCase();
+        return siteLow === sl || siteLow.includes(sl) || sl.includes(siteLow);
+      });
+      if (!matched) {
+        return {
+          decision: 'ask',
+          effectiveMode,
+          expired: false,
+          reason: `Site "${ctx.site}" is outside the granted sites (${ctx.grant.allowedSites.join(', ')}).`,
+        };
+      }
+    }
+  }
+
+  const capOk = ctx.capRemaining ?? true;
+  if (effectiveMode === 'balanced') {
+    if (action === 'apply_verified_ats') {
+      const qualified =
+        Boolean(ctx.verifiedAts) &&
+        Boolean(ctx.liveMode) &&
+        capOk &&
+        ctx.score !== undefined &&
+        ctx.applyThreshold !== undefined &&
+        ctx.score >= ctx.applyThreshold;
+      return qualified
+        ? {
+            decision: 'auto',
+            effectiveMode,
+            expired: false,
+            reason: 'Verified ATS job meets balanced auto-apply score threshold with remaining daily cap.',
+          }
+        : {
+            decision: 'ask',
+            effectiveMode,
+            expired: false,
+            reason: 'Balanced mode requires confirmation unless live verified ATS threshold & daily cap are satisfied.',
+          };
+    }
+    if (action === 'calendar_write') {
+      return {
+        decision: 'auto',
+        effectiveMode,
+        expired: false,
+        reason: 'Balanced mode allows internal interview prep calendar holds automatically.',
+      };
+    }
+    return {
+      decision: 'ask',
+      effectiveMode,
+      expired: false,
+      reason: `Balanced mode requires human confirmation for "${action}".`,
+    };
+  }
+
+  // full_auto_test
+  if (!capOk) {
+    return {
+      decision: 'ask',
+      effectiveMode,
+      expired: false,
+      reason: `Daily cap reached; "${action}" paused cleanly.`,
+    };
+  }
+  if (action === 'apply_verified_ats' && !ctx.liveMode) {
+    return {
+      decision: 'ask',
+      effectiveMode,
+      expired: false,
+      reason: 'Live submission mode is OFF; dry-run/confirmation required.',
+    };
+  }
+  return {
+    decision: 'auto',
+    effectiveMode,
+    expired: false,
+    reason: `Allowed automatically within daily hard caps under full_auto_test.`,
+  };
 }
 
 export function sanitizeUntrustedText(raw: string): string {

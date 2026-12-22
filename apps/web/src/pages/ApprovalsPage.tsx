@@ -1,12 +1,15 @@
 import { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Check, ExternalLink, X } from 'lucide-react';
+import { Check, ExternalLink, Eye, Sparkles, X } from 'lucide-react';
 import { Link } from 'react-router-dom';
-import { APPROVAL_STATUSES, type Approval } from '@jobpilot/shared';
+import { APPROVAL_STATUSES, type Approval, type Job, type JobScore } from '@jobpilot/shared';
 import { apiClient } from '../api/client.js';
 import { Badge } from '../components/ui/Badge.js';
+import { Banner } from '../components/ui/Banner.js';
 import { Button } from '../components/ui/Button.js';
 import { Card } from '../components/ui/Card.js';
+import { Checkbox } from '../components/ui/Checkbox.js';
+import { Drawer } from '../components/ui/Drawer.js';
 import { Input } from '../components/ui/Input.js';
 import { DateTimelineFilter } from '../components/DateTimelineFilter.js';
 import {
@@ -37,6 +40,13 @@ export function ApprovalsPage() {
   const [listedTimeline, setListedTimeline] = useState<TimelineFilterValue>(EMPTY_TIMELINE_FILTER);
   const [minScore, setMinScore] = useState('');
   const [sortBy, setSortBy] = useState<'score' | 'requestedAt' | 'fetchedAt' | 'postedAt'>('score');
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [drawerItem, setDrawerItem] = useState<(Approval & { job: Job | null; score: JobScore | null }) | null>(null);
+
+  const permQuery = useQuery({
+    queryKey: ['permissions'],
+    queryFn: apiClient.getPermissions,
+  });
 
   const approvalsQuery = useQuery({
     queryKey: ['approvals'],
@@ -75,6 +85,30 @@ export function ApprovalsPage() {
     },
   });
 
+  const bulkApproveMutation = useMutation({
+    mutationFn: async (ids: string[]) => {
+      for (const id of ids) {
+        await apiClient.decideApproval(id, 'approved');
+      }
+      return ids.length;
+    },
+    onSuccess: (count) => {
+      setSelectedIds([]);
+      void queryClient.invalidateQueries({ queryKey: ['approvals'] });
+      void queryClient.invalidateQueries({ queryKey: ['jobs'] });
+      void queryClient.invalidateQueries({ queryKey: ['applications'] });
+      void queryClient.invalidateQueries({ queryKey: ['metrics'] });
+      pushToast({ title: `Approved ${count} selected application(s)`, variant: 'success' });
+    },
+    onError: (err) => {
+      pushToast({
+        title: 'Bulk approve failed',
+        description: err instanceof Error ? err.message : 'Error',
+        variant: 'danger',
+      });
+    },
+  });
+
   const bulkSkipMutation = useMutation({
     mutationFn: async (ids: string[]) => {
       for (const id of ids) {
@@ -83,10 +117,11 @@ export function ApprovalsPage() {
       return ids.length;
     },
     onSuccess: (count) => {
+      setSelectedIds([]);
       void queryClient.invalidateQueries({ queryKey: ['approvals'] });
       void queryClient.invalidateQueries({ queryKey: ['jobs'] });
       void queryClient.invalidateQueries({ queryKey: ['metrics'] });
-      pushToast({ title: `Skipped ${count} filtered approval(s)`, variant: 'info' });
+      pushToast({ title: `Skipped ${count} approval(s)`, variant: 'info' });
     },
   });
 
@@ -173,6 +208,50 @@ export function ApprovalsPage() {
           </Button>
         )}
       </div>
+
+      {permQuery.data && (
+        <Banner
+          variant={permQuery.data.effectiveGrant.paused ? 'warning' : 'info'}
+          title={permQuery.data.modeLabel}
+          actions={
+            <Link to="/permissions" className="font-medium text-accent hover:underline">
+              Manage mode & caps
+            </Link>
+          }
+        >
+          Daily cap: {permQuery.data.effectiveGrant.dailyApplicationCap}/day · Items are numbered
+          just like your iMessage digest so you can review or bulk approve cleanly.
+        </Banner>
+      )}
+
+      {selectedIds.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-accent/40 bg-accent/10 px-4 py-2.5 text-xs">
+          <span className="font-medium text-fg">
+            {selectedIds.length} approval{selectedIds.length === 1 ? '' : 's'} selected
+          </span>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              size="sm"
+              loading={bulkApproveMutation.isPending}
+              onClick={() => bulkApproveMutation.mutate(selectedIds)}
+            >
+              <Check className="h-3.5 w-3.5" />
+              Approve all selected ({selectedIds.length})
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
+              loading={bulkSkipMutation.isPending}
+              onClick={() => bulkSkipMutation.mutate(selectedIds)}
+            >
+              Skip selected
+            </Button>
+            <Button variant="ghost" size="sm" onClick={() => setSelectedIds([])}>
+              Clear
+            </Button>
+          </div>
+        </div>
+      )}
 
       <Card>
         <div className="mb-3 flex flex-wrap items-center gap-2">
@@ -456,73 +535,99 @@ export function ApprovalsPage() {
               }
             />
           ) : (
-            <div className="space-y-3">
-              {pending.map((item) => (
-                <div
-                  key={item.id}
-                  className="flex flex-wrap items-center justify-between gap-3 rounded-sm border border-border p-3"
-                >
-                  <div className="flex min-w-0 items-center gap-3">
-                    <ScoreRing score={item.score?.score} />
-                    <div className="min-w-0">
-                      {item.job ? (
+            <div className="space-y-2.5">
+              {pending.map((item, idx) => {
+                const checked = selectedIds.includes(item.id);
+                return (
+                  <div
+                    key={item.id}
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-border bg-bg p-3 transition-colors duration-fast ease-standard hover:border-accent/40"
+                  >
+                    <div className="flex min-w-0 items-center gap-3">
+                      <Checkbox
+                        aria-label={`Select item ${idx + 1}`}
+                        checked={checked}
+                        onChange={(e) =>
+                          setSelectedIds((prev) =>
+                            e.target.checked
+                              ? [...prev, item.id]
+                              : prev.filter((x) => x !== item.id),
+                          )
+                        }
+                      />
+                      <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-pill bg-surface-muted font-mono text-xs font-semibold text-fg">
+                        {idx + 1}
+                      </span>
+                      <ScoreRing score={item.score?.score} size={40} />
+                      <div className="min-w-0">
+                        {item.job ? (
+                          <Link
+                            to={`/jobs/${item.job.id}`}
+                            className="text-sm font-semibold text-fg hover:text-accent"
+                          >
+                            {item.job.title} — {item.job.company}
+                          </Link>
+                        ) : (
+                          <span className="text-sm font-semibold">Job {item.jobId}</span>
+                        )}
+                        <p className="text-xs text-fg-muted">
+                          {item.job?.location || 'Unspecified'}
+                          {item.job?.remote ? ' · Remote' : ''} · {item.job?.source ?? 'unknown'} ·
+                          Queued: {new Date(item.requestedAt).toLocaleDateString()}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => setDrawerItem(item)}
+                      >
+                        <Eye className="h-3.5 w-3.5" />
+                        Details
+                      </Button>
+                      {item.job && (
                         <Link
-                          to={`/jobs/${item.job.id}`}
-                          className="text-sm font-semibold text-fg hover:text-accent"
+                          to={`/jobs/${item.job.id}#tailored-preview`}
+                          className="inline-flex h-8 items-center gap-1 rounded-sm border border-border bg-surface px-2.5 text-xs font-medium text-fg hover:bg-surface-muted"
                         >
-                          {item.job.title} — {item.job.company}
+                          <Sparkles className="h-3 w-3 text-accent" />
+                          Edit
                         </Link>
-                      ) : (
-                        <span className="text-sm font-semibold">Job {item.jobId}</span>
                       )}
-                      <p className="text-xs text-fg-muted">
-                        {item.job?.location || 'Unspecified'}
-                        {item.job?.remote ? ' · Remote' : ''} · {item.job?.source ?? 'unknown'} ·
-                        Listed:{' '}
-                        {item.job?.postedAt
-                          ? new Date(item.job.postedAt).toLocaleDateString()
-                          : 'Unknown'}{' '}
-                        · Found:{' '}
-                        {item.job?.fetchedAt
-                          ? new Date(item.job.fetchedAt).toLocaleDateString()
-                          : new Date(item.requestedAt).toLocaleDateString()}{' '}
-                        · Queued: {new Date(item.requestedAt).toLocaleDateString()}
-                      </p>
+                      {item.job && (
+                        <a
+                          href={item.job.url}
+                          target="_blank"
+                          rel="noreferrer"
+                          aria-label="Open job link"
+                          className="rounded p-1.5 text-fg-muted hover:bg-surface-muted"
+                        >
+                          <ExternalLink className="h-4 w-4" />
+                        </a>
+                      )}
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        loading={decideMutation.isPending}
+                        onClick={() => decideMutation.mutate({ id: item.id, decision: 'skipped' })}
+                      >
+                        <X className="h-3.5 w-3.5" />
+                        Skip
+                      </Button>
+                      <Button
+                        size="sm"
+                        loading={decideMutation.isPending}
+                        onClick={() => decideMutation.mutate({ id: item.id, decision: 'approved' })}
+                      >
+                        <Check className="h-3.5 w-3.5" />
+                        Approve
+                      </Button>
                     </div>
                   </div>
-
-                  <div className="flex items-center gap-2">
-                    {item.job && (
-                      <a
-                        href={item.job.url}
-                        target="_blank"
-                        rel="noreferrer"
-                        aria-label="Open job link"
-                        className="rounded p-1.5 text-fg-muted hover:bg-surface-muted"
-                      >
-                        <ExternalLink className="h-4 w-4" />
-                      </a>
-                    )}
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      loading={decideMutation.isPending}
-                      onClick={() => decideMutation.mutate({ id: item.id, decision: 'skipped' })}
-                    >
-                      <X className="h-3.5 w-3.5" />
-                      Skip
-                    </Button>
-                    <Button
-                      size="sm"
-                      loading={decideMutation.isPending}
-                      onClick={() => decideMutation.mutate({ id: item.id, decision: 'approved' })}
-                    >
-                      <Check className="h-3.5 w-3.5" />
-                      Approve Apply
-                    </Button>
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </Card>
@@ -584,6 +689,89 @@ export function ApprovalsPage() {
           )}
         </Card>
       )}
+
+      <Drawer
+        open={drawerItem !== null}
+        onOpenChange={(open) => {
+          if (!open) setDrawerItem(null);
+        }}
+        title={drawerItem?.job ? `${drawerItem.job.title}` : 'Approval Details'}
+        description={
+          drawerItem?.job
+            ? `${drawerItem.job.company} · ${drawerItem.job.remote ? 'Remote' : drawerItem.job.location}`
+            : undefined
+        }
+        footer={
+          drawerItem && (
+            <div className="flex flex-wrap justify-end gap-2">
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => {
+                  decideMutation.mutate({ id: drawerItem.id, decision: 'skipped' });
+                  setDrawerItem(null);
+                }}
+              >
+                Skip
+              </Button>
+              <Button
+                size="sm"
+                onClick={() => {
+                  decideMutation.mutate({ id: drawerItem.id, decision: 'approved' });
+                  setDrawerItem(null);
+                }}
+              >
+                Approve Apply
+              </Button>
+            </div>
+          )
+        }
+      >
+        {drawerItem && (
+          <div className="space-y-4 text-xs">
+            <div className="flex items-center gap-3">
+              <ScoreRing score={drawerItem.score?.score} size={48} />
+              <div>
+                <div className="font-semibold text-fg">
+                  Match Score: {drawerItem.score?.score ?? '—'}/100
+                </div>
+                <div className="text-fg-muted">Source: {drawerItem.job?.source ?? 'unknown'}</div>
+              </div>
+            </div>
+            {drawerItem.score?.matchExplanation?.summary && (
+              <p className="text-fg">{drawerItem.score.matchExplanation.summary}</p>
+            )}
+            {(drawerItem.score?.reasons?.length ?? 0) > 0 && (
+              <ul className="list-disc space-y-1 pl-4 text-fg-muted">
+                {drawerItem.score!.reasons.slice(0, 5).map((r, i) => (
+                  <li key={i}>{r}</li>
+                ))}
+              </ul>
+            )}
+            {(drawerItem.score?.matchExplanation?.missingRequirements?.length ?? 0) > 0 && (
+              <div>
+                <div className="mb-1 font-semibold text-fg">Missing / gaps</div>
+                <div className="flex flex-wrap gap-1">
+                  {drawerItem.score!.matchExplanation!.missingRequirements.map((m) => (
+                    <Badge key={m} variant="warning">
+                      {m}
+                    </Badge>
+                  ))}
+                </div>
+              </div>
+            )}
+            {drawerItem.job && (
+              <Link
+                to={`/jobs/${drawerItem.job.id}#tailored-preview`}
+                className="inline-flex items-center gap-1 font-medium text-accent hover:underline"
+              >
+                Open full job detail & tailored diff
+                <ExternalLink className="h-3 w-3" />
+              </Link>
+            )}
+          </div>
+        )}
+      </Drawer>
     </div>
   );
 }

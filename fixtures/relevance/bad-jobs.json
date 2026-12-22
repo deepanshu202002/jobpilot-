@@ -1,0 +1,132 @@
+[
+  {
+    "id": "rel-01-sr-swe-cxi-us",
+    "title": "Sr Software Engineer- CXI",
+    "company": "databricks",
+    "location": "Mountain View, California; San Francisco, California",
+    "remote": false,
+    "description": "At Databricks, we empower enterprise data and AI teams. Join CXI to build backend microservices with AWS and Python LLM workflows.",
+    "skipReason": "too_senior",
+    "mustNotBe": "scored"
+  },
+  {
+    "id": "rel-02-sr-solutions-arch-paris",
+    "title": "Sr. Specialist Solutions Architect - Platform Security and Cloud Infrastructure",
+    "company": "databricks",
+    "location": "Paris, France",
+    "remote": false,
+    "description": "Guide enterprise customers building big data and AI infrastructure on Databricks using Python, AWS, and Spark.",
+    "skipReason": "too_senior",
+    "mustNotBe": "scored"
+  },
+  {
+    "id": "rel-03-staff-ml-sf",
+    "title": "Staff Machine Learning Engineer",
+    "company": "databricks",
+    "location": "San Francisco, California",
+    "remote": false,
+    "description": "Lead architecture for large-scale LLM training, RAG systems, and FastAPI model serving across distributed teams.",
+    "skipReason": "too_senior",
+    "mustNotBe": "scored"
+  },
+  {
+    "id": "rel-04-staff-ml-10yrs-nyc",
+    "title": "Staff Machine Learning Engineer, CustomerLake (ML/LLM)",
+    "company": "databricks",
+    "location": "New York City, New York",
+    "remote": false,
+    "description": "Requirements: 10+ years of software and machine learning engineering experience, plus 1-2 years with generative AI frameworks, Python, and RAG.",
+    "skipReason": "too_senior",
+    "mustNotBe": "scored"
+  },
+  {
+    "id": "rel-05-tax-manager-sf",
+    "title": "Tax Data & Technology Manager",
+    "company": "databricks",
+    "location": "San Francisco, California",
+    "remote": false,
+    "description": "Lead global corporate tax data automation and financial compliance reporting with Python and SQL. Requires 6+ years experience (2+ years on cloud billing systems).",
+    "skipReason": "wrong_field",
+    "mustNotBe": "scored"
+  },
+  {
+    "id": "rel-06-manager-designer-advocates",
+    "title": "Manager, Designer Advocates - Figma Weave (New York, United States)",
+    "company": "figma",
+    "location": "New York, NY",
+    "remote": false,
+    "description": "At Figma Weave we build AI creative workflows. You will manage a team of designer advocates and partner closely with marketing and community.",
+    "skipReason": "wrong_field",
+    "mustNotBe": "scored"
+  },
+  {
+    "id": "rel-07-demand-gen-manager",
+    "title": "Strategy & Operations Manager - Demand Gen Programs (APJ)",
+    "company": "databricks",
+    "location": "Singapore",
+    "remote": false,
+    "description": "At Databricks our AI platform drives growth. Manage GTM demand generation programs and sales development funnel operations.",
+    "skipReason": "wrong_field",
+    "mustNotBe": "scored"
+  },
+  {
+    "id": "rel-08-systems-phd",
+    "title": "Systems PhD - Software Engineer",
+    "company": "databricks",
+    "location": "Bellevue, Washington; Seattle, Washington",
+    "remote": false,
+    "description": "PhD in databases or distributed systems required. Build core storage and query execution engines with AI accelerators.",
+    "skipReason": "too_senior",
+    "mustNotBe": "scored"
+  },
+  {
+    "id": "rel-09-ey-staff-appsec-bengaluru",
+    "title": "EY GDS-Staff-AppSec-AI-Automation-Engineer",
+    "company": "EY",
+    "location": "Bengaluru (On-site)",
+    "remote": false,
+    "description": "Staff AppSec AI Automation Engineer leading enterprise application security automation using Python and LLMs.",
+    "skipReason": "too_senior",
+    "mustNotBe": "scored"
+  },
+  {
+    "id": "rel-10-applied-scientist-ii",
+    "title": "Applied Scientist II",
+    "company": "Swiggy",
+    "location": "Bengaluru (Hybrid)",
+    "remote": false,
+    "description": "Applied Scientist II in Bengaluru working on recommendation models, NLP, Python, and ML experimentation.",
+    "skipReason": "too_senior",
+    "mustNotBe": "scored"
+  },
+  {
+    "id": "rel-11-oxoo-training-spam",
+    "title": "2-MONTH TRAINING -> 100% JOB OPPORTUNITY(Website & App Developer)",
+    "company": "OXOO",
+    "location": "Bengaluru (On-site)",
+    "remote": false,
+    "description": "2-MONTH TRAINING program for web developers in Bengaluru with placement support.",
+    "skipReason": "wrong_field",
+    "mustNotBe": "scored"
+  },
+  {
+    "id": "rel-12-frontend-dev-bengaluru",
+    "title": "Frontend Developer",
+    "company": "Recro",
+    "location": "Bengaluru (On-site)",
+    "remote": false,
+    "description": "Frontend Developer in Bengaluru building React and TypeScript dashboards.",
+    "skipReason": "wrong_field",
+    "mustNotBe": "scored"
+  },
+  {
+    "id": "rel-13-stub-unknown-exp",
+    "title": "Machine Learning Engineer",
+    "company": "Movate",
+    "location": "Bengaluru (On-site)",
+    "remote": false,
+    "description": "Machine Learning Engineer Movate Bengaluru (On-site) Posted 3 weeks ago",
+    "skipReason": "other",
+    "mustNotBe": "scored"
+  }
+]

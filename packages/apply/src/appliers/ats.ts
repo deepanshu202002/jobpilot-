@@ -6,7 +6,9 @@ import {
   type ApplierRunInput,
   type ApplierRunResult,
   type AtsApplier,
+  fillFormFieldsDetailed,
   fillStandardFormFields,
+  resolveLoginWallIfPossible,
   runCommonAtsFlow,
 } from './common.js';
 
@@ -66,9 +68,11 @@ export class WorkdayAssistedApplier implements AtsApplier {
     // fill standard visible fields & capture screenshot, then pause as assisted if in live mode.
     const res = await runCommonAtsFlow({ ...input, mode: 'dry_run' }, []);
     if (input.mode === 'submitted' && res.status === 'filled') {
-      await input.approvalManager?.notify(
-        `Workday assisted fill completed for ${input.job.title} at ${input.job.company}. Please review and click final Submit in the browser profile.`,
-      );
+      await input.approvalManager
+        ?.notify(
+          `Workday assisted fill completed for ${input.job.title} at ${input.job.company}. Please review and click final Submit in the browser profile.`,
+        )
+        .catch(() => undefined);
       return { ...res, status: 'blocked', error: 'Workday requires assisted final review' };
     }
     return res;
@@ -93,13 +97,22 @@ export class NaukriApplier implements AtsApplier {
       })
       .catch(() => undefined);
 
-    const wall = await detectSecurityWall(page);
-    if (wall.kind === 'captcha' || wall.kind === 'login') {
+    const initialWall = await detectSecurityWall(page);
+    const { wall, overrideError } = await resolveLoginWallIfPossible(input, initialWall);
+    if (
+      wall.kind === 'captcha' ||
+      wall.kind === 'login' ||
+      wall.kind === 'otp' ||
+      wall.kind === 'mfa' ||
+      wall.kind === 'passkey' ||
+      wall.kind === 'google_approval'
+    ) {
       await page.screenshot({ path: screenshotPath, fullPage: true });
-      await approvalManager?.notify(
-        `Naukri application paused for ${job.title} at ${job.company}: ${wall.detail}`,
-      );
-      return { status: 'blocked', fieldsFilled: 0, screenshotPath, error: wall.detail };
+      const msg = overrideError || wall.detail;
+      await approvalManager
+        ?.notify(`Naukri application paused for ${job.title} at ${job.company}: ${msg}`)
+        .catch(() => undefined);
+      return { status: 'blocked', fieldsFilled: 0, screenshotPath, error: msg };
     }
 
     if (mode === 'dry_run') {
@@ -263,9 +276,9 @@ export class CuttshortApplier implements AtsApplier {
     const wall = await detectSecurityWall(page);
     if (wall.kind === 'captcha' || wall.kind === 'login') {
       await page.screenshot({ path: screenshotPath, fullPage: true });
-      await approvalManager?.notify(
-        `Cutshort application paused for ${job.title} at ${job.company}: ${wall.detail}`,
-      );
+      await approvalManager
+        ?.notify(`Cutshort application paused for ${job.title} at ${job.company}: ${wall.detail}`)
+        .catch(() => undefined);
       return { status: 'blocked', fieldsFilled: 0, screenshotPath, error: wall.detail };
     }
 
@@ -336,13 +349,21 @@ export class LinkedInApplier implements AtsApplier {
       )
       .catch(() => undefined);
 
-    const wall = await detectSecurityWall(page);
-    if (wall.kind === 'captcha' || wall.kind === 'login') {
+    const initialWall = await detectSecurityWall(page);
+    const { wall, overrideError } = await resolveLoginWallIfPossible(input, initialWall);
+    if (
+      wall.kind === 'captcha' ||
+      wall.kind === 'login' ||
+      wall.kind === 'mfa' ||
+      wall.kind === 'passkey' ||
+      wall.kind === 'google_approval'
+    ) {
       await page.screenshot({ path: screenshotPath, fullPage: true });
-      await approvalManager?.notify(
-        `LinkedIn application paused for ${job.title} at ${job.company}: ${wall.detail}`,
-      );
-      return { status: 'blocked', fieldsFilled: 0, screenshotPath, error: wall.detail };
+      const msg = overrideError || wall.detail;
+      await approvalManager
+        ?.notify(`LinkedIn application paused for ${job.title} at ${job.company}: ${msg}`)
+        .catch(() => undefined);
+      return { status: 'blocked', fieldsFilled: 0, screenshotPath, error: msg };
     }
 
     if (mode === 'dry_run') {
@@ -353,53 +374,190 @@ export class LinkedInApplier implements AtsApplier {
     const easyApplyBtn = page.locator(
       'button.jobs-apply-button:has-text("Easy Apply"), button:has-text("Easy Apply")',
     );
-    if (!(
+    const hasEasyApply =
       (await easyApplyBtn.count()) > 0 &&
       (await easyApplyBtn
         .first()
         .isVisible()
-        .catch(() => false))
-    )) {
+        .catch(() => false));
+
+    if (!hasEasyApply) {
+      // Check if an external "Apply" button links to the company's career portal
+      const externalApplyBtn = page.locator(
+        'button.jobs-apply-button, a.jobs-apply-button, a:has-text("Apply"), button:has-text("Apply")',
+      );
+      const hasExternalApply =
+        (await externalApplyBtn.count()) > 0 &&
+        (await externalApplyBtn
+          .first()
+          .isVisible()
+          .catch(() => false));
+
+      if (hasExternalApply) {
+        const popupPromise = page
+          .context()
+          .waitForEvent('page', { timeout: 6_000 })
+          .catch(() => null);
+        await externalApplyBtn.first().click().catch(() => undefined);
+        const popup = await popupPromise;
+        const extPage = popup ?? page;
+        await extPage.waitForLoadState('domcontentloaded').catch(() => undefined);
+        await extPage.waitForTimeout(1_000);
+        const extUrl = extPage.url();
+        const isSafeExternalUrl =
+          Boolean(extUrl) &&
+          !/linkedin\.com\/jobs/i.test(extUrl) &&
+          /^https:\/\//i.test(extUrl) &&
+          !/^https:\/\/(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[0-1])\.|169\.254\.|0\.|localhost\b)/i.test(
+            extUrl,
+          );
+        if (isSafeExternalUrl) {
+          try {
+            const extInput: ApplierRunInput = {
+              ...input,
+              page: extPage,
+              job: { ...job, url: extUrl },
+            };
+            const delegated =
+              new GreenhouseApplier().matches(extUrl)
+                ? await new GreenhouseApplier().apply(extInput)
+                : new LeverApplier().matches(extUrl)
+                  ? await new LeverApplier().apply(extInput)
+                  : new WorkdayAssistedApplier().matches(extUrl)
+                    ? await new WorkdayAssistedApplier().apply(extInput)
+                    : await new GenericFallbackApplier().apply(extInput);
+            return delegated;
+          } finally {
+            if (popup) await popup.close().catch(() => undefined);
+          }
+        }
+        if (popup) await popup.close().catch(() => undefined);
+      }
+
       await page.screenshot({ path: screenshotPath, fullPage: true });
       return {
         status: 'blocked',
         fieldsFilled: 0,
         screenshotPath,
-        error: 'Job does not offer LinkedIn Easy Apply (requires external career site).',
+        error: 'Job does not offer LinkedIn Easy Apply and external career URL could not be opened.',
       };
     }
 
     await easyApplyBtn.first().click();
-    await page.waitForTimeout(1200);
+    await page
+      .locator('.jobs-easy-apply-modal, [role="dialog"]')
+      .first()
+      .waitFor({ state: 'visible', timeout: 4_000 })
+      .catch(() => undefined);
 
     let totalFilled = 0;
-    for (let step = 0; step < 6; step++) {
-      totalFilled += await fillStandardFormFields(input);
+    const allMissingQuestions: string[] = [];
+    let lastModalSignature = '';
+
+    for (let step = 0; step < 8; step++) {
+      const modal = page.locator('.jobs-easy-apply-modal, [role="dialog"]').first();
+      const modalVisible = (await modal.count().catch(() => 0)) > 0;
+      const surface = modalVisible ? modal : page;
+
+      const fillDetails = await fillFormFieldsDetailed(input, surface);
+      totalFilled += fillDetails.filledCount;
+      for (const q of fillDetails.missingQuestions) {
+        if (!allMissingQuestions.includes(q)) allMissingQuestions.push(q);
+      }
+
+      // Fingerprint modal BEFORE clicking Next/Review so we detect immediately if validation stalls us on the same page
+      const currentSignature = (
+        modalVisible
+          ? await modal.innerText().catch(() => '')
+          : await page.locator('body').innerText().catch(() => '')
+      )
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 400);
+
+      if (step > 0 && currentSignature === lastModalSignature && allMissingQuestions.length > 0) {
+        break;
+      }
 
       const submittedBtn = await clickFirstVisible([
+        page.locator('button[aria-label*="Submit application" i]'),
         page.locator('button:has-text("Submit application")'),
       ]);
       if (submittedBtn) {
-        await page.waitForTimeout(1500);
+        await page.waitForTimeout(800);
         await page.screenshot({ path: screenshotPath, fullPage: true });
-        return { status: 'submitted', fieldsFilled: totalFilled, screenshotPath };
+        return {
+          status: 'submitted',
+          fieldsFilled: totalFilled,
+          screenshotPath,
+          ...(allMissingQuestions.length > 0 ? { missingQuestions: allMissingQuestions } : {}),
+        };
       }
 
       const nextClicked = await clickFirstVisible([
+        page.locator('button[aria-label*="Review your application" i]'),
         page.locator('button:has-text("Review")'),
+        page.locator('button[aria-label*="Continue to next step" i]'),
         page.locator('button:has-text("Next")'),
-        page.locator('button[aria-label*="Continue" i]'),
       ]);
       if (!nextClicked) break;
-      await page.waitForTimeout(1000);
+
+      await page.waitForTimeout(450);
+
+      // Check immediately if clicking Next/Review triggered validation errors and stayed on the same modal page
+      const nextSignature = (
+        modalVisible
+          ? await modal.innerText().catch(() => '')
+          : await page.locator('body').innerText().catch(() => '')
+      )
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 400);
+
+      const hasValidationError = await surface
+        .locator(
+          '.artdeco-inline-feedback--error, [data-test-form-element-error], :text-matches("Invalid input|This field is required|Please enter a valid", "i")',
+        )
+        .first()
+        .isVisible()
+        .catch(() => false);
+
+      if (hasValidationError || nextSignature === currentSignature) {
+        if (allMissingQuestions.length === 0) {
+          const invalidLabels = await surface
+            .locator('.artdeco-inline-feedback--error, [data-test-form-element-error]')
+            .evaluateAll((errs) =>
+              errs
+                .map((e) => {
+                  const box = (e as unknown as { closest(s: string): { textContent?: string | null } | null }).closest(
+                    'div, fieldset',
+                  );
+                  return (box?.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+                })
+                .filter(Boolean),
+            )
+            .catch(() => [] as string[]);
+          for (const lbl of invalidLabels) {
+            if (!allMissingQuestions.includes(lbl)) allMissingQuestions.push(lbl);
+          }
+        }
+        break;
+      }
+
+      lastModalSignature = currentSignature;
     }
 
     await page.screenshot({ path: screenshotPath, fullPage: true });
+    const qNote =
+      allMissingQuestions.length > 0
+        ? ` Need your answers for: ${allMissingQuestions.slice(0, 4).join(' | ')}. Save them in Dashboard -> Answer Bank (or reply with the answers) and retry.`
+        : ' (check screenshot in Dashboard -> Applications).';
     return {
       status: 'blocked',
       fieldsFilled: totalFilled,
       screenshotPath,
-      error: 'LinkedIn Easy Apply paused on multi-step question (check screenshot).',
+      ...(allMissingQuestions.length > 0 ? { missingQuestions: allMissingQuestions } : {}),
+      error: `LinkedIn Easy Apply paused on form step.${qNote}`,
     };
   }
 }

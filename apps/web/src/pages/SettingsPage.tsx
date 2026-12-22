@@ -1,10 +1,25 @@
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertTriangle, CheckCircle2, Download, Trash2 } from 'lucide-react';
 import {
+  AlertTriangle,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Download,
+  Eye,
+  EyeOff,
+  KeyRound,
+  Trash2,
+} from 'lucide-react';
+import {
+  CONTACT_TYPES,
+  MAX_DAILY_OUTREACH_SEND_CAP,
   PROVIDER_PRESETS,
+  type ContactType,
   type LlmNetworkConfig,
+  type OutreachTone,
   type ProviderConfigInput,
+  resolveMailPreferences,
 } from '@jobpilot/shared';
 import { apiClient } from '../api/client.js';
 import { Badge } from '../components/ui/Badge.js';
@@ -13,12 +28,23 @@ import { Card } from '../components/ui/Card.js';
 import { ConfirmDialog } from '../components/ui/ConfirmDialog.js';
 import { Input } from '../components/ui/Input.js';
 import { Switch } from '../components/ui/Switch.js';
+import { StatusChip } from '../components/ui/StatusChip.js';
 import { ErrorState, Skeleton } from '../components/ui/States.js';
 import { useUiStore } from '../store/ui.js';
+import {
+  VAULT_SITE_PRESETS,
+  buildAdvancedSiteCredentialPayload,
+  validateAdvancedSiteForm,
+  validateGoogleAccountForm,
+} from '../lib/vault-form.js';
 
 export function SettingsPage() {
   const queryClient = useQueryClient();
   const pushToast = useUiStore((s) => s.pushToast);
+  const theme = useUiStore((s) => s.theme);
+  const setTheme = useUiStore((s) => s.setTheme);
+  const reduceAnimations = useUiStore((s) => s.reduceAnimations);
+  const setReduceAnimations = useUiStore((s) => s.setReduceAnimations);
 
   const [wipeOpen, setWipeOpen] = useState(false);
   const [liveConfirmOpen, setLiveConfirmOpen] = useState(false);
@@ -56,6 +82,11 @@ export function SettingsPage() {
   const [connectTimeoutInput, setConnectTimeoutInput] = useState('10000');
   const [totalTimeoutInput, setTotalTimeoutInput] = useState('60000');
   const [netInitialized, setNetInitialized] = useState(false);
+  const [applyThresholdInput, setApplyThresholdInput] = useState('75');
+  const [reviewThresholdInput, setReviewThresholdInput] = useState('55');
+  const [borderlineBandInput, setBorderlineBandInput] = useState('8');
+  const [dailyProactiveCapInput, setDailyProactiveCapInput] = useState('6');
+  const [thresholdsInitialized, setThresholdsInitialized] = useState(false);
   const [rpmLimit, setRpmLimit] = useState(String(defaultPreset.suggestedRpmLimit));
   const [dailyLimit, setDailyLimit] = useState(String(defaultPreset.suggestedDailyLimit));
   const [tgToken, setTgToken] = useState('');
@@ -67,7 +98,36 @@ export function SettingsPage() {
   const [inkboxEmail, setInkboxEmail] = useState('');
   const [gmailUser, setGmailUser] = useState('');
   const [gmailAppPassword, setGmailAppPassword] = useState('');
+  const [mailSendConfirmOpen, setMailSendConfirmOpen] = useState(false);
+  const [oauthClientId, setOauthClientId] = useState('');
+  const [oauthClientSecret, setOauthClientSecret] = useState('');
+  const [oauthRedirectUri, setOauthRedirectUri] = useState('http://127.0.0.1:4310/oauth/gmail');
+  const [oauthCode, setOauthCode] = useState('');
+  const [oauthUrl, setOauthUrl] = useState('');
+  const [composioApiKey, setComposioApiKey] = useState('');
+  const [showComposioKey, setShowComposioKey] = useState(false);
   const [loginUrl, setLoginUrl] = useState('https://www.naukri.com');
+  const [googleEmail, setGoogleEmail] = useState('');
+  const [googlePassword, setGooglePassword] = useState('');
+  const [showGooglePassword, setShowGooglePassword] = useState(false);
+  const [googleFormError, setGoogleFormError] = useState<string | null>(null);
+  const [editingGoogleExisting, setEditingGoogleExisting] = useState(false);
+  const [showOtherSiteLogins, setShowOtherSiteLogins] = useState(false);
+  const [credPreset, setCredPreset] = useState('naukri');
+  const [credSiteKey, setCredSiteKey] = useState('naukri');
+  const [credLabel, setCredLabel] = useState('Naukri');
+  const [credDomain, setCredDomain] = useState('naukri.com');
+  const [credLoginUrl, setCredLoginUrl] = useState('');
+  const [credUsername, setCredUsername] = useState('');
+  const [credPassword, setCredPassword] = useState('');
+  const [showCredPassword, setShowCredPassword] = useState(false);
+  const [credFormError, setCredFormError] = useState<string | null>(null);
+  const [editingExistingCred, setEditingExistingCred] = useState(false);
+  const [revealTargetSiteKey, setRevealTargetSiteKey] = useState<string | null>(null);
+  const [revealPasscode, setRevealPasscode] = useState('');
+  const [revealedCreds, setRevealedCreds] = useState<
+    Record<string, { username: string; password: string | null }>
+  >({});
 
   const providersQuery = useQuery({
     queryKey: ['providers'],
@@ -84,9 +144,155 @@ export function SettingsPage() {
     queryFn: apiClient.getPreferences,
   });
 
+  useEffect(() => {
+    const p = prefsQuery.data?.preferences;
+    if (p && !thresholdsInitialized) {
+      setApplyThresholdInput(String(p.scoreThreshold ?? 75));
+      setReviewThresholdInput(String(p.reviewThreshold ?? 55));
+      setBorderlineBandInput(String(p.borderlineBand ?? 8));
+      setDailyProactiveCapInput(String(p.dailyProactiveCap ?? 6));
+      setThresholdsInitialized(true);
+    }
+  }, [prefsQuery.data, thresholdsInitialized]);
+
   const connectionsQuery = useQuery({
     queryKey: ['connections'],
     queryFn: apiClient.getConnections,
+  });
+
+  const googleAccountQuery = useQuery({
+    queryKey: ['googleVaultAccount'],
+    queryFn: apiClient.getGoogleAccount,
+  });
+
+  const saveGoogleAccountMutation = useMutation({
+    mutationFn: apiClient.saveGoogleAccount,
+    onSuccess: (res) => {
+      setGooglePassword('');
+      setEditingGoogleExisting(false);
+      void queryClient.invalidateQueries({ queryKey: ['googleVaultAccount'] });
+      pushToast({
+        title: 'Encrypted Google login saved',
+        description: `Account: ${res.googleAccount.emailMasked ?? ''}`,
+        variant: 'success',
+      });
+    },
+    onError: (err) => {
+      pushToast({
+        title: 'Failed to save Google login',
+        description: err instanceof Error ? err.message : 'Validation error',
+        variant: 'danger',
+      });
+    },
+  });
+
+  const removeGoogleAccountMutation = useMutation({
+    mutationFn: apiClient.removeGoogleAccount,
+    onSuccess: () => {
+      setGoogleEmail('');
+      setGooglePassword('');
+      setEditingGoogleExisting(false);
+      void queryClient.invalidateQueries({ queryKey: ['googleVaultAccount'] });
+      pushToast({ title: 'Removed saved Google password', variant: 'info' });
+    },
+  });
+
+  const testGoogleAccountMutation = useMutation({
+    mutationFn: apiClient.testGoogleAccountSignIn,
+    onSuccess: (res) => {
+      void queryClient.invalidateQueries({ queryKey: ['googleVaultAccount'] });
+      pushToast({
+        title: `Google sign-in test: ${res.result.outcome}`,
+        description: res.result.message,
+        variant: res.result.outcome === 'login_successful' ? 'success' : 'warning',
+      });
+    },
+    onError: (err) => {
+      pushToast({
+        title: 'Google sign-in test failed',
+        description: err instanceof Error ? err.message : 'Unable to test Google sign-in',
+        variant: 'danger',
+      });
+    },
+  });
+
+  const siteCredsQuery = useQuery({
+    queryKey: ['siteCredentials'],
+    queryFn: apiClient.getSiteCredentials,
+  });
+
+  const saveCredMutation = useMutation({
+    mutationFn: apiClient.saveSiteCredential,
+    onSuccess: (res) => {
+      setCredPassword('');
+      setCredUsername('');
+      void queryClient.invalidateQueries({ queryKey: ['siteCredentials'] });
+      pushToast({
+        title: `Encrypted credentials saved for ${res.credential.label}`,
+        description: `Domain allowlist: ${res.credential.domain}`,
+        variant: 'success',
+      });
+    },
+    onError: (err) => {
+      pushToast({
+        title: 'Failed to save credentials',
+        description: err instanceof Error ? err.message : 'Validation error',
+        variant: 'danger',
+      });
+    },
+  });
+
+  const deleteCredMutation = useMutation({
+    mutationFn: apiClient.deleteSiteCredential,
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['siteCredentials'] });
+      pushToast({ title: 'Credential & browser session deleted', variant: 'info' });
+    },
+  });
+
+  const clearCredSessionMutation = useMutation({
+    mutationFn: apiClient.clearSiteCredentialSession,
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['siteCredentials'] });
+      pushToast({ title: 'Saved encrypted cookies cleared', variant: 'info' });
+    },
+  });
+
+  const revealCredMutation = useMutation({
+    mutationFn: ({ siteKey, passcode }: { siteKey: string; passcode: string }) =>
+      apiClient.revealSiteCredential(siteKey, passcode),
+    onSuccess: (res, vars) => {
+      setRevealedCreds((prev) => ({ ...prev, [vars.siteKey]: res }));
+      setRevealTargetSiteKey(null);
+      setRevealPasscode('');
+      pushToast({ title: 'Decrypted temporarily (audit logged)', variant: 'info' });
+    },
+    onError: (err) => {
+      pushToast({
+        title: 'Reveal failed',
+        description: err instanceof Error ? err.message : 'Invalid passcode',
+        variant: 'danger',
+      });
+    },
+  });
+
+  const testCredLoginMutation = useMutation({
+    mutationFn: apiClient.testSiteCredentialLogin,
+    onSuccess: (res) => {
+      void queryClient.invalidateQueries({ queryKey: ['siteCredentials'] });
+      pushToast({
+        title: `Login check (${res.result.siteKey}): ${res.result.outcome}`,
+        description: res.result.message,
+        variant: res.result.outcome === 'login_successful' ? 'success' : 'warning',
+      });
+    },
+    onError: (err) => {
+      pushToast({
+        title: 'Test login error',
+        description: err instanceof Error ? err.message : 'Unable to test login',
+        variant: 'danger',
+      });
+    },
   });
 
   const linkTgMutation = useMutation({
@@ -158,6 +364,7 @@ export function SettingsPage() {
   const pluginMutation = useMutation({
     mutationFn: apiClient.configurePlugin,
     onSuccess: (res) => {
+      if (res.plugin === 'composio') setComposioApiKey('');
       void queryClient.invalidateQueries({ queryKey: ['connections'] });
       pushToast({
         title: `${res.plugin} ${res.enabled ? 'enabled' : 'disabled'}`,
@@ -352,6 +559,44 @@ export function SettingsPage() {
       <h1 className="text-xl font-bold text-fg">Settings</h1>
 
       <Card
+        title="Appearance & Motion"
+        description="Choose your color theme or disable animations across the dashboard."
+      >
+        <div className="flex flex-wrap items-center justify-between gap-4 text-xs">
+          <div className="flex items-center gap-2">
+            <span className="font-medium text-fg">Theme:</span>
+            {(['system', 'light', 'dark'] as const).map((t) => (
+              <button
+                key={t}
+                type="button"
+                onClick={() => setTheme(t)}
+                className={`rounded-sm border px-3 py-1.5 font-medium capitalize transition-colors ${
+                  theme === t
+                    ? 'border-accent bg-accent/12 text-accent'
+                    : 'border-border bg-surface text-fg-muted hover:text-fg'
+                }`}
+              >
+                {t}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex items-center gap-3">
+            <div>
+              <div className="font-medium text-fg">Reduce animations</div>
+              <div className="text-[11px] text-fg-muted">
+                Stops count-up numbers, typing dots, and ambient hero motion.
+              </div>
+            </div>
+            <Switch
+              checked={reduceAnimations}
+              onCheckedChange={(v) => setReduceAnimations(v)}
+            />
+          </div>
+        </div>
+      </Card>
+
+      <Card
         title="LLM Providers & Failover"
         description="Requests try enabled providers in priority order, automatically failing over on 429/5xx/timeouts."
       >
@@ -471,11 +716,10 @@ export function SettingsPage() {
 
                 {diag && (
                   <div
-                    className={`rounded-sm border px-3 py-2 text-xs ${
-                      diag.ok
-                        ? 'border-success/40 bg-success/10 text-fg'
-                        : 'border-danger/40 bg-danger/10 text-fg'
-                    }`}
+                    className={`rounded-sm border px-3 py-2 text-xs ${diag.ok
+                      ? 'border-success/40 bg-success/10 text-fg'
+                      : 'border-danger/40 bg-danger/10 text-fg'
+                      }`}
                   >
                     <div className="flex flex-wrap items-center gap-2 font-medium">
                       <span>{diag.ok ? 'PASS' : `FAIL [${diag.category ?? 'unknown'}]`}</span>
@@ -544,11 +788,10 @@ export function SettingsPage() {
                             key={m}
                             type="button"
                             onClick={() => setEditModel(m)}
-                            className={`rounded-sm border px-2 py-0.5 font-mono text-[11px] transition-colors ${
-                              editModel === m
-                                ? 'border-accent bg-accent/15 text-fg'
-                                : 'border-border bg-surface text-fg-muted hover:text-fg'
-                            }`}
+                            className={`rounded-sm border px-2 py-0.5 font-mono text-[11px] transition-colors ${editModel === m
+                              ? 'border-accent bg-accent/15 text-fg'
+                              : 'border-border bg-surface text-fg-muted hover:text-fg'
+                              }`}
                           >
                             {m}
                           </button>
@@ -715,11 +958,10 @@ export function SettingsPage() {
                     key={m}
                     type="button"
                     onClick={() => setModelInput(m)}
-                    className={`rounded-sm border px-2 py-0.5 font-mono text-[11px] transition-colors ${
-                      modelInput === m
-                        ? 'border-accent bg-accent/15 text-fg'
-                        : 'border-border bg-surface text-fg-muted hover:text-fg'
-                    }`}
+                    className={`rounded-sm border px-2 py-0.5 font-mono text-[11px] transition-colors ${modelInput === m
+                      ? 'border-accent bg-accent/15 text-fg'
+                      : 'border-border bg-surface text-fg-muted hover:text-fg'
+                      }`}
                   >
                     {m}
                   </button>
@@ -831,6 +1073,78 @@ export function SettingsPage() {
       </Card>
 
       {prefs && (
+        <Card
+          title="Matching Thresholds & Outbound Policy"
+          description="Only jobs at or above Apply Threshold enter the Approval Queue (e.g. score 68 stays in Review & Digest only when Apply Threshold is 75). Proactive iMessages send at most 1 digest per run within the daily cap."
+        >
+          <form
+            className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4"
+            onSubmit={(e) => {
+              e.preventDefault();
+              const apply = Math.max(0, Math.min(100, Number(applyThresholdInput) || 75));
+              const review = Math.min(
+                apply,
+                Math.max(0, Math.min(100, Number(reviewThresholdInput) || 55)),
+              );
+              const band = Math.max(0, Math.min(25, Number(borderlineBandInput) || 8));
+              const proactiveCap = Math.max(1, Math.min(24, Number(dailyProactiveCapInput) || 6));
+              savePrefsMutation.mutate({
+                ...prefs,
+                scoreThreshold: apply,
+                reviewThreshold: review,
+                borderlineBand: band,
+                dailyProactiveCap: proactiveCap,
+              });
+            }}
+          >
+            <Input
+              label="Apply Threshold (0-100)"
+              type="number"
+              min="0"
+              max="100"
+              value={applyThresholdInput}
+              onChange={(e) => setApplyThresholdInput(e.target.value)}
+            />
+            <Input
+              label="Review Band Floor (0-100)"
+              type="number"
+              min="0"
+              max="100"
+              value={reviewThresholdInput}
+              onChange={(e) => setReviewThresholdInput(e.target.value)}
+            />
+            <Input
+              label="Borderline Band (+/-)"
+              type="number"
+              min="0"
+              max="25"
+              value={borderlineBandInput}
+              onChange={(e) => setBorderlineBandInput(e.target.value)}
+            />
+            <Input
+              label="Daily Proactive iMessage Cap (1-24)"
+              type="number"
+              min="1"
+              max="24"
+              value={dailyProactiveCapInput}
+              onChange={(e) => setDailyProactiveCapInput(e.target.value)}
+            />
+            <div className="sm:col-span-2 lg:col-span-4 flex items-center justify-between gap-4">
+              <p className="text-xs text-fg-muted">
+                Active bands: &ge; {applyThresholdInput || '75'} = Approval Queue &amp; Top Picks ·{' '}
+                {reviewThresholdInput || '55'}–
+                {Math.max(0, (Number(applyThresholdInput) || 75) - 1)} = Review Digest only · &lt;{' '}
+                {reviewThresholdInput || '55'} = Rejected.
+              </p>
+              <Button type="submit" size="sm" loading={savePrefsMutation.isPending}>
+                Save Thresholds &amp; Cap
+              </Button>
+            </div>
+          </form>
+        </Card>
+      )}
+
+      {prefs && (
         <Card title="Safety & Privacy Controls">
           <div className="space-y-4">
             <div className="flex items-center justify-between gap-4">
@@ -897,8 +1211,8 @@ export function SettingsPage() {
                   '0 * * * *',
                   '0 */2 * * *',
                 ].includes(prefs.scheduleCron) && (
-                  <option value={prefs.scheduleCron}>Custom ({prefs.scheduleCron})</option>
-                )}
+                    <option value={prefs.scheduleCron}>Custom ({prefs.scheduleCron})</option>
+                  )}
               </select>
             </div>
 
@@ -1099,7 +1413,7 @@ export function SettingsPage() {
             label="Unique Agent Handle (no @)"
             value={inkboxHandle}
             onChange={(e) => setInkboxHandle(e.target.value)}
-            placeholder={connectionsQuery.data?.inkbox.agentHandle ?? 'e.g. jobpilot-deepanshu-01'}
+            placeholder={connectionsQuery.data?.inkbox.agentHandle ?? 'e.g. my-jobpilot-agent'}
             hint="Globally unique on Inkbox; auto-creates with iMessage enabled."
           />
           <Input
@@ -1145,15 +1459,20 @@ export function SettingsPage() {
       </Card>
 
       <Card
-        title="Gmail Integration (Job Alerts, Reply Tracking & Drafts)"
-        description="Uses IMAP with a Google App Password (encrypted at rest). Drafts are never auto-sent. Create a 16-char App Password at https://myaccount.google.com/apppasswords (requires 2-Step Verification), then enable gmail-alerts in Jobs -> Configure Job Boards."
+        title="Gmail Integration (Job Alerts, Reply Tracking, Drafts & Sending)"
+        description="Supports Google App Password (IMAP + SMTP TLS) or Gmail API OAuth2. Sending is strictly opt-in and always requires explicit per-email approval."
       >
-        <div className="mb-3 flex items-center gap-2 text-xs">
+        <div className="mb-3 flex flex-wrap items-center gap-2 text-xs">
           <Badge variant={connectionsQuery.data?.gmail.configured ? 'success' : 'neutral'}>
             {connectionsQuery.data?.gmail.configured
-              ? `Connected (${connectionsQuery.data.gmail.user})`
+              ? `Connected (${connectionsQuery.data.gmail.user} · ${connectionsQuery.data.gmail.mode ?? 'app_password'})`
               : 'Not connected'}
           </Badge>
+          {(connectionsQuery.data?.gmail.scopes?.length ?? 0) > 0 && (
+            <span className="text-fg-muted">
+              Scopes: {connectionsQuery.data!.gmail.scopes!.join(', ')}
+            </span>
+          )}
         </div>
         <form
           className="grid grid-cols-1 gap-3 sm:grid-cols-2"
@@ -1179,13 +1498,338 @@ export function SettingsPage() {
             onChange={(e) => setGmailAppPassword(e.target.value)}
             placeholder="xxxx xxxx xxxx xxxx"
           />
-          <div className="sm:col-span-2">
+          <div className="flex flex-wrap gap-2 sm:col-span-2">
             <Button type="submit" size="sm" loading={gmailMutation.isPending}>
-              Test & Save Gmail Connection
+              Test & Save App Password
             </Button>
+            {connectionsQuery.data?.gmail.configured && (
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                loading={gmailMutation.isPending}
+                onClick={() => gmailMutation.mutate({})}
+              >
+                Test Existing Connection
+              </Button>
+            )}
           </div>
         </form>
+
+        <details className="mt-4 border-t border-border pt-3 text-xs">
+          <summary className="cursor-pointer font-medium text-fg-muted hover:text-fg">
+            Optional: Connect via Gmail API OAuth2
+          </summary>
+          <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-3">
+            <Input
+              label="OAuth Client ID"
+              value={oauthClientId}
+              onChange={(e) => setOauthClientId(e.target.value)}
+              placeholder="12345.apps.googleusercontent.com"
+            />
+            <Input
+              label="OAuth Client Secret"
+              type="password"
+              value={oauthClientSecret}
+              onChange={(e) => setOauthClientSecret(e.target.value)}
+            />
+            <Input
+              label="Redirect URI"
+              value={oauthRedirectUri}
+              onChange={(e) => setOauthRedirectUri(e.target.value)}
+            />
+            <div className="flex flex-wrap items-end gap-2 sm:col-span-3">
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                disabled={!oauthClientId.trim() || !oauthClientSecret.trim()}
+                onClick={async () => {
+                  const res = await apiClient.getGmailOAuthUrl({
+                    clientId: oauthClientId.trim(),
+                    clientSecret: oauthClientSecret.trim(),
+                    redirectUri: oauthRedirectUri.trim(),
+                  });
+                  setOauthUrl(res.url);
+                }}
+              >
+                Generate Consent URL
+              </Button>
+              {oauthUrl && (
+                <a
+                  href={oauthUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-accent underline"
+                >
+                  Open Google Consent Page
+                </a>
+              )}
+            </div>
+            <div className="flex items-end gap-2 sm:col-span-3">
+              <div className="flex-1">
+                <Input
+                  label="Authorization Code"
+                  value={oauthCode}
+                  onChange={(e) => setOauthCode(e.target.value)}
+                  placeholder="Paste code from redirect URL..."
+                />
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                disabled={!oauthCode.trim()}
+                onClick={async () => {
+                  const res = await apiClient.completeGmailOAuth({
+                    code: oauthCode.trim(),
+                    clientId: oauthClientId.trim(),
+                    clientSecret: oauthClientSecret.trim(),
+                    redirectUri: oauthRedirectUri.trim(),
+                  });
+                  setOauthCode('');
+                  void queryClient.invalidateQueries({ queryKey: ['connections'] });
+                  pushToast({ title: `Gmail OAuth2 connected (${res.user})`, variant: 'success' });
+                }}
+              >
+                Complete OAuth2
+              </Button>
+            </div>
+          </div>
+        </details>
       </Card>
+
+      {prefs &&
+        (() => {
+          const mailPrefs = resolveMailPreferences(prefs);
+          return (
+            <Card
+              title="Mail Writing & Outreach Guardrails"
+              description="Controls draft vs send mode, daily send cap, per-domain cooldown, active hours, tone, signature, and eligible contact types."
+            >
+              <div className="space-y-4 text-xs">
+                <div className="flex items-center justify-between gap-4">
+                  <div>
+                    <p className="text-sm font-medium">Direct Gmail Sending Mode (Opt-In)</p>
+                    <p className="text-xs text-fg-muted">
+                      When OFF (default), jobpilot only saves Gmail drafts. When ON, explicitly
+                      approved emails can be sent from your Gmail account.
+                    </p>
+                  </div>
+                  <Switch
+                    checked={mailPrefs.mailSendMode === 'send'}
+                    onCheckedChange={(checked) => {
+                      if (checked) {
+                        setMailSendConfirmOpen(true);
+                      } else {
+                        savePrefsMutation.mutate({ ...prefs, mailSendMode: 'draft' });
+                      }
+                    }}
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 border-t border-border pt-4 sm:grid-cols-3">
+                  <Input
+                    label={`Daily Send Cap (max ${MAX_DAILY_OUTREACH_SEND_CAP})`}
+                    type="number"
+                    min={0}
+                    max={MAX_DAILY_OUTREACH_SEND_CAP}
+                    value={String(mailPrefs.dailyOutreachCap)}
+                    onChange={(e) =>
+                      savePrefsMutation.mutate({
+                        ...prefs,
+                        dailyOutreachCap: Math.max(
+                          0,
+                          Math.min(MAX_DAILY_OUTREACH_SEND_CAP, Number(e.target.value) || 0),
+                        ),
+                      })
+                    }
+                  />
+                  <Input
+                    label="Per-Domain Interval (days)"
+                    type="number"
+                    min={0}
+                    max={90}
+                    value={String(mailPrefs.mailDomainCooldownDays)}
+                    onChange={(e) =>
+                      savePrefsMutation.mutate({
+                        ...prefs,
+                        mailDomainCooldownDays: Math.max(
+                          0,
+                          Math.min(90, Number(e.target.value) || 0),
+                        ),
+                      })
+                    }
+                  />
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-fg">
+                      Default Email Tone
+                    </label>
+                    <select
+                      aria-label="Default email tone"
+                      value={mailPrefs.mailTone}
+                      onChange={(e) =>
+                        savePrefsMutation.mutate({
+                          ...prefs,
+                          mailTone: e.target.value as OutreachTone,
+                        })
+                      }
+                      className="h-9 w-full rounded-sm border border-border bg-surface px-2 text-xs text-fg"
+                    >
+                      <option value="concise">Concise</option>
+                      <option value="formal">Formal</option>
+                      <option value="friendly">Friendly</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-4 border-t border-border pt-4">
+                  <div>
+                    <p className="text-sm font-medium">Mail Active Sending Window (optional)</p>
+                    <p className="text-xs text-fg-muted">
+                      Restrict outgoing email sends to local hours (0–24). Leave blank to allow
+                      anytime.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <input
+                      aria-label="Mail active hours start"
+                      type="number"
+                      min={0}
+                      max={23}
+                      placeholder="9"
+                      value={mailPrefs.mailActiveHoursStart ?? ''}
+                      onChange={(e) => {
+                        const val = e.target.value.trim();
+                        savePrefsMutation.mutate({
+                          ...prefs,
+                          mailActiveHoursStart:
+                            val === '' ? null : Math.max(0, Math.min(23, Number(val))),
+                        });
+                      }}
+                      className="h-8 w-16 rounded-sm border border-border bg-surface px-2 text-sm text-fg"
+                    />
+                    <span>to</span>
+                    <input
+                      aria-label="Mail active hours end"
+                      type="number"
+                      min={1}
+                      max={24}
+                      placeholder="18"
+                      value={mailPrefs.mailActiveHoursEnd ?? ''}
+                      onChange={(e) => {
+                        const val = e.target.value.trim();
+                        savePrefsMutation.mutate({
+                          ...prefs,
+                          mailActiveHoursEnd:
+                            val === '' ? null : Math.max(1, Math.min(24, Number(val))),
+                        });
+                      }}
+                      className="h-8 w-16 rounded-sm border border-border bg-surface px-2 text-sm text-fg"
+                    />
+                  </div>
+                </div>
+
+                <div className="space-y-2 border-t border-border pt-4">
+                  <p className="text-sm font-medium">Default Eligible Contact Types</p>
+                  <div className="flex flex-wrap gap-3">
+                    {CONTACT_TYPES.map((ct) => {
+                      const checked = mailPrefs.mailEligibleContactTypes.includes(ct);
+                      return (
+                        <label key={ct} className="flex items-center gap-1.5">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={(e) => {
+                              const next = e.target.checked
+                                ? Array.from(new Set([...mailPrefs.mailEligibleContactTypes, ct]))
+                                : mailPrefs.mailEligibleContactTypes.filter((x) => x !== ct);
+                              if (next.length > 0) {
+                                savePrefsMutation.mutate({
+                                  ...prefs,
+                                  mailEligibleContactTypes: next as ContactType[],
+                                });
+                              }
+                            }}
+                          />
+                          <span>{ct}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 border-t border-border pt-4 sm:grid-cols-2">
+                  <Input
+                    label="Custom Email Signature (optional)"
+                    value={mailPrefs.mailSignature}
+                    onChange={(e) =>
+                      savePrefsMutation.mutate({ ...prefs, mailSignature: e.target.value })
+                    }
+                    placeholder="Leave blank to auto-build from Profile"
+                  />
+                  <div className="flex flex-wrap items-center gap-4 pt-4">
+                    <label className="flex items-center gap-1.5">
+                      <input
+                        type="checkbox"
+                        checked={mailPrefs.mailIncludePhone}
+                        onChange={(e) =>
+                          savePrefsMutation.mutate({ ...prefs, mailIncludePhone: e.target.checked })
+                        }
+                      />
+                      <span>Include phone in signature</span>
+                    </label>
+                    <label className="flex items-center gap-1.5">
+                      <input
+                        type="checkbox"
+                        checked={mailPrefs.mailIncludeLinkedIn}
+                        onChange={(e) =>
+                          savePrefsMutation.mutate({
+                            ...prefs,
+                            mailIncludeLinkedIn: e.target.checked,
+                          })
+                        }
+                      />
+                      <span>Include LinkedIn in signature</span>
+                    </label>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-4 border-t border-border pt-4">
+                  <div className="flex items-center gap-3">
+                    <Switch
+                      checked={mailPrefs.mailFollowUpEnabled}
+                      onCheckedChange={(mailFollowUpEnabled) =>
+                        savePrefsMutation.mutate({ ...prefs, mailFollowUpEnabled })
+                      }
+                    />
+                    <div>
+                      <p className="text-sm font-medium">Single Polite Follow-Up Draft</p>
+                      <p className="text-xs text-fg-muted">
+                        Drafts at most 1 follow-up if no reply arrives (never auto-sent).
+                      </p>
+                    </div>
+                  </div>
+                  <Input
+                    label="Wait Days"
+                    type="number"
+                    min={1}
+                    max={30}
+                    value={String(mailPrefs.mailFollowUpWaitDays)}
+                    onChange={(e) =>
+                      savePrefsMutation.mutate({
+                        ...prefs,
+                        mailFollowUpWaitDays: Math.max(
+                          1,
+                          Math.min(30, Number(e.target.value) || 7),
+                        ),
+                      })
+                    }
+                  />
+                </div>
+              </div>
+            </Card>
+          );
+        })()}
 
       <Card
         title="Persistent Browser Profile (Manual One-Time Logins)"
@@ -1233,6 +1877,569 @@ export function SettingsPage() {
         </div>
       </Card>
 
+      <div id="connections" className="scroll-mt-20 space-y-4">
+        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
+          {[
+            { label: 'Gmail', ok: Boolean(connectionsQuery.data?.gmail.configured) },
+            { label: 'LinkedIn', ok: Boolean(connectionsQuery.data?.linkedin.enabled) },
+            { label: 'Naukri', ok: Boolean(connectionsQuery.data?.naukri.enabled) },
+            { label: 'Composio', ok: Boolean(connectionsQuery.data?.composio.enabled) },
+            { label: 'Telegram', ok: Boolean(connectionsQuery.data?.telegram.hasToken) },
+            { label: 'iMessage', ok: Boolean(connectionsQuery.data?.inkbox.configured) },
+          ].map((c) => (
+            <div
+              key={c.label}
+              className="flex flex-col gap-1.5 rounded-md border border-border bg-surface p-2.5 text-xs"
+            >
+              <span className="font-semibold text-fg">{c.label}</span>
+              <StatusChip
+                status={c.ok ? 'connected' : 'neutral'}
+                label={c.ok ? 'Connected' : 'Off'}
+              />
+            </div>
+          ))}
+        </div>
+
+        <Card
+          title="Google account (used for Sign in with Google)"
+          description="Save your Google login once so JobPilot can sign in to company career portals that offer Sign in with Google."
+        >
+          <div className="space-y-4">
+            <div className="rounded-lg border border-warning/40 bg-warning/10 p-3 text-xs text-fg">
+              This password lets JobPilot sign in to your Google account. It is stored encrypted on
+              this PC, never shown to the AI, and used only on accounts.google.com during a login. A
+              separate Gmail for job sites is safer.
+            </div>
+
+            {(() => {
+              const g = googleAccountQuery.data?.googleAccount;
+              const revGoogle = revealedCreds.google_account;
+              return (
+                <div className="space-y-3 rounded-lg border border-border bg-bg p-3 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-semibold text-fg">Status:</span>
+                        <Badge variant={g?.saved ? 'success' : 'neutral'}>
+                          {g?.saved ? `Saved (${g.emailMasked})` : 'Not saved'}
+                        </Badge>
+                        <Badge variant="info">
+                          Session policy:{' '}
+                          {googleAccountQuery.data?.googleSessionPolicy ?? 'keep_session'}
+                        </Badge>
+                      </div>
+                      {g?.saved && (
+                        <div className="text-fg-muted">
+                          Last used:{' '}
+                          {g.lastUsedAt ? new Date(g.lastUsedAt).toLocaleString() : 'Never yet'} · Last
+                          result: {g.lastLoginStatus ?? 'Untested'}
+                        </div>
+                      )}
+                    </div>
+
+                    {g?.saved && (
+                      <div className="flex flex-wrap gap-1.5">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="secondary"
+                          loading={testGoogleAccountMutation.isPending}
+                          onClick={() => testGoogleAccountMutation.mutate()}
+                        >
+                          Test sign-in
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="secondary"
+                          onClick={() => {
+                            setEditingGoogleExisting(true);
+                            setGooglePassword('');
+                            setGoogleFormError(null);
+                          }}
+                        >
+                          Replace password
+                        </Button>
+                        {g.hasPassword && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="secondary"
+                            onClick={() => {
+                              if (revGoogle) {
+                                setRevealedCreds((prev) => {
+                                  const next = { ...prev };
+                                  delete next.google_account;
+                                  return next;
+                                });
+                              } else {
+                                setRevealTargetSiteKey('google_account');
+                                setRevealPasscode('');
+                              }
+                            }}
+                          >
+                            <KeyRound className="h-3 w-3" />
+                            {revGoogle ? 'Hide' : 'Reveal'}
+                          </Button>
+                        )}
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="danger"
+                          loading={removeGoogleAccountMutation.isPending}
+                          onClick={() => removeGoogleAccountMutation.mutate()}
+                        >
+                          Remove password
+                        </Button>
+                      </div>
+                    )}
+                  </div>
+
+                  {revealTargetSiteKey === 'google_account' && (
+                    <div className="flex flex-wrap items-center gap-2 border-t border-border pt-2">
+                      <Input
+                        label="Confirm Dashboard Passcode"
+                        type="password"
+                        value={revealPasscode}
+                        onChange={(e) => setRevealPasscode(e.target.value)}
+                        placeholder="Enter passcode to reveal"
+                      />
+                      <Button
+                        type="button"
+                        size="sm"
+                        className="mt-5"
+                        loading={revealCredMutation.isPending}
+                        onClick={() =>
+                          revealCredMutation.mutate({
+                            siteKey: 'google_account',
+                            passcode: revealPasscode,
+                          })
+                        }
+                      >
+                        Unlock & Copy
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="secondary"
+                        className="mt-5"
+                        onClick={() => setRevealTargetSiteKey(null)}
+                      >
+                        Cancel
+                      </Button>
+                    </div>
+                  )}
+
+                  {revGoogle && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-warning/40 bg-warning/10 px-2.5 py-1.5 font-mono text-[11px]">
+                      <span>
+                        {revGoogle.username} / {revGoogle.password ?? '(none)'}
+                      </span>
+                      {revGoogle.password && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="secondary"
+                          onClick={() => {
+                            void navigator.clipboard?.writeText(revGoogle.password ?? '');
+                            pushToast({ title: 'Password copied', variant: 'info' });
+                          }}
+                        >
+                          Copy Password
+                        </Button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
+
+            <form
+              className="space-y-3"
+              onSubmit={(e) => {
+                e.preventDefault();
+                const err = validateGoogleAccountForm({
+                  email: googleEmail,
+                  password: googlePassword,
+                  editingExisting: editingGoogleExisting,
+                });
+                if (err) {
+                  setGoogleFormError(err);
+                  return;
+                }
+                setGoogleFormError(null);
+                saveGoogleAccountMutation.mutate({
+                  email: googleEmail.trim(),
+                  ...(googlePassword ? { password: googlePassword } : {}),
+                });
+              }}
+            >
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <Input
+                  label="Google Email"
+                  type="email"
+                  value={googleEmail}
+                  onChange={(e) => {
+                    setGoogleEmail(e.target.value);
+                    setGoogleFormError(null);
+                  }}
+                  placeholder="you@gmail.com"
+                />
+                <div className="relative">
+                  <Input
+                    label={
+                      editingGoogleExisting
+                        ? 'New Google Password (optional if unchanged)'
+                        : 'Google Password'
+                    }
+                    type={showGooglePassword ? 'text' : 'password'}
+                    value={googlePassword}
+                    onChange={(e) => {
+                      setGooglePassword(e.target.value);
+                      setGoogleFormError(null);
+                    }}
+                    placeholder="Stored encrypted via AES-256-GCM"
+                  />
+                  <button
+                    type="button"
+                    aria-label={showGooglePassword ? 'Hide Google password' : 'Show Google password'}
+                    onClick={() => setShowGooglePassword((v) => !v)}
+                    className="absolute right-2.5 top-7 text-fg-muted hover:text-fg"
+                  >
+                    {showGooglePassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  </button>
+                </div>
+              </div>
+
+              {googleFormError && (
+                <div className="rounded-md border border-danger/40 bg-danger/10 px-3 py-2 text-xs text-danger">
+                  {googleFormError}
+                </div>
+              )}
+
+              <Button type="submit" size="sm" loading={saveGoogleAccountMutation.isPending}>
+                {editingGoogleExisting ? 'Update Google Login' : 'Save Encrypted Login'}
+              </Button>
+            </form>
+
+            <div className="border-t border-border pt-3">
+              <button
+                type="button"
+                className="inline-flex items-center gap-1.5 text-xs font-semibold text-fg hover:text-accent"
+                onClick={() => setShowOtherSiteLogins((v) => !v)}
+              >
+                {showOtherSiteLogins ? (
+                  <ChevronDown className="h-4 w-4" />
+                ) : (
+                  <ChevronRight className="h-4 w-4" />
+                )}
+                Other site logins (advanced) ({(siteCredsQuery.data?.credentials ?? []).length})
+              </button>
+
+              {showOtherSiteLogins && (
+                <div className="mt-3 space-y-4">
+                  <form
+                    className="space-y-3 rounded-lg border border-border bg-bg p-3"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const err = validateAdvancedSiteForm({
+                        preset: credPreset,
+                        domain: credDomain,
+                        loginUrl: credLoginUrl,
+                        username: credUsername,
+                        password: credPassword,
+                        editingExisting: editingExistingCred,
+                      });
+                      if (err) {
+                        setCredFormError(err);
+                        return;
+                      }
+                      setCredFormError(null);
+                      const payload = buildAdvancedSiteCredentialPayload({
+                        preset: credPreset,
+                        domain: credDomain,
+                        label: credLabel,
+                        siteKey: credSiteKey,
+                        loginUrl: credLoginUrl,
+                        username: credUsername,
+                        password: credPassword,
+                      });
+                      saveCredMutation.mutate(payload);
+                      setEditingExistingCred(false);
+                    }}
+                  >
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <div>
+                        <label className="mb-1 block text-xs font-medium text-fg-muted">Website</label>
+                        <select
+                          className="w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm text-fg"
+                          value={credPreset}
+                          onChange={(e) => {
+                            const v = e.target.value;
+                            setCredPreset(v);
+                            setCredFormError(null);
+                            setEditingExistingCred(false);
+                            const p = VAULT_SITE_PRESETS[v];
+                            if (p) {
+                              setCredSiteKey(v);
+                              setCredLabel(p.label);
+                              setCredDomain(p.domain);
+                            } else {
+                              setCredSiteKey('');
+                              setCredLabel('');
+                              setCredDomain('');
+                            }
+                          }}
+                        >
+                          <option value="naukri">Naukri</option>
+                          <option value="linkedin">LinkedIn</option>
+                          <option value="instahyre">Instahyre</option>
+                          <option value="cuttshort">Cutshort</option>
+                          <option value="wellfound">Wellfound</option>
+                          <option value="custom">Other (Company Portal)</option>
+                        </select>
+                      </div>
+                      <Input
+                        label={credPreset === 'custom' ? 'Portal Domain' : 'Domain'}
+                        value={credDomain}
+                        onChange={(e) => {
+                          setCredDomain(e.target.value);
+                          setCredFormError(null);
+                        }}
+                        placeholder="careers.company.com"
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <Input
+                        label="Email / Username"
+                        value={credUsername}
+                        onChange={(e) => {
+                          setCredUsername(e.target.value);
+                          setCredFormError(null);
+                        }}
+                        placeholder="you@example.com"
+                      />
+                      <div className="relative">
+                        <Input
+                          label={editingExistingCred ? 'New Password (blank keeps)' : 'Password'}
+                          type={showCredPassword ? 'text' : 'password'}
+                          value={credPassword}
+                          onChange={(e) => {
+                            setCredPassword(e.target.value);
+                            setCredFormError(null);
+                          }}
+                          placeholder="Stored encrypted via AES-256-GCM"
+                        />
+                        <button
+                          type="button"
+                          aria-label={showCredPassword ? 'Hide password' : 'Show password'}
+                          onClick={() => setShowCredPassword((v) => !v)}
+                          className="absolute right-2.5 top-7 text-fg-muted hover:text-fg"
+                        >
+                          {showCredPassword ? (
+                            <EyeOff className="h-4 w-4" />
+                          ) : (
+                            <Eye className="h-4 w-4" />
+                          )}
+                        </button>
+                      </div>
+                    </div>
+
+                    <Input
+                      label="Login URL (optional — derived on demand)"
+                      value={credLoginUrl}
+                      onChange={(e) => {
+                        setCredLoginUrl(e.target.value);
+                        setCredFormError(null);
+                      }}
+                      placeholder="https://careers.company.com/login (optional)"
+                    />
+
+                    {credFormError && (
+                      <div className="rounded-md border border-danger/40 bg-danger/10 px-3 py-2 text-xs text-danger">
+                        {credFormError}
+                      </div>
+                    )}
+
+                    <Button type="submit" size="sm" loading={saveCredMutation.isPending}>
+                      {editingExistingCred ? 'Update Site Login' : 'Save Encrypted Site Login'}
+                    </Button>
+                  </form>
+
+                  <div className="space-y-2">
+                    {(siteCredsQuery.data?.credentials ?? []).length === 0 ? (
+                      <p className="text-xs text-fg-muted">No separate site logins saved.</p>
+                    ) : (
+                      (siteCredsQuery.data?.credentials ?? []).map((c) => {
+                        const rev = revealedCreds[c.siteKey];
+                        return (
+                          <div
+                            key={c.id}
+                            className="space-y-2 rounded-lg border border-border bg-bg p-2.5 text-xs"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div>
+                                <span className="font-medium text-fg">{c.label}</span>{' '}
+                                <span className="text-fg-muted">
+                                  ({c.domain}) · {c.usernameMasked}
+                                </span>
+                                {c.lastUsedAt && (
+                                  <span className="ml-2 text-fg-muted">
+                                    Last used: {new Date(c.lastUsedAt).toLocaleDateString()}
+                                  </span>
+                                )}
+                                {c.lastLoginStatus && (
+                                  <Badge
+                                    className="ml-2"
+                                    variant={
+                                      c.lastLoginStatus === 'login_successful' ? 'success' : 'warning'
+                                    }
+                                  >
+                                    {c.lastLoginStatus}
+                                  </Badge>
+                                )}
+                              </div>
+                              <div className="flex flex-wrap gap-1.5">
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="secondary"
+                                  loading={testCredLoginMutation.isPending}
+                                  onClick={() => testCredLoginMutation.mutate(c.siteKey)}
+                                >
+                                  Test
+                                </Button>
+                                {c.hasPassword && (
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="secondary"
+                                    onClick={() => {
+                                      if (rev) {
+                                        setRevealedCreds((prev) => {
+                                          const next = { ...prev };
+                                          delete next[c.siteKey];
+                                          return next;
+                                        });
+                                      } else {
+                                        setRevealTargetSiteKey(c.siteKey);
+                                        setRevealPasscode('');
+                                      }
+                                    }}
+                                  >
+                                    <KeyRound className="h-3 w-3" />
+                                    {rev ? 'Hide' : 'Reveal'}
+                                  </Button>
+                                )}
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="secondary"
+                                  onClick={() => {
+                                    setCredPreset(VAULT_SITE_PRESETS[c.siteKey] ? c.siteKey : 'custom');
+                                    setCredSiteKey(c.siteKey);
+                                    setCredLabel(c.label);
+                                    setCredDomain(c.domain);
+                                    setCredLoginUrl(c.loginUrl);
+                                    setCredUsername('');
+                                    setCredPassword('');
+                                    setEditingExistingCred(true);
+                                    setCredFormError(null);
+                                  }}
+                                >
+                                  Replace
+                                </Button>
+                                {c.hasActiveSession && (
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="secondary"
+                                    loading={clearCredSessionMutation.isPending}
+                                    onClick={() => clearCredSessionMutation.mutate(c.siteKey)}
+                                  >
+                                    Clear Cookies
+                                  </Button>
+                                )}
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="danger"
+                                  loading={deleteCredMutation.isPending}
+                                  onClick={() => deleteCredMutation.mutate(c.siteKey)}
+                                >
+                                  Delete
+                                </Button>
+                              </div>
+                            </div>
+
+                            {revealTargetSiteKey === c.siteKey && (
+                              <div className="flex flex-wrap items-center gap-2 border-t border-border pt-2">
+                                <Input
+                                  label="Confirm Dashboard Passcode"
+                                  type="password"
+                                  value={revealPasscode}
+                                  onChange={(e) => setRevealPasscode(e.target.value)}
+                                  placeholder="Enter passcode to reveal"
+                                />
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  className="mt-5"
+                                  loading={revealCredMutation.isPending}
+                                  onClick={() =>
+                                    revealCredMutation.mutate({
+                                      siteKey: c.siteKey,
+                                      passcode: revealPasscode,
+                                    })
+                                  }
+                                >
+                                  Unlock & Copy
+                                </Button>
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="secondary"
+                                  className="mt-5"
+                                  onClick={() => setRevealTargetSiteKey(null)}
+                                >
+                                  Cancel
+                                </Button>
+                              </div>
+                            )}
+
+                            {rev && (
+                              <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-warning/40 bg-warning/10 px-2.5 py-1.5 font-mono text-[11px]">
+                                <span>
+                                  {rev.username} / {rev.password ?? '(none)'}
+                                </span>
+                                {rev.password && (
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="secondary"
+                                    onClick={() => {
+                                      void navigator.clipboard?.writeText(rev.password ?? '');
+                                      pushToast({ title: 'Password copied', variant: 'info' });
+                                    }}
+                                  >
+                                    Copy Password
+                                  </Button>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </Card>
+      </div>
+
       <Card
         title="Optional Sources & Plugins (Off by Default)"
         description="These integrations require no keys unless enabled."
@@ -1278,18 +2485,64 @@ export function SettingsPage() {
             />
           </div>
 
-          <div className="flex items-center justify-between gap-4 border-t border-border pt-4">
-            <div>
-              <p className="text-sm font-medium">Composio Logging Plugin</p>
-              <p className="text-xs text-fg-muted">
-                Optional Sheets/Notion application logging via @composio/core (set COMPOSIO_API_KEY
-                in .env).
-              </p>
+          <div className="space-y-3 border-t border-border pt-4">
+            <div className="flex items-center justify-between gap-4">
+              <div>
+                <div className="flex items-center gap-2">
+                  <p className="text-sm font-medium">Composio (Gmail & Calendar OAuth + Sheets Logging)</p>
+                  {connectionsQuery.data?.composio.hasApiKey && (
+                    <Badge variant="success">API Key Saved</Badge>
+                  )}
+                </div>
+                <p className="text-xs text-fg-muted">
+                  Save a free Composio API key to let iMessage send 1-tap Gmail & Calendar OAuth
+                  consent links without Google Cloud setup. Toggle switch also enables Sheets/Notion
+                  application logging.
+                </p>
+              </div>
+              <Switch
+                checked={connectionsQuery.data?.composio.enabled ?? false}
+                onCheckedChange={(enabled) => pluginMutation.mutate({ plugin: 'composio', enabled })}
+              />
             </div>
-            <Switch
-              checked={connectionsQuery.data?.composio.enabled ?? false}
-              onCheckedChange={(enabled) => pluginMutation.mutate({ plugin: 'composio', enabled })}
-            />
+            <div className="flex flex-wrap items-end gap-2">
+              <div className="min-w-[240px] flex-1">
+                <Input
+                  label="Composio API Key"
+                  type={showComposioKey ? 'text' : 'password'}
+                  value={composioApiKey}
+                  onChange={(e) => setComposioApiKey(e.target.value)}
+                  placeholder={
+                    connectionsQuery.data?.composio.hasApiKey
+                      ? '•••••••••••• (saved — paste to replace)'
+                      : 'ak_... (Project Settings -> API Keys, not ck_)'
+                  }
+                />
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                onClick={() => setShowComposioKey((v) => !v)}
+              >
+                {showComposioKey ? 'Hide' : 'Show'}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                disabled={!composioApiKey.trim()}
+                loading={pluginMutation.isPending}
+                onClick={() =>
+                  pluginMutation.mutate({
+                    plugin: 'composio',
+                    enabled: connectionsQuery.data?.composio.enabled ?? false,
+                    apiKey: composioApiKey.trim(),
+                  })
+                }
+              >
+                Save Composio Key
+              </Button>
+            </div>
           </div>
         </div>
       </Card>
@@ -1349,6 +2602,19 @@ export function SettingsPage() {
         description="Automated access to Naukri may violate Naukri's Terms of Service and carries account-restriction risk. jobpilot restricts this module to job search/detail pages with daily caps and polite pacing. Enable only if you accept this responsibility."
         confirmLabel="Enable at My Own Risk"
         onConfirm={() => naukriMutation.mutate(true)}
+      />
+
+      <ConfirmDialog
+        open={mailSendConfirmOpen}
+        onOpenChange={setMailSendConfirmOpen}
+        title="Enable Direct Gmail Sending?"
+        description="When enabled, emails that you explicitly approve (and whose content has not changed since approval) can be sent from your Gmail account within daily caps and domain cooldowns."
+        confirmLabel="Enable Send Mode"
+        onConfirm={() => {
+          if (prefs) {
+            savePrefsMutation.mutate({ ...prefs, mailSendMode: 'send' });
+          }
+        }}
       />
 
       <ConfirmDialog

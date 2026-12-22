@@ -10,8 +10,10 @@ import {
 import {
   EmbeddingService,
   FactRetriever,
+  buildIntelligentCandidateProfile,
   checkCitations,
   chunkText,
+  computeCandidateFingerprint,
   cosineSimilarity,
   deterministicFallbackEmbed,
   factsFromParsedResume,
@@ -76,5 +78,70 @@ describe('@jobpilot/rag', () => {
     expect(facts.some((f) => f.kind === 'skill')).toBe(true);
     expect(facts.some((f) => f.kind === 'link')).toBe(true);
     expect(facts.some((f) => f.kind === 'experience')).toBe(true);
+  });
+
+  it('builds intelligent candidate profile weighting demonstrated project skills and expanding roles', async () => {
+    const resumes = [
+      {
+        id: 'res-ai',
+        roleTag: 'Full Stack & AI Engineer',
+        label: 'Primary CV',
+        filename: 'cv.pdf',
+        filePath: '/tmp/cv.pdf',
+        isDefault: true,
+        createdAt: '2026-12-08T00:00:00.000Z',
+        parsed: {
+          fullName: 'Ada Dev',
+          skills: ['React', 'Docker', 'LangChain', 'FastAPI', 'SQL', 'Blockchain'],
+          experiences: [
+            {
+              company: 'BuildAI',
+              title: 'Software Engineer',
+              bullets: [
+                'Architected Python FastAPI backend services, RAG retrieval agents with LangChain, and Docker CI/CD deployments.',
+              ],
+            },
+          ],
+          projects: [
+            {
+              name: 'DocCopilot',
+              description: 'Full-stack React frontend and AI analytics workflow',
+              technologies: ['React', 'TypeScript', 'PostgreSQL'],
+              bullets: ['Built dashboard analytics and prompt evaluation harness'],
+            },
+          ],
+          education: [{ institution: 'IIT', degree: 'B.Tech', field: 'CS' }],
+          certifications: [],
+          achievements: [],
+          links: [],
+        },
+      },
+    ];
+    const facts = [
+      {
+        id: 'fact-1',
+        kind: 'project' as const,
+        text: 'Implemented Docker containerization and CI/CD test automation for FastAPI APIs',
+        structured: {},
+        sourceResumeId: 'res-ai',
+        createdAt: '2026-12-08T00:00:00.000Z',
+      },
+    ];
+
+    const insight = await buildIntelligentCandidateProfile({ resumes, facts });
+    // Demonstrated project/work skills are weighted separately from generic listed-only skills
+    expect(insight.demonstratedSkills).toEqual(
+      expect.arrayContaining(['React', 'Docker', 'FastAPI', 'LangChain']),
+    );
+    expect(insight.listedOnlySkills).toContain('Blockchain');
+    // Skill relationship graph includes semantic equivalents & transferable skills
+    const reactRel = insight.skillRelationships.find((r) => r.skill.toLowerCase() === 'react');
+    expect(reactRel?.equivalents.join(' ').toLowerCase()).toContain('next.js');
+    // Expanded roles cover direct, adjacent, and emerging/hybrid opportunities
+    expect(insight.expandedRoles.direct.length).toBeGreaterThan(0);
+    expect(insight.expandedRoles.adjacent.length).toBeGreaterThan(0);
+    expect(insight.expandedRoles.emergingHybrid.length).toBeGreaterThan(0);
+    // Fingerprint stability
+    expect(computeCandidateFingerprint(resumes, facts)).toBe(insight.fingerprint);
   });
 });

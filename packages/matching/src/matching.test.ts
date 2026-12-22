@@ -8,6 +8,7 @@ import {
   profilePreferencesSchema,
   type Resume,
 } from '@jobpilot/shared';
+import { buildIntelligentCandidateProfile } from '@jobpilot/rag';
 import {
   JobScorer,
   chunkJobDescription,
@@ -18,6 +19,8 @@ import {
   extractSeniorityDeterministic,
   extractYearsDeterministic,
   prefilterJob,
+  retrieveCandidateJobs,
+  runRecallEvalSuite,
   runScoringEvalSuite,
   selectBestResume,
 } from './index.js';
@@ -615,5 +618,211 @@ describe('@jobpilot/matching', () => {
     expect(report.total).toBeGreaterThanOrEqual(40);
     expect(report.failures).toEqual([]);
     expect(report.failed).toBe(0);
+  });
+
+  it('retrieves equivalent skills and project-backed adjacent opportunities with high recall', async () => {
+    const resumes = [
+      {
+        id: 'r-1',
+        roleTag: 'Full Stack & AI Engineer',
+        label: 'Primary',
+        filename: 'cv.pdf',
+        filePath: '/tmp/cv.pdf',
+        isDefault: true,
+        createdAt: '2026-12-08T00:00:00.000Z',
+        parsed: {
+          skills: ['React', 'TypeScript', 'Docker', 'LangChain', 'Python', 'FastAPI', 'SQL'],
+          experiences: [
+            {
+              company: 'Acme',
+              title: 'Software Engineer',
+              startDate: '2025-01',
+              endDate: '2026-06',
+              bullets: [
+                'Built FastAPI RAG agents with LangChain and deployed containerized services with Docker CI/CD',
+              ],
+            },
+          ],
+          projects: [
+            {
+              name: 'UIKit',
+              technologies: ['React', 'TypeScript', 'PostgreSQL'],
+              bullets: ['Built reusable frontend modules and analytics views'],
+            },
+          ],
+          education: [{ institution: 'NIT', degree: 'B.Tech', field: 'CS' }],
+          certifications: [],
+          achievements: [],
+          links: [],
+        },
+      },
+    ];
+    const facts = [
+      {
+        id: 'f-1',
+        kind: 'project' as const,
+        text: 'Built React frontend + FastAPI RAG agent in Python and deployed via Docker',
+        structured: {},
+        sourceResumeId: 'r-1',
+        createdAt: '2026-12-08T00:00:00.000Z',
+      },
+    ];
+    const profile = {
+      id: 1 as const,
+      fullName: 'Ada Dev',
+      email: 'ada@example.com',
+      phone: '',
+      location: 'Bengaluru',
+      links: {},
+      updatedAt: '2026-12-08T00:00:00.000Z',
+      preferences: profilePreferencesSchema.parse({
+        targetRoles: ['AI Engineer', 'Full Stack Developer'],
+        yearsOfExperience: 1,
+        highRecallMode: true,
+      }),
+    };
+
+    const insight = await buildIntelligentCandidateProfile({ resumes, facts, profile });
+
+    const equivalentJob = {
+      id: 'eq-job',
+      source: 'remotive',
+      externalId: 'eq-1',
+      url: 'https://example.com/jobs/eq-1',
+      company: 'NextLabs',
+      title: 'Frontend Platform Engineer',
+      location: 'Remote',
+      remote: true,
+      description:
+        'Build scalable SSR web applications with Next.js and Kubernetes CI/CD deployment workflows. Bonus: GraphQL.',
+      salaryText: null,
+      postedAt: '2026-12-08T00:00:00.000Z',
+      fetchedAt: '2026-12-08T00:00:00.000Z',
+      dedupeHash: 'eq-1',
+      status: 'new' as const,
+      searchQuery: null,
+    };
+    const req = await extractJobRequirements(equivalentJob);
+    expect(req.bonusSkills.length + req.niceToHaveSkills.length).toBeGreaterThan(0);
+
+    const stage1 = await retrieveCandidateJobs({
+      jobs: [equivalentJob],
+      profile,
+      resumes,
+      facts,
+      insight,
+    });
+    const sig = stage1.signalsByJobId.get('eq-job');
+    expect(sig?.included).toBe(true);
+    expect(sig?.strategies).toEqual(
+      expect.arrayContaining(['related_skill', 'transferable_skill']),
+    );
+
+    const recallReport = await runRecallEvalSuite();
+    expect(recallReport.recall).toBeGreaterThanOrEqual(0.85);
+    expect(recallReport.missedRelevantIds).toEqual([]);
+  });
+
+  it('rejects all real DB senior, unrelated, foreign, and stub regression cases from fixtures/relevance/bad-jobs.json', async () => {
+    const fs = await import('node:fs');
+    const badPath = path.resolve(
+      fileURLToPath(new URL('../../../fixtures/relevance/bad-jobs.json', import.meta.url)),
+    );
+    const cases = JSON.parse(fs.readFileSync(badPath, 'utf8')) as Array<{
+      id: string;
+      title: string;
+      company: string;
+      location: string;
+      remote: boolean;
+      description: string;
+      skipReason: string;
+    }>;
+    expect(cases.length).toBeGreaterThanOrEqual(12);
+
+    const internPrefs = profilePreferencesSchema.parse({
+      targetRoles: ['AI Engineer', 'ML Engineer'],
+      locations: ['bengaluru', 'gurugram', 'mumbai', 'noida'],
+      seniority: ['intern', 'entry'],
+      yearsOfExperience: 1,
+      scoreThreshold: 50,
+      reviewThreshold: 50,
+      highRecallMode: true,
+    });
+    const profile: Profile = {
+      id: 1,
+      fullName: 'Deepanshu',
+      email: 'user@example.com',
+      phone: '',
+      location: 'Bengaluru',
+      links: {},
+      preferences: internPrefs,
+      updatedAt: '2026-12-20T00:00:00.000Z',
+    };
+    const facts: ProfileFact[] = [
+      {
+        id: 'f-proj',
+        kind: 'project',
+        text: 'Built Python FastAPI LangChain RAG pipelines with React TypeScript UI and AWS Docker.',
+        structured: {},
+        sourceResumeId: null,
+        createdAt: '2026-12-20T00:00:00.000Z',
+      },
+    ];
+    const insight = await buildIntelligentCandidateProfile({ resumes: [], facts, profile });
+
+    const stubRepo = {
+      addScore: (entry: Record<string, unknown>) => ({
+        id: 'sc-1',
+        createdAt: '2026-12-20T00:00:00.000Z',
+        ...entry,
+      }),
+      updateStatus: () => null,
+    };
+    const stubLlm = {
+      completeJson: async () => {
+        throw new Error('No enabled providers configured');
+      },
+    };
+    const scorer = new JobScorer(stubRepo as never, stubLlm as never);
+
+    for (const c of cases) {
+      const job: Job = {
+        id: c.id,
+        source: 'linkedin',
+        externalId: c.id,
+        url: `https://example.com/jobs/${c.id}`,
+        company: c.company,
+        title: c.title,
+        location: c.location,
+        remote: c.remote,
+        description: c.description,
+        salaryText: null,
+        postedAt: '2026-12-20T00:00:00.000Z',
+        fetchedAt: '2026-12-20T00:00:00.000Z',
+        dedupeHash: `hash-${c.id}`,
+        searchQuery: 'ML Engineer',
+        status: 'new',
+      };
+      const retrieval = await retrieveCandidateJobs({
+        jobs: [job],
+        profile,
+        resumes: [],
+        facts,
+        insight,
+      });
+      const res = await scorer.scoreJob({
+        job,
+        profile,
+        resumes: [],
+        facts,
+        candidateInsight: insight,
+        retrievalSignal: retrieval.signalsByJobId.get(job.id),
+      });
+      expect(res.nextStatus, `Regression failed for ${c.id} (${c.title})`).not.toBe('scored');
+      expect(
+        res.jobScore.subScores?.decision,
+        `Decision must not be apply for ${c.id} (${c.title})`,
+      ).not.toBe('apply');
+    }
   });
 });

@@ -1,0 +1,44 @@
+# STATUS: UNTESTED in Docker / Linux VM in this Windows-only workspace.
+# Use on Linux over a private network/VPN (WireGuard/Tailscale) with TLS between VMs.
+services:
+  jobpilot-backend:
+    image: node:24-bookworm-slim
+    working_dir: /app
+    command: ['node', 'apps/server/dist/index.js']
+    environment:
+      HOST: '0.0.0.0'
+      PORT: '4310'
+      JOBPILOT_HOME: '/data/jobpilot'
+      JOBPILOT_AGENT_IP_ALLOWLIST: '${JOBPILOT_AGENT_IP_ALLOWLIST:-172.16.0.0/12,10.0.0.0/8,127.0.0.1}'
+      MYPI_LOCAL_BRIDGE_URL: '${MYPI_LOCAL_BRIDGE_URL:-}'
+      MYPI_LOCAL_BRIDGE_TOKEN: '${MYPI_LOCAL_BRIDGE_TOKEN:-}'
+      USE_LEGACY_CHAT_ASSISTANT: 'false'
+    volumes:
+      - jobpilot_data:/data/jobpilot
+    ports:
+      - '127.0.0.1:4310:4310'
+
+  mypi-gateway:
+    image: node:24-bookworm-slim
+    working_dir: /app
+    command: ['node', 'packages/mypi-gateway/dist/cli.js', 'run']
+    environment:
+      INKBOX_PI_HOME: '/data/inkbox-pi'
+      INKBOX_PI_PROJECT_DIR: '/data/mypi-empty-workspace'
+      INKBOX_PI_ALLOWED_SENDERS: '${INKBOX_PI_ALLOWED_SENDERS}'
+      INKBOX_IDENTITY: '${INKBOX_IDENTITY}'
+      INKBOX_API_KEY: '${INKBOX_API_KEY}'
+      INKBOX_SIGNING_KEY: '${INKBOX_SIGNING_KEY}'
+      JOBPILOT_API_URL: '${JOBPILOT_API_URL:-http://jobpilot-backend:4310}'
+      JOBPILOT_AGENT_TOKEN: '${JOBPILOT_AGENT_TOKEN}'
+      GEMINI_API_KEY: '${GEMINI_API_KEY}'
+    volumes:
+      - mypi_home:/data/inkbox-pi
+      - mypi_workspace:/data/mypi-empty-workspace
+    depends_on:
+      - jobpilot-backend
+
+volumes:
+  jobpilot_data:
+  mypi_home:
+  mypi_workspace:

@@ -1,0 +1,28 @@
+sequenceDiagram
+    autonumber
+    %% Open Instinct Takeover vs JobPilot Persistent Browser Takeover
+    rect rgb(252, 243, 235)
+        Note over Owner,Desktop: Open Instinct Takeover (IMPLEMENTED: packages/computer/src/desktopd.ts, maritime.ts)
+        Agent->>Desktop: computer(action="screenshot" | "click" | "type") -> http://127.0.0.1:5911/action
+        Desktop-->>Agent: Pixel screenshot shows Login / 2FA / CAPTCHA / Checkout
+        Agent->>Desktop: request_takeover(reason, waitSeconds?) -> POST /takeover
+        Desktop->>Desktop: Switch mode = "human" (blocks agent /action calls with "human_in_control")
+        Agent-->>Owner: Send dashboard noVNC viewer URL (/agents/{id}) via iMessage
+        Owner->>Desktop: Complete login / 2FA / CAPTCHA on Xvnc desktop & click Done
+        Agent->>Desktop: GET /takeover/wait or takeover_status() -> GET /mode
+        Desktop-->>Agent: mode = "agent"
+        Agent->>Desktop: Continue screenshot + xdotool workflow
+    end
+
+    rect rgb(238, 250, 240)
+        Note over Owner,Playwright: JobPilot Current + Target Async Takeover (packages/apply/src/browser-manager.ts, captcha-detector.ts)
+        JobPilot->>Playwright: ListCollector / ApplicationRunner opens persistent userDataDir page
+        Playwright->>Playwright: detectSecurityWall(page) -> "captcha" | "otp" | "login" | "none"
+        alt Security wall detected (Current & Target Rule: Never bypass)
+            Playwright-->>JobPilot: Abort run immediately & record pending takeover state
+            JobPilot->>BrowserManager: Target: create takeover session + openInteractiveLogin(url) (chrome.exe --user-data-dir)
+            JobPilot-->>Owner: iMessage/Dashboard alert: manual login required for source
+            Owner->>Playwright: Log in manually once in dedicated profile (cookies persisted in userDataDir)
+            JobPilot->>Playwright: Detect authenticated session via connection probe & resume interrupted task
+        end
+    end

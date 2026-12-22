@@ -1,24 +1,21 @@
 import crypto from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { AuditLogger, EventBus, PolicyGuard, RunLock, SecretsVault } from '@jobpilot/core';
+import { AuditLogger, EventBus, RunLock, SecretsVault } from '@jobpilot/core';
 import {
-  AnswerBankRepository,
-  ApprovalRepository,
   JobRepository,
   ProfileRepository,
   ProviderRepository,
   RunRepository,
   SettingsRepository,
   createSqliteDatabase,
-  jobScores,
 } from '@jobpilot/db';
 import { LlmService, type ClientFactory } from '@jobpilot/llm';
 import { JobScorer } from '@jobpilot/matching';
 import { SourceRegistry, computeDedupeHash } from '@jobpilot/sources';
-import { ChatAssistant, PiAgentRuntime, PipelineOrchestrator } from './index.js';
+import { PipelineOrchestrator } from './index.js';
 
 describe('@jobpilot/agents', () => {
-  it('runs PiAgentRuntime backed by LlmService and runs PipelineOrchestrator end-to-end', async () => {
+  it('runs PipelineOrchestrator end-to-end backed by LlmService', async () => {
     const handle = createSqliteDatabase({ dbPath: ':memory:' });
     try {
       const providerRepo = new ProviderRepository(handle.db);
@@ -28,7 +25,6 @@ describe('@jobpilot/agents', () => {
       const runRepo = new RunRepository(handle.db);
       const vault = new SecretsVault(crypto.randomBytes(32), 'env');
       const eventBus = new EventBus();
-      const policyGuard = new PolicyGuard();
       const auditLogger = new AuditLogger((entry) => {
         runRepo.insertAuditLog(entry);
       });
@@ -103,13 +99,6 @@ describe('@jobpilot/agents', () => {
         }) as unknown as ReturnType<ClientFactory>;
 
       const llm = new LlmService(providerRepo, settingsRepo, vault, eventBus, fakeFactory);
-      const runtime = new PiAgentRuntime(llm, policyGuard, auditLogger);
-
-      const agentRes = await runtime.run({
-        systemPrompt: 'Respond with JSON.',
-        userPrompt: 'Score this job',
-      });
-      expect(agentRes.text).toContain('86');
 
       profileRepo.upsertProfile({
         fullName: 'Ada Lovelace',
@@ -201,352 +190,6 @@ describe('@jobpilot/agents', () => {
       expect(stats.scored).toBe(1);
       expect(stats.aboveThreshold).toBe(1);
       expect(jobRepo.list().items[0]?.latestScore?.score).toBeGreaterThanOrEqual(70);
-    } finally {
-      handle.close();
-    }
-  });
-
-  it('interprets natural-language tool calls and preserves session memory via ChatAssistant', async () => {
-    const handle = createSqliteDatabase({ dbPath: ':memory:' });
-    try {
-      const providerRepo = new ProviderRepository(handle.db);
-      const settingsRepo = new SettingsRepository(handle.db);
-      const profileRepo = new ProfileRepository(handle.db);
-      const jobRepo = new JobRepository(handle.db);
-      const approvalRepo = new ApprovalRepository(handle.db);
-      const answerRepo = new AnswerBankRepository(handle.db);
-      const vault = new SecretsVault(crypto.randomBytes(32), 'env');
-      const eventBus = new EventBus();
-
-      profileRepo.upsertProfile({
-        fullName: 'Ada Lovelace',
-        email: 'ada@example.com',
-        phone: '',
-        location: 'Remote',
-        links: {},
-        preferences: {
-          targetRoles: ['AI Engineer'],
-          roleResumeMap: {},
-          locations: ['Remote'],
-          remotePreference: 'any',
-          seniority: [],
-          yearsOfExperience: null,
-          maxYearsGap: 1,
-          countInternshipsAsExperience: false,
-          countProjectsAsExperience: false,
-          roleSynonyms: {},
-          excludedTitleKeywords: [],
-          employmentTypes: ['full_time'],
-          maxJobAgeDays: 30,
-          scraperSlowMode: false,
-          scraperActiveHoursStart: null,
-          scraperActiveHoursEnd: null,
-          minSalary: null,
-          salaryCurrency: 'USD',
-          dealBreakers: [],
-          blockedCompanies: [],
-          workAuthorization: '',
-          scoreThreshold: 70,
-          reviewThreshold: 55,
-          borderlineBand: 8,
-          dailyApplicationCap: 10,
-          dailyOutreachCap: 5,
-          scheduleCron: '0 * * * *',
-          approvalExpiryHours: 48,
-          liveMode: false,
-          autoApplyEnabled: false,
-          autoApplyMinScore: 85,
-          localOnlyMode: false,
-          enabledSources: ['greenhouse'],
-        },
-      });
-
-      providerRepo.upsert({
-        id: 'gemini',
-        name: 'Gemini Stub',
-        baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai/',
-        model: 'gemini-2.5-flash',
-        priority: 0,
-        enabled: true,
-        localOnly: false,
-        keySecretRef: 'provider_key:gemini',
-        rpmLimit: 30,
-        dailyLimit: 1000,
-      });
-      settingsRepo.set('provider_key:gemini', { ciphertext: vault.encrypt('test-key') });
-
-      const j1 = jobRepo.upsertByDedupeHash({
-        source: 'greenhouse',
-        externalId: '1',
-        url: 'https://boards.greenhouse.io/anthropic/jobs/1',
-        company: 'Anthropic',
-        title: 'AI Engineer',
-        location: 'Remote',
-        remote: true,
-        description: 'Build production AI agents and LLM tooling with Python and TypeScript.',
-        dedupeHash: 'chat-h1',
-      }).job;
-      const j2 = jobRepo.upsertByDedupeHash({
-        source: 'greenhouse',
-        externalId: '2',
-        url: 'https://boards.greenhouse.io/stripe/jobs/2',
-        company: 'Stripe',
-        title: 'ML Engineer',
-        location: 'Remote',
-        remote: true,
-        description: 'Build production ML and AI agent tooling.',
-        dedupeHash: 'chat-h2',
-      }).job;
-      const j3 = jobRepo.upsertByDedupeHash({
-        source: 'ashby',
-        externalId: '3',
-        url: 'https://jobs.ashbyhq.com/openai/3',
-        company: 'OpenAI',
-        title: 'Research Engineer',
-        location: 'SF',
-        remote: false,
-        description: 'Train foundation models and reinforcement learning pipelines.',
-        dedupeHash: 'chat-h3',
-      }).job;
-
-      const now = new Date().toISOString();
-      handle.db
-        .insert(jobScores)
-        .values([
-          {
-            id: crypto.randomUUID(),
-            jobId: j1.id,
-            resumeId: null,
-            score: 92,
-            reasonsJson: JSON.stringify(['Strong match']),
-            hardMismatchesJson: '[]',
-            model: 'gemini-2.5-flash',
-            createdAt: now,
-          },
-          {
-            id: crypto.randomUUID(),
-            jobId: j2.id,
-            resumeId: null,
-            score: 88,
-            reasonsJson: JSON.stringify(['Strong match']),
-            hardMismatchesJson: '[]',
-            model: 'gemini-2.5-flash',
-            createdAt: now,
-          },
-          {
-            id: crypto.randomUUID(),
-            jobId: j3.id,
-            resumeId: null,
-            score: 72,
-            reasonsJson: JSON.stringify(['Partial match']),
-            hardMismatchesJson: '[]',
-            model: 'gemini-2.5-flash',
-            createdAt: now,
-          },
-        ])
-        .run();
-
-      approvalRepo.create({ jobId: j1.id, channel: 'inkbox' });
-      approvalRepo.create({ jobId: j2.id, channel: 'inkbox' });
-      approvalRepo.create({ jobId: j3.id, channel: 'inkbox' });
-
-      let callCount = 0;
-      const fakeFactory: ClientFactory = () =>
-        ({
-          chat: {
-            completions: {
-              create: async () => {
-                callCount += 1;
-                if (callCount === 1) {
-                  return {
-                    model: 'gemini-2.5-flash',
-                    choices: [
-                      {
-                        message: {
-                          content: null,
-                          tool_calls: [
-                            {
-                              id: 'tc-1',
-                              type: 'function',
-                              function: {
-                                name: 'decide_approvals',
-                                arguments: JSON.stringify({
-                                  decision: 'approved',
-                                  scope: 'above_score',
-                                  minScore: 85,
-                                }),
-                              },
-                            },
-                          ],
-                        },
-                      },
-                    ],
-                    usage: { total_tokens: 40 },
-                  };
-                }
-                if (callCount === 2) {
-                  return {
-                    model: 'gemini-2.5-flash',
-                    choices: [{ message: { content: 'Approved 2 jobs matching above 85%.' } }],
-                    usage: { total_tokens: 20 },
-                  };
-                }
-                if (callCount === 3) {
-                  return {
-                    model: 'gemini-2.5-flash',
-                    choices: [
-                      {
-                        message: {
-                          content: null,
-                          tool_calls: [
-                            {
-                              id: 'tc-2',
-                              type: 'function',
-                              function: {
-                                name: 'block_company',
-                                arguments: JSON.stringify({
-                                  company: 'OpenAI',
-                                  reason: 'User asked never to apply again',
-                                }),
-                              },
-                            },
-                          ],
-                        },
-                      },
-                    ],
-                    usage: { total_tokens: 35 },
-                  };
-                }
-                if (callCount === 4) {
-                  return {
-                    model: 'gemini-2.5-flash',
-                    choices: [{ message: { content: 'Blocked OpenAI from future runs.' } }],
-                    usage: { total_tokens: 20 },
-                  };
-                }
-                if (callCount === 5) {
-                  return {
-                    model: 'gemini-2.5-flash',
-                    choices: [
-                      {
-                        message: {
-                          content: null,
-                          tool_calls: [
-                            {
-                              id: 'tc-3',
-                              type: 'function',
-                              function: {
-                                name: 'find_similar_jobs',
-                                arguments: JSON.stringify({ jobRef: 'Anthropic', limit: 3 }),
-                              },
-                            },
-                          ],
-                        },
-                      },
-                    ],
-                    usage: { total_tokens: 30 },
-                  };
-                }
-                if (callCount === 6) {
-                  return {
-                    model: 'gemini-2.5-flash',
-                    choices: [
-                      { message: { content: 'Found Stripe ML Engineer similar to Anthropic.' } },
-                    ],
-                    usage: { total_tokens: 20 },
-                  };
-                }
-                if (callCount === 7) {
-                  return {
-                    model: 'gemini-2.5-flash',
-                    choices: [
-                      {
-                        message: {
-                          content: null,
-                          tool_calls: [
-                            {
-                              id: 'tc-4',
-                              type: 'function',
-                              function: {
-                                name: 'save_candidate_info',
-                                arguments: JSON.stringify({
-                                  question: 'Notice period',
-                                  answer: '30 days',
-                                }),
-                              },
-                            },
-                          ],
-                        },
-                      },
-                    ],
-                    usage: { total_tokens: 30 },
-                  };
-                }
-                return {
-                  model: 'gemini-2.5-flash',
-                  choices: [
-                    {
-                      message: {
-                        content: 'Saved your notice period (30 days) to the Answer Bank.',
-                      },
-                    },
-                  ],
-                  usage: { total_tokens: 20 },
-                };
-              },
-            },
-          },
-        }) as unknown as ReturnType<ClientFactory>;
-
-      const llm = new LlmService(providerRepo, settingsRepo, vault, eventBus, fakeFactory);
-      const decided: Array<{ id: string; decision: string }> = [];
-
-      const assistant = new ChatAssistant({
-        llm,
-        approvalRepo,
-        jobRepo,
-        profileRepo,
-        answerRepo,
-        settingsRepo,
-        decideApproval: async (id, decision) => {
-          decided.push({ id, decision });
-          approvalRepo.decide(id, decision);
-        },
-        triggerRun: async () => 'run-123',
-        getStatusSummary: () => '3 pending',
-      });
-
-      const applyReply = await assistant.handleMessage(
-        'apply to all jobs with a match score above 85%',
-        'test-session',
-      );
-      expect(applyReply).toContain('85%');
-      expect(decided).toHaveLength(2);
-      expect(approvalRepo.list('pending')).toHaveLength(1);
-
-      const blockReply = await assistant.handleMessage(
-        "don't apply to OpenAI again",
-        'test-session',
-      );
-      expect(blockReply).toContain('OpenAI');
-      expect(profileRepo.getProfile()?.preferences.blockedCompanies).toContain('OpenAI');
-      expect(approvalRepo.list('pending')).toHaveLength(0);
-
-      const similarReply = await assistant.handleMessage(
-        'show me jobs similar to Anthropic',
-        'test-session',
-      );
-      expect(similarReply).toContain('Stripe');
-
-      const infoReply = await assistant.handleMessage(
-        'my notice period is 30 days',
-        'test-session',
-      );
-      expect(infoReply).toContain('30 days');
-      expect(answerRepo.findExact('Notice period')?.answerText).toBe('30 days');
-
-      const session = assistant.getSession('test-session');
-      expect(session.history).toHaveLength(8);
     } finally {
       handle.close();
     }
@@ -691,7 +334,7 @@ describe('@jobpilot/agents', () => {
         structured: {},
       });
       profileRepo.upsertProfile({
-        fullName: 'Deepak',
+        fullName: 'Ada Lovelace',
         email: 'd@example.com',
         phone: '',
         location: 'Bengaluru',
@@ -870,6 +513,15 @@ describe('@jobpilot/agents', () => {
       expect(observedVisible).toBe(true);
       expect(stats.scored).toBe(1);
       expect(runRepo.getRun(runId)?.status).toBe('completed');
+      expect(stats.ingested).toBe(2);
+      expect(stats.uniqueAfterDedupe).toBe(2);
+      expect(stats.rankedByAi).toBeGreaterThanOrEqual(1);
+      expect(typeof stats.stageTimingsMs?.totalMs).toBe('number');
+      expect(stats.retrievalByStrategy).toBeTruthy();
+
+      const storedJob = jobRepo.list().items.find((j) => Boolean(j.latestScore));
+      expect(storedJob?.latestScore?.matchExplanation?.summary).toBeTruthy();
+      expect(storedJob?.latestScore?.subScores?.matchTier).toBeTruthy();
     } finally {
       handle.close();
     }

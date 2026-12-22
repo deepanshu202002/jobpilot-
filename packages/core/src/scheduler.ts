@@ -7,6 +7,19 @@ export interface SchedulerJob {
   running: boolean;
 }
 
+export function computeNextCronRun(
+  expression: string,
+  timeZone = 'UTC',
+  fromDate: Date = new Date(),
+): Date | null {
+  const job = new Cron(expression, { timezone: timeZone, paused: true });
+  try {
+    return job.nextRun(fromDate);
+  } finally {
+    job.stop();
+  }
+}
+
 interface SchedulerEntry {
   expression: string;
   stop: () => void;

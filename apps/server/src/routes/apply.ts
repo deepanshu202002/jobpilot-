@@ -74,9 +74,28 @@ export function createApplyAndAnswersRouter(ctx: ServerContext): Router {
       req.body ?? {},
     );
     ctx.policyGuard.assertAllowedUrl(body.url);
-    void ctx.browserManager.openInteractiveLogin(body.url, 180_000).catch((err) => {
-      ctx.logger.warn({ err }, 'Interactive browser login window closed or failed');
-    });
+    void ctx.browserManager
+      .openInteractiveLogin(body.url, 180_000)
+      .then(async () => {
+        const host = new URL(body.url).hostname.toLowerCase();
+        const provider = host.includes('linkedin.com')
+          ? 'linkedin'
+          : host.includes('naukri.com')
+            ? 'naukri'
+            : host.includes('cutshort.io')
+              ? 'cuttshort'
+              : host.includes('instahyre.com')
+                ? 'instahyre'
+                : host.includes('wellfound.com')
+                  ? 'wellfound'
+                  : null;
+        if (provider) {
+          await ctx.connectionManager.checkStatus(provider).catch(() => undefined);
+        }
+      })
+      .catch((err) => {
+        ctx.logger.warn({ err }, 'Interactive browser login window closed or failed');
+      });
     await ctx.auditLogger.log({
       actor: 'user',
       action: 'browser.open_login',

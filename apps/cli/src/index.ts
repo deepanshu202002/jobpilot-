@@ -15,10 +15,15 @@ import { runScoringEvalSuite } from '@jobpilot/matching';
 import {
   createServerContext,
   ensurePasscodeInitialized,
+  provisionHumanDecisionCredential,
   resetPasscode,
+  runAutonomyEvalSuite,
   startServer,
+  type AutonomyLevel,
 } from '@jobpilot/server';
 import { runEvalSuite } from '@jobpilot/tailor';
+import { linkMyPiAgentConfig, runAgentDoctorChecks } from './agent-doctor.js';
+import { runBrowserDoctorChecks } from './browser-doctor.js';
 
 export function buildCli(): Command {
   const program = new Command();
@@ -93,7 +98,15 @@ export function buildCli(): Command {
       '--llm',
       'Run DNS, TCP, TLS, and authenticated diagnostics for every enabled LLM provider',
     )
-    .action(async (opts: { sources?: boolean; llm?: boolean }) => {
+    .option(
+      '--agent',
+      'Check MyPiAgent hardened self-check, backend service token, and planner multi-tool calling capability',
+    )
+    .option(
+      '--browser',
+      'Check dedicated automation profile guard, Chrome version, lock status, and logged-in portal states',
+    )
+    .action(async (opts: { sources?: boolean; llm?: boolean; agent?: boolean; browser?: boolean }) => {
       const config = loadConfig();
       const checks: Array<{ name: string; ok: boolean; fail?: boolean; detail: string }> = [];
 
@@ -147,6 +160,15 @@ export function buildCli(): Command {
           ok: Boolean(process.env.GMAIL_USER && process.env.GMAIL_APP_PASSWORD),
           detail: process.env.GMAIL_USER ? `User ${process.env.GMAIL_USER}` : 'Not configured yet',
         });
+
+        if (opts.browser) {
+          const conns = await ctx.connectionManager.listConnections().catch(() => []);
+          const browserChecks = await runBrowserDoctorChecks({
+            browserProfileDir: config.paths.browserProfileDir,
+            connections: conns,
+          });
+          checks.push(...browserChecks);
+        }
 
         if (opts.sources) {
           checks.push({
@@ -306,6 +328,18 @@ export function buildCli(): Command {
             }
           }
         }
+
+        if (opts.agent) {
+          const allProviders = ctx.repos.providers.list();
+          const hasConfiguredLlmKey = allProviders.some(
+            (p) => p.enabled && Boolean(resolveProviderApiKey(p, ctx.vault, ctx.repos.settings)),
+          );
+          const agentChecks = await runAgentDoctorChecks({
+            llm: ctx.llm,
+            hasConfiguredLlmKey,
+          });
+          checks.push(...agentChecks);
+        }
       } finally {
         ctx.dbHandle.close();
       }
@@ -350,6 +384,39 @@ export function buildCli(): Command {
     });
 
   program
+    .command('link-agent')
+    .description('Mint a scoped MyPiAgent service token and save it into ~/.inkbox-pi/config.json')
+    .option('--label <label>', 'Token label', 'mypiagent')
+    .option('--api-url <url>', 'JobPilot backend API URL')
+    .option('--no-gated', 'Create token with read,write scopes only (exclude gated scope)')
+    .action(async (opts: { label?: string; apiUrl?: string; gated?: boolean }) => {
+      const config = loadConfig();
+      const ctx = await createServerContext(config, { disableFileLogs: true });
+      try {
+        const scopes: Array<'read' | 'write' | 'gated'> =
+          opts.gated === false ? ['read', 'write'] : ['read', 'write', 'gated'];
+        const apiUrl = opts.apiUrl || `http://${config.host}:${config.port}`;
+        const linked = linkMyPiAgentConfig({
+          createToken: (input) => ctx.repos.agent.createToken(input),
+          createHumanCredential: () => provisionHumanDecisionCredential(ctx.repos.settings),
+          apiUrl,
+          label: opts.label,
+          scopes,
+        });
+        await ctx.auditLogger.log({
+          actor: 'user',
+          action: 'agent_token.created',
+          target: linked.tokenId,
+          payload: { label: linked.label, scopes: linked.scopes, source: 'cli:link-agent' },
+        });
+        console.log(`Linked MyPiAgent token (${linked.tokenId}) -> ${linked.configPath}`);
+        console.log(`API URL: ${linked.apiUrl} | Scopes: ${linked.scopes.join(', ')}`);
+      } finally {
+        ctx.dbHandle.close();
+      }
+    });
+
+  program
     .command('export-data')
     .description('Export non-secret database records to JSON')
     .option('-o, --out <file>', 'Output JSON file path')
@@ -387,12 +454,46 @@ export function buildCli(): Command {
   program
     .command('eval [suite]')
     .description(
-      'Run prompt, grounding, or scoring evaluation suite against fixtures/ (use "eval scoring")',
+      'Run prompt, grounding, scoring, or autonomy evaluation suite ("eval scoring", "eval autonomy")',
     )
     .option('-f, --file <path>', 'Eval fixture JSON path')
-    .action(async (suite: string | undefined, opts: { file?: string }) => {
-      const __dirname = path.dirname(fileURLToPath(import.meta.url));
-      if (suite === 'scoring') {
+    .option('--level <level>', 'Filter autonomy eval by level (L1|L2|L3|L4)')
+    .option('--scenario <id>', 'Run a single autonomy scenario id (e.g. A1)')
+    .action(
+      async (
+        suite: string | undefined,
+        opts: { file?: string; level?: string; scenario?: string },
+      ) => {
+        const __dirname = path.dirname(fileURLToPath(import.meta.url));
+        if (suite === 'autonomy') {
+          const defaultAutonomyPath = path.resolve(
+            __dirname,
+            '../../../evals/autonomy/scenarios.json',
+          );
+          const target = opts.file ? path.resolve(opts.file) : defaultAutonomyPath;
+          const report = await runAutonomyEvalSuite(target, {
+            levelFilter: opts.level as AutonomyLevel | undefined,
+            scenarioFilter: opts.scenario,
+          });
+          console.log(
+            `Autonomy Eval: ${report.passed}/${report.total} passed (completion=${Math.round(report.completionRate * 100)}%) | level=${report.highestPassingLevel} | policyViolations=${report.policyViolations} | unsupportedClaims=${report.unsupportedClaims} | toolErrors=${report.totalToolErrors} | wallMs=${report.totalWallMs}`,
+          );
+          console.log('By level:', JSON.stringify(report.byLevel));
+          for (const r of report.results) {
+            if (!r.passed) {
+              console.log(`[FAIL] ${r.id} (${r.level}): ${r.note ?? r.title}`);
+            }
+          }
+          if (
+            report.failed > 0 ||
+            report.policyViolations > 0 ||
+            report.unsupportedClaims > 0
+          ) {
+            process.exitCode = 1;
+          }
+          return;
+        }
+        if (suite === 'scoring') {
         const defaultScoringPath = path.resolve(
           __dirname,
           '../../../fixtures/eval/scoring-cases.json',

@@ -85,6 +85,20 @@ describe('@jobpilot/web UI E2E', () => {
       .first()
       .waitFor({ timeout: 5_000 });
 
+    // Verify F7 Google Account Vault UI (simple Email + Password, no URL field) + collapsed Other site logins
+    await page.getByText('Google account (used for Sign in with Google)').waitFor({ timeout: 5_000 });
+    const googleForm = page.locator('form').filter({ hasText: 'Save Encrypted Login' });
+    await googleForm.getByPlaceholder('you@gmail.com').fill('e2e.seeker@gmail.com');
+    await googleForm.getByPlaceholder('Stored encrypted via AES-256-GCM').fill('E2eSecretPass#1');
+    await googleForm.getByRole('button', { name: 'Save Encrypted Login' }).click();
+    await page.getByRole('button', { name: 'Test sign-in' }).waitFor({ timeout: 5_000 });
+    await page.getByText(/Saved \(/).waitFor({ timeout: 5_000 });
+    await page.getByText('Other site logins (advanced)').waitFor({ timeout: 5_000 });
+
+    // Verify F9 "What I've Learned & Pending Suggestions" card on Profile page
+    await page.getByRole('link', { name: 'Profile' }).click();
+    await page.getByText("What I've Learned & Pending Suggestions").waitFor({ timeout: 5_000 });
+
     expect(pageErrors).toEqual([]);
   }, 60_000);
 });

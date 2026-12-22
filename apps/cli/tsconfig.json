@@ -11,6 +11,7 @@
     { "path": "../../packages/db" },
     { "path": "../../packages/llm" },
     { "path": "../../packages/matching" },
+    { "path": "../../packages/mypi-gateway" },
     { "path": "../../packages/agents" },
     { "path": "../../packages/tailor" },
     { "path": "../../apps/server" }

@@ -8,6 +8,18 @@ import {
 } from '@jobpilot/shared';
 import type { LlmService } from '@jobpilot/llm';
 
+export async function inspectPdfBuffer(
+  buffer: Buffer | Uint8Array,
+): Promise<{ pageCount: number; text: string }> {
+  const bytes = buffer instanceof Uint8Array ? new Uint8Array(buffer) : new Uint8Array(buffer);
+  const pdf = await getDocumentProxy(bytes);
+  const res = await extractText(pdf, { mergePages: true });
+  return {
+    pageCount: pdf.numPages,
+    text: String(res.text ?? '').trim(),
+  };
+}
+
 export async function extractResumeText(buffer: Buffer, fileKind: 'pdf' | 'docx'): Promise<string> {
   let text = '';
   try {
@@ -181,7 +193,7 @@ export async function parseResumeWithLlm(
   const compact = text
     .replace(/[ \t]+/g, ' ')
     .trim()
-    .slice(0, 6000);
+    .slice(0, 12_000);
 
   try {
     const res = await llm.completeJson(

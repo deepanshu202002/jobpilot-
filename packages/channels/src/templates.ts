@@ -1,27 +1,4 @@
-import type { ApprovalRequestPayload } from './types.js';
-
-export function formatApprovalText(payload: ApprovalRequestPayload): string {
-  const { job, score, resume } = payload;
-  const lines = [
-    `Approval Requested`,
-    `Role: ${job.title}`,
-    `Company: ${job.company}`,
-    `Location: ${job.location}${job.remote ? ' (Remote)' : ''}`,
-    `Score: ${score ? `${score.score}/100` : 'Unscored'}`,
-    `Resume: ${resume ? `${resume.label} (${resume.roleTag})` : 'Default'}`,
-  ];
-  if (score && score.reasons.length > 0) {
-    lines.push(`Why it fits: ${score.reasons.slice(0, 4).join(' | ')}`);
-  }
-  if (score && score.hardMismatches.length > 0) {
-    lines.push(`Gaps / Warnings: ${score.hardMismatches.join(' | ')}`);
-  }
-  lines.push(`Link: ${job.url}`);
-  lines.push(
-    `Reply naturally — e.g. "apply to this", "apply to all jobs above 85%", "skip — too senior", "prepare an email for this company", or "don't apply to this company again".`,
-  );
-  return lines.join('\n');
-}
+import type { OutreachApprovalPayload } from './types.js';
 
 export function formatMissingDataPrompt(company: string, title: string, question: string): string {
   return [
@@ -38,4 +15,24 @@ export function formatOtpPrompt(company: string, site: string): string {
     `Site: ${site} (${company})`,
     `Reply with the OTP code now. It will be entered once and immediately discarded (never saved or logged).`,
   ].join('\n');
+}
+
+export function formatOutreachApprovalText(payload: OutreachApprovalPayload): string {
+  const base = (payload.previewBaseUrl ?? 'http://127.0.0.1:4310').replace(/\/+$/, '');
+  const lines = [
+    `Email Approval Requested`,
+    `Job: ${payload.job.title} at ${payload.job.company}`,
+    `To: ${payload.toEmail}${payload.contactType ? ` (${payload.contactType}${payload.verifiedMx ? `, ${payload.verifiedMx}` : ''})` : ''}`,
+    `Subject: ${payload.subject}`,
+    `Excerpt: ${payload.bodyExcerpt.slice(0, 260)}${payload.bodyExcerpt.length > 260 ? '...' : ''}`,
+    `Attachments: ${payload.attachments.length > 0 ? payload.attachments.join(', ') : 'None'}`,
+  ];
+  if (payload.violations.length > 0) {
+    lines.push(`Warnings: ${payload.violations.slice(0, 2).join(' | ')}`);
+  }
+  lines.push(`Review in Dashboard: ${base}/outreach`);
+  lines.push(
+    `Reply Approve / Skip, or describe an edit in plain text (I will read it back before changing anything).`,
+  );
+  return lines.join('\n');
 }

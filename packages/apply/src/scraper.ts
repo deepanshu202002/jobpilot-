@@ -132,6 +132,31 @@ export class PersistentBrowserJobScraper {
               return '';
             };
 
+            const cleanNodeText = (node: DomEl | null): string => {
+              if (!node) return '';
+              const ariaEl = node.querySelector('span[aria-hidden="true"]');
+              const hasHidden = Boolean(
+                node.querySelector('.visually-hidden, .sr-only, [class*="k3ia2y"]'),
+              );
+              const target = ariaEl && hasHidden ? ariaEl : node;
+              const rawClone = (target as { cloneNode?: (deep: boolean) => DomEl }).cloneNode?.(
+                true,
+              );
+              if (rawClone) {
+                const drop = Array.from(
+                  rawClone.querySelectorAll(
+                    '.visually-hidden, .sr-only, .k3ia2y, svg, [role="img"]',
+                  ),
+                );
+                for (const d of drop) {
+                  (d as { remove?: () => void }).remove?.();
+                }
+                const txt = rawClone.textContent?.replace(/\s+/g, ' ').trim() ?? '';
+                if (txt) return txt;
+              }
+              return target.textContent?.replace(/\s+/g, ' ').trim() ?? '';
+            };
+
             const primaryEls = Array.from(doc.querySelectorAll(cardSelector));
             const fromPrimary = primaryEls.slice(0, max).map((el) => {
               const titleEl = el.querySelector(titleSel);
@@ -139,11 +164,9 @@ export class PersistentBrowserJobScraper {
               const locEl = el.querySelector(locSel);
               return {
                 title:
-                  titleEl?.textContent?.trim() ||
-                  el.getAttribute('title')?.trim() ||
-                  'Untitled Role',
-                company: companyEl?.textContent?.trim() ?? '',
-                location: locEl?.textContent?.trim() ?? '',
+                  cleanNodeText(titleEl) || el.getAttribute('title')?.trim() || 'Untitled Role',
+                company: cleanNodeText(companyEl),
+                location: cleanNodeText(locEl),
                 url: pickBestHref(el),
                 snippet: el.textContent?.replace(/\s+/g, ' ').trim().slice(0, 600) ?? '',
               };

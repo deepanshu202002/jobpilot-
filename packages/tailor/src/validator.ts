@@ -1,81 +1,24 @@
-import type { ProfileFact, TailoredContent } from '@jobpilot/shared';
+import {
+  type GroundingValidationResult,
+  type ProfileFact,
+  type TailoredContent,
+  STOP_CAPS,
+  extractNumbersAndMetrics,
+  extractTechAndProperTokens,
+  hasWholesaleJdOverlap,
+  normalizeForMatch,
+  validateGroundedBlocks,
+} from '@jobpilot/shared';
 
-export interface GroundingValidationResult {
-  valid: boolean;
-  violations: string[];
-  citedFactIds: string[];
-}
-
-const STOP_CAPS = new Set([
-  'I',
-  'The',
-  'A',
-  'An',
-  'In',
-  'On',
-  'At',
-  'To',
-  'For',
-  'With',
-  'By',
-  'From',
-  'As',
-  'Of',
-  'And',
-  'Or',
-  'Led',
-  'Built',
-  'Designed',
-  'Developed',
-  'Managed',
-  'Created',
-  'Implemented',
-  'Engineered',
-  'Reduced',
-  'Improved',
-  'Increased',
-  'Delivered',
-  'Architected',
-  'Dear',
-  'Hiring',
-  'Team',
-  'Manager',
-  'Sincerely',
-  'Best',
-  'Regards',
-  'Hello',
-]);
-
-function normalizeForMatch(text: string): string {
-  return text.toLowerCase().replace(/\s+/g, ' ');
-}
-
-function extractNumbersAndMetrics(text: string): string[] {
-  // Match percentages, currencies, years, and multi-digit numbers (e.g. 42%, $180k, 2024, 15ms)
-  const matches = text.match(/[$€£]?\d[\d.,]*[%kKmMbB+]?/g) ?? [];
-  return matches.filter((m) => /\d{2,}|[%$€£]/.test(m));
-}
-
-function extractTechAndProperTokens(text: string): string[] {
-  const results: string[] = [];
-  const regex = /\b([A-Z][A-Za-z0-9.+#/-]{1,})\b/g;
-  let match: RegExpExecArray | null;
-  while ((match = regex.exec(text)) !== null) {
-    const tok = match[1]!;
-    if (STOP_CAPS.has(tok)) continue;
-
-    // Check if token is at the start of a sentence
-    const prefix = text.slice(0, match.index).trimEnd();
-    const atSentenceStart = prefix.length === 0 || /[.!?]\s*$/.test(prefix + ' ');
-    const isAcronymOrMixedCase = /[A-Z]{2,}|[a-z][A-Z]|[0-9.+#/]/.test(tok);
-
-    if (atSentenceStart && !isAcronymOrMixedCase) {
-      continue;
-    }
-    results.push(tok);
-  }
-  return results;
-}
+export {
+  type GroundingValidationResult,
+  STOP_CAPS,
+  extractNumbersAndMetrics,
+  extractTechAndProperTokens,
+  hasWholesaleJdOverlap,
+  normalizeForMatch,
+  validateGroundedBlocks,
+};
 
 export function validateTailoredContent(
   content: TailoredContent,

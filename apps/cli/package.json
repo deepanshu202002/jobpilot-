@@ -19,6 +19,7 @@
     "@jobpilot/db": "workspace:*",
     "@jobpilot/llm": "workspace:*",
     "@jobpilot/matching": "workspace:*",
+    "@jobpilot/mypi-gateway": "workspace:*",
     "@jobpilot/server": "workspace:*",
     "@jobpilot/shared": "workspace:*",
     "@jobpilot/tailor": "workspace:*",

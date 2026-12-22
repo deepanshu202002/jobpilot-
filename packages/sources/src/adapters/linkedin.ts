@@ -1,10 +1,16 @@
 import { PolicyViolationError } from '@jobpilot/shared';
 import { type PolicyGuard } from '@jobpilot/core';
 import { ListCollector, type SourceRunStats } from '../browser/list-collector.js';
-import { canonicalizeUrl, computeDedupeHash, parseRelativePostedAt } from '../normalize.js';
+import {
+  canonicalizeUrl,
+  cleanJobFieldText,
+  computeDedupeHash,
+  parseSourcePostedDate,
+  validateJobForMessage,
+} from '../normalize.js';
 import { LINKEDIN_CONFIG } from '../sources/linkedin/config.js';
 import type { JobSource, NormalizedJob, SourceFetchOptions } from '../types.js';
-import { type BrowserJobScraper, randomHumanDelayMs } from './browser-types.js';
+import { type BrowserJobScraper, pickRotatedKeyword, randomHumanDelayMs } from './browser-types.js';
 
 /**
  * Optional LinkedIn Jobs-only module (OFF by default).
@@ -49,7 +55,12 @@ export class LinkedInJobsSource implements JobSource {
     const specificCity = (options.locations ?? []).find(
       (l) => !/^(remote|anywhere|worldwide|global|any)$/i.test(l.trim()),
     );
-    const keyword = options.keywords[0] ?? 'Software Engineer';
+    const keyword = pickRotatedKeyword(
+      options.keywords,
+      'Software Engineer',
+      this.id,
+      options.settingsRepo,
+    );
 
     if (this.scraper.withBrowserPage) {
       const collector = new ListCollector(this.policyGuard);
@@ -71,7 +82,7 @@ export class LinkedInJobsSource implements JobSource {
             settingsRepo: options.settingsRepo,
             policyGuard: this.policyGuard,
             shouldOpenDetail: (job) => {
-              if (detailOpens >= 6) return false;
+              if (detailOpens >= 20) return false;
               const tl = job.title.toLowerCase();
               if (excluded.some((k) => k && tl.includes(k))) return false;
               if (/\b(staff|principal|director|vp|manager|lead|senior|sr\.)\b/i.test(tl))
@@ -116,18 +127,31 @@ export class LinkedInJobsSource implements JobSource {
         if (cards.length === 1 && err instanceof PolicyViolationError) throw err;
         continue;
       }
+      const cleanTitle = cleanJobFieldText(c.title, 'title');
+      const cleanCompany = cleanJobFieldText(c.company, 'company');
+      const cleanLoc = cleanJobFieldText(c.location, 'location') || 'See posting';
+      const cleanDesc = cleanJobFieldText(c.snippet, 'snippet');
+      const dateInfo = parseSourcePostedDate(c.snippet);
+      const validity = validateJobForMessage({
+        title: cleanTitle,
+        company: cleanCompany,
+        url: cleanUrl,
+        postedAt: dateInfo.postedAt,
+      });
       results.push({
         source: this.id,
         externalId: `li-${i}-${cleanUrl.slice(-20)}`,
         url: cleanUrl,
-        company: c.company || 'LinkedIn Employer',
-        title: c.title,
-        location: c.location || 'Unspecified',
-        remote: /remote/i.test(c.location) || /remote/i.test(c.title),
-        description: c.snippet,
+        company: cleanCompany,
+        title: cleanTitle,
+        location: cleanLoc,
+        remote: /remote/i.test(cleanLoc) || /remote/i.test(cleanTitle),
+        description: cleanDesc,
         salaryText: null,
-        postedAt: parseRelativePostedAt(c.snippet),
-        dedupeHash: computeDedupeHash(c.company || 'LinkedIn', c.title, c.location, cleanUrl),
+        postedAt: dateInfo.postedAt,
+        sourcePostedText: dateInfo.sourcePostedText,
+        dedupeHash: computeDedupeHash(cleanCompany, cleanTitle, cleanLoc, cleanUrl),
+        status: validity.valid ? 'new' : 'incomplete',
       });
     }
     this.lastStats = {

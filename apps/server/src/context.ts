@@ -12,12 +12,19 @@ import {
   ensureDataDirs,
 } from '@jobpilot/core';
 import {
+  AccountConnectionsRepository,
+  AgentRepository,
   AnswerBankRepository,
   ApplicationRepository,
   ApprovalRepository,
+  ContactsRepository,
+  ConversationRepository,
+  CredentialsVaultRepository,
   type DatabaseHandle,
+  DigestRepository,
   JobRepository,
   MailRepository,
+  PermissionLearningRepository,
   ProfileRepository,
   ProviderRepository,
   RunRepository,
@@ -25,19 +32,36 @@ import {
   SettingsRepository,
   createSqliteDatabase,
 } from '@jobpilot/db';
+import { ContactDiscoveryService } from '@jobpilot/contacts';
+import { resolveMailPreferences, resolveMatchingThresholds } from '@jobpilot/shared';
 import { LlmService, seedDefaultProviders } from '@jobpilot/llm';
-import { GmailAlertsSource, GmailClient, OutreachService, ReplyTracker } from '@jobpilot/mail';
+import {
+  GmailAlertsSource,
+  GmailClient,
+  GoogleCalendarClient,
+  InboxTriageService,
+  OutreachService,
+  ReplyTracker,
+  readVerificationCodeFromGmail,
+} from '@jobpilot/mail';
 import { JobScorer } from '@jobpilot/matching';
 import { EmbeddingService, FactRetriever } from '@jobpilot/rag';
-import { ChatAssistant, PipelineOrchestrator } from '@jobpilot/agents';
+import { buildAndPersistRunDigest } from './digest-service.js';
+import { AccountConnectionManager } from './connections-manager.js';
+import { HybridSearchService } from './hybrid-search.js';
+import { ProactiveAgentScheduler } from './proactive-scheduler.js';
+import { TakeoverManager } from './takeover-manager.js';
+import { PipelineOrchestrator } from '@jobpilot/agents';
 import {
   AnswerBankResolver,
   ApplicationRunner,
   BrowserManager,
+  GoogleSignInWorker,
   PersistentBrowserJobScraper,
+  WebsiteLoginBroker,
 } from '@jobpilot/apply';
 import { ApprovalManager, InkboxChannel, TelegramChannel } from '@jobpilot/channels';
-import { ComposioLoggingPlugin, PluginRegistry } from '@jobpilot/plugins';
+import { ComposioGoogleBridge, ComposioLoggingPlugin, PluginRegistry } from '@jobpilot/plugins';
 import {
   CompanyCareersSource,
   CuttshortSource,
@@ -74,13 +98,23 @@ export interface ServerContext {
   composioPlugin: ComposioLoggingPlugin;
   browserManager: BrowserManager;
   answerResolver: AnswerBankResolver;
+  credentialBroker: WebsiteLoginBroker;
   applicationRunner: ApplicationRunner;
   gmailClient: GmailClient;
+  calendarClient: GoogleCalendarClient;
+  inboxTriage: InboxTriageService;
+  contactDiscovery: ContactDiscoveryService;
   replyTracker: ReplyTracker;
   outreachService: OutreachService;
   orchestrator: PipelineOrchestrator;
-  chatAssistant?: ChatAssistant;
+  hybridSearch: HybridSearchService;
+  connectionManager: AccountConnectionManager;
+  takeoverManager: TakeoverManager;
+  proactiveScheduler: ProactiveAgentScheduler;
   repos: {
+    agent: AgentRepository;
+    connections: AccountConnectionsRepository;
+    credentials: CredentialsVaultRepository;
     settings: SettingsRepository;
     providers: ProviderRepository;
     profile: ProfileRepository;
@@ -88,7 +122,11 @@ export interface ServerContext {
     approvals: ApprovalRepository;
     applications: ApplicationRepository;
     answers: AnswerBankRepository;
+    contacts: ContactsRepository;
+    conversation: ConversationRepository;
+    digests: DigestRepository;
     mail: MailRepository;
+    permissions: PermissionLearningRepository;
     runs: RunRepository;
     sessions: SessionRepository;
   };
@@ -148,7 +186,13 @@ export async function createServerContext(
   const policyGuard = new PolicyGuard();
   const scheduler = new Scheduler();
 
+  let registerRedactedSecret = (_secret: string): void => {};
   const repos = {
+    agent: new AgentRepository(dbHandle.db),
+    connections: new AccountConnectionsRepository(dbHandle.db),
+    credentials: new CredentialsVaultRepository(dbHandle.db, vault, (s) =>
+      registerRedactedSecret(s),
+    ),
     settings: new SettingsRepository(dbHandle.db),
     providers: new ProviderRepository(dbHandle.db),
     profile: new ProfileRepository(dbHandle.db),
@@ -156,10 +200,15 @@ export async function createServerContext(
     approvals: new ApprovalRepository(dbHandle.db),
     applications: new ApplicationRepository(dbHandle.db),
     answers: new AnswerBankRepository(dbHandle.db),
+    contacts: new ContactsRepository(dbHandle.db),
+    conversation: new ConversationRepository(dbHandle.db),
+    digests: new DigestRepository(dbHandle.db),
     mail: new MailRepository(dbHandle.db),
     runs: new RunRepository(dbHandle.db),
     sessions: new SessionRepository(dbHandle.db),
   };
+  const permissions = new PermissionLearningRepository(dbHandle.db, repos.settings, repos.profile);
+  const fullRepos = { ...repos, permissions };
 
   seedDefaultProviders(repos.providers, {
     ollamaBaseUrl: config.ollamaBaseUrl,
@@ -170,6 +219,7 @@ export async function createServerContext(
   const auditLogger = new AuditLogger((entry) => {
     repos.runs.insertAuditLog(entry);
   });
+  registerRedactedSecret = (secret: string) => auditLogger.registerSecretForRedaction(secret);
 
   // Register stored provider keys for redaction across all audit logs
   for (const p of repos.providers.list()) {
@@ -207,8 +257,6 @@ export async function createServerContext(
   });
 
   const triggerRef: { fn?: () => Promise<string> } = {};
-  const chatRef: { fn?: (text: string, sessionId: string) => Promise<string> } = {};
-  const chatAssistantRef: { instance?: ChatAssistant } = {};
   const getStatusText = () => {
     const pending = repos.approvals.list('pending').length;
     const totalJobs = repos.jobs.list({ page: 1, pageSize: 1 }).total;
@@ -228,32 +276,25 @@ export async function createServerContext(
         return triggerRef.fn();
       },
       onStatus: getStatusText,
-      onMessage: async (text, sessionId) => {
-        if (!chatRef.fn) throw new Error('Chat assistant not ready yet');
-        return chatRef.fn(text, sessionId);
+      onOutreachDecision: async (outreachId, decision) => {
+        const updated = await outreachService.decideOutreach(outreachId, decision);
+        if (
+          decision === 'approved' &&
+          resolveMailPreferences(repos.profile.getProfile()?.preferences).mailSendMode === 'send'
+        ) {
+          await outreachService.sendOutreach(updated.id).catch((err) => {
+            logger.warn(
+              { err, outreachId },
+              'Outreach send after Telegram approval blocked/failed',
+            );
+          });
+        }
       },
     },
   );
   approvalManager.registerChannel(telegramChannel);
 
-  const inkboxChannel = new InkboxChannel(
-    repos.settings,
-    vault,
-    async (approvalId, decision) => {
-      await approvalManager.decideApproval(approvalId, decision);
-    },
-    {
-      onTriggerRun: async () => {
-        if (!triggerRef.fn) throw new Error('Pipeline trigger not ready yet');
-        return triggerRef.fn();
-      },
-      onStatus: getStatusText,
-      onMessage: async (text, sessionId) => {
-        if (!chatRef.fn) throw new Error('Chat assistant not ready yet');
-        return chatRef.fn(text, sessionId);
-      },
-    },
-  );
+  const inkboxChannel = new InkboxChannel(repos.settings, vault);
   approvalManager.registerChannel(inkboxChannel);
 
   const pluginRegistry = new PluginRegistry();
@@ -313,6 +354,118 @@ export async function createServerContext(
     answerRepo: repos.answers,
     embeddings,
     approvalManager,
+    batchQuestionDrafter: async ({ questions, job, profile, resume, facts }) => {
+      if (questions.length === 0) return {};
+      const localOnly = profile?.preferences?.localOnlyMode ?? false;
+      const factList = facts.slice(0, 25).map((f) => ({ id: f.id, text: f.text }));
+      const skills = (resume?.parsed?.skills ?? []).slice(0, 20);
+      const experiences = (resume?.parsed?.experiences ?? []).slice(0, 4).map((e) => ({
+        title: e.title,
+        company: e.company,
+        dates: `${e.startDate ?? ''} - ${e.endDate ?? ''}`.trim(),
+      }));
+      const prompt = [
+        `You are filling a job application form for ${job.title} at ${job.company}.`,
+        'Return ONLY JSON mapping each question id to { "answer": string, "factIds": string[] }.',
+        'Rules:',
+        '- For radio or select fields with options, pick ONLY one exact string from that question\'s options list.',
+        '- Answer ONLY from the verified candidate profile, resume summary, skills, experiences, and confirmed facts below.',
+        '- If a required numeric field asks for years of experience with a skill, return an accurate integer/number from the facts/experiences (0 if not used).',
+        '- If there is not enough verified information to answer honestly, omit that id from the JSON.',
+        `Candidate Profile: ${JSON.stringify({
+          fullName: profile?.fullName ?? resume?.parsed?.fullName ?? '',
+          location: profile?.location ?? resume?.parsed?.location ?? '',
+          yearsOfExperience: profile?.preferences?.yearsOfExperience ?? null,
+          locations: profile?.preferences?.locations ?? [],
+          remotePreference: profile?.preferences?.remotePreference ?? 'any',
+          workAuthorization: profile?.preferences?.workAuthorization ?? '',
+        })}`,
+        `Skills: ${JSON.stringify(skills)}`,
+        `Experiences: ${JSON.stringify(experiences)}`,
+        `Confirmed Facts: ${JSON.stringify(factList)}`,
+        `Questions: ${JSON.stringify(questions)}`,
+      ].join('\n');
+      try {
+        const res = await llm.complete({
+          messages: [
+            {
+              role: 'system',
+              content:
+                'You answer job screening questions strictly from verified candidate facts and options. Output valid JSON object only.',
+            },
+            { role: 'user', content: prompt },
+          ],
+          temperature: 0.1,
+          maxTokens: 900,
+          localOnlyMode: localOnly,
+          jsonMode: true,
+        });
+        const cleanJson = res.content
+          .trim()
+          .replace(/^```json\s*/i, '')
+          .replace(/```$/i, '')
+          .trim();
+        const parsed = JSON.parse(cleanJson) as Record<
+          string,
+          { answer?: unknown; factIds?: unknown }
+        >;
+        const out: Record<string, { answer: string; factIds?: string[] }> = {};
+        for (const [k, v] of Object.entries(parsed)) {
+          if (v && typeof v.answer === 'string' && v.answer.trim()) {
+            out[k] = {
+              answer: v.answer.trim(),
+              factIds: Array.isArray(v.factIds)
+                ? v.factIds.filter((fid): fid is string => typeof fid === 'string')
+                : [],
+            };
+          }
+        }
+        return out;
+      } catch {
+        return {};
+      }
+    },
+  });
+  let gmailClientRef: GmailClient | null = null;
+  let takeoverManagerRef: TakeoverManager | null = null;
+
+  const narrowGmailOtpReader = async (expectedDomain: string) => {
+    if (!gmailClientRef?.isConfigured() || !takeoverManagerRef) return null;
+    const activeTakeovers = [
+      ...takeoverManagerRef.listTakeovers('waiting_for_human'),
+      ...takeoverManagerRef.listTakeovers('human_in_control'),
+    ];
+    const openTk = activeTakeovers[0];
+    if (!openTk) return null;
+    const res = await readVerificationCodeFromGmail(gmailClientRef, {
+      activeTakeoverId: openTk.id,
+      isTakeoverActive: (id) => {
+        const cur = takeoverManagerRef?.getTakeover(id);
+        return Boolean(cur && (cur.status === 'waiting_for_human' || cur.status === 'human_in_control'));
+      },
+      expectedDomain,
+      maxAgeMinutes: 10,
+    });
+    if (!res.found) return null;
+    return { code: res.code, verificationUrl: res.verificationUrl };
+  };
+
+  const googleWorker = new GoogleSignInWorker({
+    credentialsRepo: repos.credentials,
+    auditLogger,
+    sessionPolicy: () => repos.profile.getProfile()?.preferences?.googleSessionPolicy ?? 'keep_session',
+    shouldAbort: () => fullRepos.permissions.getActiveGrant().grant.paused,
+    gmailOtpReader: async (dom) => (await narrowGmailOtpReader(dom))?.code ?? null,
+  });
+
+  const credentialBroker = new WebsiteLoginBroker({
+    credentialsRepo: repos.credentials,
+    browserManager,
+    policyGuard,
+    auditLogger,
+    googleWorker,
+    gmailOtpReader: narrowGmailOtpReader,
+    shouldAbort: () => fullRepos.permissions.getActiveGrant().grant.paused,
   });
   const applicationRunner = new ApplicationRunner({
     browserManager,
@@ -326,6 +479,7 @@ export async function createServerContext(
     eventBus,
     auditLogger,
     approvalManager,
+    credentialBroker,
   });
 
   approvalManager.setOnApproved(async (jobId) => {
@@ -355,8 +509,69 @@ export async function createServerContext(
       });
   });
 
-  const gmailClient = new GmailClient(repos.settings, vault);
+  const composioGoogleBridge = new ComposioGoogleBridge(composioPlugin, repos.settings);
+  const gmailClient = new GmailClient(repos.settings, vault, { proxyBridge: composioGoogleBridge });
+  gmailClientRef = gmailClient;
+  const calendarClient = new GoogleCalendarClient(gmailClient, (c) => vault.decrypt(c));
+  const inboxTriage = new InboxTriageService({ gmailClient, calendarClient });
   sourceRegistry.register(new GmailAlertsSource(gmailClient));
+
+  const connectionManager = new AccountConnectionManager({
+    connectionsRepo: repos.connections,
+    agentRepo: repos.agent,
+    gmailClient,
+    composioPlugin,
+    auditLogger,
+    eventBus,
+    browserSessionProbe: async (provider) => {
+      const savedState = repos.credentials.loadValidSessionState('owner', provider);
+      if (savedState) {
+        return { connected: true, label: 'saved_session' };
+      }
+      const stored = repos.connections.get(provider);
+      if (!browserManager.hasPersistedProfileData()) {
+        return {
+          connected: stored?.status === 'connected',
+          label: stored?.accountLabel ?? undefined,
+        };
+      }
+      const cookieCheck = await browserManager.hasPortalSessionCookies(provider);
+      if (cookieCheck.locked && stored?.status === 'connected') {
+        return { connected: true, label: stored.accountLabel ?? undefined };
+      }
+      if (cookieCheck.hasAuthCookie) {
+        return { connected: true, label: 'browser_profile' };
+      }
+      return { connected: false };
+    },
+  });
+
+  const takeoverManager = new TakeoverManager({
+    connectionsRepo: repos.connections,
+    agentRepo: repos.agent,
+    connectionManager,
+    browserManager,
+    auditLogger,
+    eventBus,
+  });
+  takeoverManagerRef = takeoverManager;
+
+  const proactiveScheduler = new ProactiveAgentScheduler({
+    agentRepo: repos.agent,
+    jobRepo: repos.jobs,
+    approvalRepo: repos.approvals,
+    mailRepo: repos.mail,
+    auditLogger,
+    onCheckTakeovers: (now) => takeoverManager.processPendingVerificationReminders(now),
+  });
+
+  const contactDiscovery = new ContactDiscoveryService({
+    contactsRepo: repos.contacts,
+    profileRepo: repos.profile,
+    settingsRepo: repos.settings,
+    policyGuard,
+    auditLogger,
+  });
 
   const replyTracker = new ReplyTracker({
     gmail: gmailClient,
@@ -364,19 +579,26 @@ export async function createServerContext(
     appRepo: repos.applications,
     jobRepo: repos.jobs,
     approvalRepo: repos.approvals,
+    contactsRepo: repos.contacts,
     llm,
     approvalManager,
+    eventBus,
+    auditLogger,
   });
 
   const outreachService = new OutreachService({
     mailRepo: repos.mail,
     jobRepo: repos.jobs,
     profileRepo: repos.profile,
+    contactsRepo: repos.contacts,
     factRetriever,
     policyGuard,
     auditLogger,
     gmail: gmailClient,
     llm,
+    eventBus,
+    tailorService,
+    pdfsDir: config.paths.pdfsDir,
   });
 
   const orchestrator = new PipelineOrchestrator({
@@ -389,8 +611,31 @@ export async function createServerContext(
     settingsRepo: repos.settings,
     sourceRegistry,
     scorer,
+    llm,
+    embeddings,
     hooks: {
       onJobScored: async (job, _score, resumeId) => {
+        if (
+          job.status === 'incomplete' ||
+          job.status === 'unverified' ||
+          job.status === 'rejected_gate' ||
+          job.status === 'below_threshold'
+        ) {
+          return;
+        }
+        const profile = repos.profile.getProfile();
+        const { applyThreshold } = resolveMatchingThresholds(profile?.preferences);
+        const latestScore = repos.jobs.getLatestScore(job.id);
+        const effectiveScore = latestScore?.score ?? _score;
+        // Review-band / unverified / gate-failed scores never enter approval queue
+        if (
+          latestScore?.gate?.passed === false ||
+          effectiveScore < applyThreshold ||
+          latestScore?.subScores?.decision === 'review' ||
+          latestScore?.subScores?.decision === 'reject'
+        ) {
+          return;
+        }
         const resumes = repos.profile.listResumes();
         const resume =
           (resumeId ? resumes.find((r) => r.id === resumeId) : null) ??
@@ -398,7 +643,6 @@ export async function createServerContext(
           resumes[0];
         if (!resume) return;
         const facts = repos.profile.listFacts().map(({ embedding: _e, ...rest }) => rest);
-        const profile = repos.profile.getProfile();
         const tailored = await tailorService.tailorForJob({
           job,
           resume,
@@ -406,17 +650,12 @@ export async function createServerContext(
           allFacts: facts,
         });
         if (tailored.document.validationStatus === 'passed') {
-          const latestScore = repos.jobs.getLatestScore(job.id);
           await approvalManager.requestApproval({
             job,
             score: latestScore,
             resume,
+            notifyChannel: false,
           });
-          chatAssistantRef.instance?.recordShownJob(job.id, 'dashboard');
-          const tgChat = telegramChannel.getStatus().chatId;
-          if (tgChat) chatAssistantRef.instance?.recordShownJob(job.id, `telegram:${tgChat}`);
-          const ibPhone = inkboxChannel.getStatus().recipientPhone?.replace(/\D+/g, '').slice(-10);
-          if (ibPhone) chatAssistantRef.instance?.recordShownJob(job.id, `imessage:${ibPhone}`);
         }
       },
       onPostScoring: async () => {
@@ -426,6 +665,15 @@ export async function createServerContext(
         );
       },
       onNotifyUser: async (message) => {
+        if (/session|login|challenge/i.test(message)) {
+          repos.agent.enqueueNotification({
+            eventType: 'session_needed',
+            dedupeKey: `session_notice:${message.slice(0, 80)}:${new Date().toISOString().slice(0, 13)}`,
+            verbatimText: message,
+            metadata: { source: 'orchestrator_hook' },
+          });
+          return;
+        }
         await approvalManager.notify(message);
       },
       onTrack: async () => {
@@ -434,6 +682,99 @@ export async function createServerContext(
         }
       },
     },
+  });
+
+  // Persist durable agent_notifications for key background lifecycle events so MyPiAgent
+  // picks them up proactively without per-job approval flooding.
+  const hybridSearch = new HybridSearchService({
+    jobs: repos.jobs,
+    profile: repos.profile,
+    contacts: repos.contacts,
+    settings: repos.settings,
+    policyGuard,
+    agentRepo: repos.agent,
+  });
+
+  const longRunProgressTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+  eventBus.subscribe((ev) => {
+    try {
+      if (ev.type === 'run.started') {
+        const timer = setTimeout(() => {
+          longRunProgressTimers.delete(ev.runId);
+          repos.agent.enqueueNotification({
+            eventType: 'task_progress',
+            dedupeKey: `run_progress:${ev.runId}`,
+            verbatimText:
+              'Still searching job boards and checking matches. I will send your summary once the run finishes.',
+            metadata: { runId: ev.runId },
+          });
+        }, 90_000);
+        timer.unref?.();
+        longRunProgressTimers.set(ev.runId, timer);
+      } else if (ev.type === 'run.finished') {
+        const pendingTimer = longRunProgressTimers.get(ev.runId);
+        if (pendingTimer) {
+          clearTimeout(pendingTimer);
+          longRunProgressTimers.delete(ev.runId);
+        }
+        const stats = (ev.stats ?? {}) as Record<string, unknown>;
+        const sources = (stats.sources ?? {}) as Record<string, { stopReason?: string }>;
+        const sessionNeeded = Object.entries(sources)
+          .filter(([, s]) => s?.stopReason === 'session_expired' || s?.stopReason === 'challenge')
+          .map(([name]) => name);
+
+        if (ev.status === 'failed') {
+          repos.agent.enqueueNotification({
+            eventType: 'task_failed',
+            dedupeKey: `run_failed:${ev.runId}`,
+            verbatimText: `Job search run failed: ${String(stats.error ?? 'Unknown error')}`,
+            metadata: { runId: ev.runId },
+          });
+        } else if (sessionNeeded.length > 0 && Number(stats.discovered ?? 0) === 0) {
+          repos.agent.enqueueNotification({
+            eventType: 'session_needed',
+            dedupeKey: `session_needed:${ev.runId}`,
+            verbatimText: `Browser login/session needed for: ${sessionNeeded.join(', ')}. Open Settings -> Connections -> Open Browser Login on desktop.`,
+            metadata: { runId: ev.runId, sources: sessionNeeded },
+          });
+        } else if (ev.status === 'completed') {
+          const { digest, messages } = buildAndPersistRunDigest({
+            repos,
+            runId: ev.runId,
+            kind: 'run',
+            stats,
+          });
+          repos.agent.enqueueNotification({
+            eventType: 'task_completed',
+            dedupeKey: `run_completed:${ev.runId}`,
+            verbatimText: messages.join('\n\n'),
+            metadata: {
+              runId: ev.runId,
+              digestId: digest.id,
+              digestParts: messages,
+              discovered: digest.summary.found,
+              aboveThreshold: digest.summary.aboveThreshold,
+            },
+          });
+        }
+      } else if (ev.type === 'outreach.updated' && ev.status === 'replied') {
+        const outreach = repos.mail.getOutreach(ev.outreachId);
+        const job = repos.jobs.getById(ev.jobId);
+        repos.agent.enqueueNotification({
+          eventType: 'reply_received',
+          dedupeKey: `reply_received:${ev.outreachId}`,
+          verbatimText: job
+            ? `Recruiter reply received for ${job.title} at ${job.company} from ${outreach?.toEmail ?? 'contact'}.`
+            : 'Recruiter reply received. Open Dashboard -> Outreach to view.',
+          metadata: { outreachId: ev.outreachId, jobId: ev.jobId },
+        });
+      }
+      // Note: per-job approval.requested events are intentionally NOT pushed to iMessage (Phase 2).
+      // Approvals live in the Dashboard and are presented in run digests and detail replies.
+    } catch (err) {
+      logger.warn({ err }, 'Failed to enqueue agent notification from EventBus');
+    }
   });
 
   let activeRunPromise: Promise<string> | null = null;
@@ -494,12 +835,20 @@ export async function createServerContext(
     composioPlugin,
     browserManager,
     answerResolver,
+    credentialBroker,
     applicationRunner,
     gmailClient,
+    calendarClient,
+    inboxTriage,
+    contactDiscovery,
     replyTracker,
     outreachService,
     orchestrator,
-    repos,
+    hybridSearch,
+    connectionManager,
+    takeoverManager,
+    proactiveScheduler,
+    repos: fullRepos,
     startRun,
     stopRun: (runId?: string) => orchestrator.requestStop(runId),
     waitForActiveRun: async () => {
@@ -511,57 +860,6 @@ export async function createServerContext(
   };
 
   triggerRef.fn = () => ctx.triggerRun!('manual');
-
-  const chatAssistant = new ChatAssistant({
-    llm,
-    approvalRepo: repos.approvals,
-    jobRepo: repos.jobs,
-    profileRepo: repos.profile,
-    answerRepo: repos.answers,
-    settingsRepo: repos.settings,
-    auditLogger,
-    decideApproval: (approvalId, decision) => approvalManager.decideApproval(approvalId, decision),
-    requestApprovalForJob: async (jobId) => {
-      const job = repos.jobs.getById(jobId);
-      if (!job) throw new Error('Job not found');
-      const score = repos.jobs.getLatestScore(jobId);
-      const resume = score?.resumeId ? repos.profile.getResume(score.resumeId) : null;
-      return approvalManager.requestApproval({ job, score, resume });
-    },
-    triggerRun: async (opts) => {
-      const { runId } = await orchestrator.runOnce('manual', opts);
-      return runId;
-    },
-    stopRun: () => orchestrator.requestStop(),
-    getStatusSummary: getStatusText,
-    draftCompanyEmail: async ({ jobId, toEmail }) => {
-      const job = repos.jobs.getById(jobId);
-      if (!job) throw new Error('Job not found');
-      const fallbackDomain = job.company.toLowerCase().replace(/[^a-z0-9]/g, '') || 'company';
-      const draft = await outreachService.draftRecruiterOutreach({
-        job,
-        toEmail: toEmail || `careers@${fallbackDomain}.com`,
-      });
-      return {
-        subject: draft.subject,
-        body: draft.body,
-        savedToGmail: gmailClient.isConfigured(),
-      };
-    },
-    embedText: async (q, localOnlyMode) => {
-      const res = await embeddings.embed(q, { localOnlyMode });
-      return res.vector;
-    },
-    embedAnswer: async (q) => {
-      const res = await embeddings.embed(q, {
-        localOnlyMode: repos.profile.getProfile()?.preferences.localOnlyMode,
-      });
-      return Buffer.from(new Float32Array(res.vector).buffer);
-    },
-  });
-  chatAssistantRef.instance = chatAssistant;
-  ctx.chatAssistant = chatAssistant;
-  chatRef.fn = (text, sessionId) => chatAssistant.handleMessage(text, sessionId);
 
   return ctx;
 }

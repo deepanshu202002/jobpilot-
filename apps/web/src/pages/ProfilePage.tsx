@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Plus, Trash2 } from 'lucide-react';
+import { Plus, RefreshCw, Sparkles, Trash2 } from 'lucide-react';
 import { FACT_KINDS, type FactKind, type ProfilePreferences } from '@jobpilot/shared';
 import { apiClient } from '../api/client.js';
 import { Badge } from '../components/ui/Badge.js';
@@ -68,6 +68,14 @@ export function ProfilePage() {
   const profileQuery = useQuery({ queryKey: ['profile'], queryFn: apiClient.getProfile });
   const prefsQuery = useQuery({ queryKey: ['preferences'], queryFn: apiClient.getPreferences });
   const factsQuery = useQuery({ queryKey: ['facts'], queryFn: () => apiClient.getFacts() });
+  const intelligenceQuery = useQuery({
+    queryKey: ['profileIntelligence'],
+    queryFn: apiClient.getProfileIntelligence,
+  });
+  const learnedQuery = useQuery({
+    queryKey: ['learnedProfileProposals'],
+    queryFn: apiClient.getLearnedProfileProposals,
+  });
 
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
@@ -90,11 +98,14 @@ export function ProfilePage() {
   const [maxJobAgeDays, setMaxJobAgeDays] = useState<string>('30');
   const [scoreThreshold, setScoreThreshold] = useState('75');
   const [reviewThreshold, setReviewThreshold] = useState('55');
+  const [borderlineBand, setBorderlineBand] = useState('8');
+  const [dailyProactiveCap, setDailyProactiveCap] = useState('6');
   const [maxYearsGap, setMaxYearsGap] = useState('1');
   const [excludedTitleKeywords, setExcludedTitleKeywords] = useState<string[]>([]);
   const [employmentTypes, setEmploymentTypes] = useState<string[]>(['full_time']);
   const [countInternshipsAsExp, setCountInternshipsAsExp] = useState(false);
   const [countProjectsAsExp, setCountProjectsAsExp] = useState(false);
+  const [highRecallMode, setHighRecallMode] = useState(true);
   const [dailyCap, setDailyCap] = useState('10');
 
   const [newFactKind, setNewFactKind] = useState<FactKind>('experience');
@@ -137,11 +148,14 @@ export function ProfilePage() {
       );
       setScoreThreshold(String(prefs.scoreThreshold));
       setReviewThreshold(String(prefs.reviewThreshold ?? 55));
+      setBorderlineBand(String(prefs.borderlineBand ?? 8));
+      setDailyProactiveCap(String(prefs.dailyProactiveCap ?? 6));
       setMaxYearsGap(String(prefs.maxYearsGap ?? 1));
       setExcludedTitleKeywords(prefs.excludedTitleKeywords ?? []);
       setEmploymentTypes(prefs.employmentTypes ?? ['full_time']);
       setCountInternshipsAsExp(Boolean(prefs.countInternshipsAsExperience));
       setCountProjectsAsExp(Boolean(prefs.countProjectsAsExperience));
+      setHighRecallMode(prefs.highRecallMode !== false);
       setDailyCap(String(prefs.dailyApplicationCap));
     }
   }, [prefsQuery.data]);
@@ -191,6 +205,7 @@ export function ProfilePage() {
         scoreThreshold: 75,
         reviewThreshold: 55,
         borderlineBand: 8,
+        highRecallMode: true,
         dailyApplicationCap: 10,
         dailyOutreachCap: 5,
         scheduleCron: 'interval:45m',
@@ -228,13 +243,19 @@ export function ProfilePage() {
             : parsedMinSalary,
         salaryCurrency: salaryCurrency.trim() || 'USD',
         maxJobAgeDays: maxJobAgeDays === '' ? null : Number(maxJobAgeDays) || 30,
-        scoreThreshold: Number(scoreThreshold) || 75,
-        reviewThreshold: Number(reviewThreshold) || 55,
+        scoreThreshold: Math.max(0, Math.min(100, Number(scoreThreshold) || 75)),
+        reviewThreshold: Math.min(
+          Math.max(0, Math.min(100, Number(scoreThreshold) || 75)),
+          Math.max(0, Math.min(100, Number(reviewThreshold) || 55)),
+        ),
+        borderlineBand: Math.max(0, Math.min(25, Number(borderlineBand) || 8)),
+        dailyProactiveCap: Math.max(1, Math.min(24, Number(dailyProactiveCap) || 6)),
         maxYearsGap: Number(maxYearsGap) || 1,
         excludedTitleKeywords,
         employmentTypes,
         countInternshipsAsExperience: countInternshipsAsExp,
         countProjectsAsExperience: countProjectsAsExp,
+        highRecallMode,
         dailyApplicationCap: Number(dailyCap) || 10,
       });
     },
@@ -270,6 +291,50 @@ export function ProfilePage() {
   const deleteFactMutation = useMutation({
     mutationFn: apiClient.deleteFact,
     onSuccess: () => void queryClient.invalidateQueries({ queryKey: ['facts'] }),
+  });
+
+  const refreshIntelligenceMutation = useMutation({
+    mutationFn: apiClient.refreshProfileIntelligence,
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['profileIntelligence'] });
+      pushToast({ title: 'AI candidate profile refreshed', variant: 'success' });
+    },
+    onError: (err) => {
+      pushToast({
+        title: 'Failed to refresh AI analysis',
+        description: err instanceof Error ? err.message : 'Check your LLM connection.',
+        variant: 'danger',
+      });
+    },
+  });
+
+  const decideLearnedMutation = useMutation({
+    mutationFn: ({ id, decision }: { id: string; decision: 'accepted' | 'rejected' }) =>
+      apiClient.decideLearnedProfileProposal(id, decision),
+    onSuccess: (_res, vars) => {
+      void queryClient.invalidateQueries({ queryKey: ['learnedProfileProposals'] });
+      void queryClient.invalidateQueries({ queryKey: ['preferences'] });
+      void queryClient.invalidateQueries({ queryKey: ['profile'] });
+      pushToast({
+        title:
+          vars.decision === 'accepted'
+            ? 'Applied learned suggestion to Search Profile'
+            : 'Dismissed suggestion',
+        variant: 'success',
+      });
+    },
+  });
+
+  const undoProfileMutation = useMutation({
+    mutationFn: apiClient.undoSearchProfile,
+    onSuccess: (res) => {
+      void queryClient.invalidateQueries({ queryKey: ['learnedProfileProposals'] });
+      void queryClient.invalidateQueries({ queryKey: ['preferences'] });
+      pushToast({
+        title: res.undone ? 'Reverted last Search Profile change' : 'Nothing left to undo',
+        variant: 'info',
+      });
+    },
   });
 
   if (profileQuery.isLoading || factsQuery.isLoading) return <Skeleton className="h-64" />;
@@ -592,6 +657,22 @@ export function ProfilePage() {
             onChange={(e) => setReviewThreshold(e.target.value)}
           />
           <Input
+            label="Borderline Band (+/-)"
+            type="number"
+            min="0"
+            max="25"
+            value={borderlineBand}
+            onChange={(e) => setBorderlineBand(e.target.value)}
+          />
+          <Input
+            label="Daily iMessage Digest Cap"
+            type="number"
+            min="1"
+            max="24"
+            value={dailyProactiveCap}
+            onChange={(e) => setDailyProactiveCap(e.target.value)}
+          />
+          <Input
             label="Max Years Gap Tolerance"
             type="number"
             min="0"
@@ -729,8 +810,241 @@ export function ProfilePage() {
               />
               <span>Count projects toward total years of experience</span>
             </label>
+            <label className="flex cursor-pointer items-center gap-2">
+              <input
+                type="checkbox"
+                checked={highRecallMode}
+                onChange={(e) => setHighRecallMode(e.target.checked)}
+                className="h-3.5 w-3.5 rounded border-border accent-accent"
+              />
+              <span>
+                High-Recall Discovery Mode (admit adjacent roles, transferable skills & project
+                capabilities)
+              </span>
+            </label>
           </div>
         </div>
+      </Card>
+
+      {intelligenceQuery.data?.insight && (
+        <Card
+          title="AI Candidate Profile Intelligence & Role Expansion"
+          description="Demonstrated capabilities weighted over listed skills, dynamic semantic skill links, and expanded job titles discovered from your CV."
+          actions={
+            <Button
+              size="sm"
+              variant="secondary"
+              loading={refreshIntelligenceMutation.isPending}
+              onClick={() => refreshIntelligenceMutation.mutate()}
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              Refresh AI Analysis
+            </Button>
+          }
+        >
+          {(() => {
+            const insight = intelligenceQuery.data.insight;
+            return (
+              <div className="space-y-4 text-xs">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Sparkles className="h-4 w-4 text-accent" />
+                  <span className="font-medium text-fg">
+                    Suitable Seniorities:{' '}
+                    {insight.suitableSeniorities.length > 0
+                      ? insight.suitableSeniorities.join(', ')
+                      : 'Flexible'}
+                  </span>
+                  {insight.capabilitySummary && (
+                    <span className="text-fg-muted">— {insight.capabilitySummary}</span>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+                  <div>
+                    <p className="mb-1.5 font-semibold uppercase tracking-wide text-fg-muted">
+                      Demonstrated Skills (Projects & Work)
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {insight.demonstratedSkills.length > 0 ? (
+                        insight.demonstratedSkills.slice(0, 18).map((s) => (
+                          <Badge key={s} variant="success">
+                            {s}
+                          </Badge>
+                        ))
+                      ) : (
+                        <span className="text-fg-muted">Upload a CV or add project facts.</span>
+                      )}
+                    </div>
+                  </div>
+                  <div>
+                    <p className="mb-1.5 font-semibold uppercase tracking-wide text-fg-muted">
+                      Listed / Additional Skills
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {insight.listedOnlySkills.length > 0 ? (
+                        insight.listedOnlySkills.slice(0, 18).map((s) => (
+                          <Badge key={s} variant="neutral">
+                            {s}
+                          </Badge>
+                        ))
+                      ) : (
+                        <span className="text-fg-muted">
+                          None extra beyond demonstrated skills.
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+                  <div>
+                    <p className="mb-1.5 font-semibold uppercase tracking-wide text-fg-muted">
+                      Direct Roles
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {insight.expandedRoles.direct.map((r) => (
+                        <Badge key={r} variant="info">
+                          {r}
+                        </Badge>
+                      ))}
+                    </div>
+                  </div>
+                  <div>
+                    <p className="mb-1.5 font-semibold uppercase tracking-wide text-fg-muted">
+                      Adjacent Roles
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {insight.expandedRoles.adjacent.map((r) => (
+                        <Badge key={r} variant="warning">
+                          {r}
+                        </Badge>
+                      ))}
+                    </div>
+                  </div>
+                  <div>
+                    <p className="mb-1.5 font-semibold uppercase tracking-wide text-fg-muted">
+                      Emerging & Hybrid Roles
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {insight.expandedRoles.emergingHybrid.map((r) => (
+                        <Badge key={r} variant="neutral">
+                          {r}
+                        </Badge>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                {insight.skillRelationships.length > 0 && (
+                  <div>
+                    <p className="mb-1.5 font-semibold uppercase tracking-wide text-fg-muted">
+                      Semantic & Transferable Skill Graph
+                    </p>
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      {insight.skillRelationships.slice(0, 8).map((rel) => (
+                        <div
+                          key={rel.skill}
+                          className="rounded-sm border border-border bg-surface-muted/30 p-2"
+                        >
+                          <span className="font-semibold text-fg">{rel.skill}</span>
+                          {rel.equivalents.length > 0 && (
+                            <span className="text-fg-muted">
+                              {' '}
+                              → {rel.equivalents.slice(0, 4).join(', ')}
+                            </span>
+                          )}
+                          {rel.transferableCapabilities.length > 0 && (
+                            <p className="text-[11px] text-fg-muted">
+                              Transferable: {rel.transferableCapabilities.slice(0, 3).join(', ')}
+                            </p>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+        </Card>
+      )}
+
+      <Card
+        title="What I've Learned & Pending Suggestions"
+        description="Suggestions learned from your chat feedback and skip patterns. Nothing updates your Search Profile silently without your approval."
+        actions={
+          (learnedQuery.data?.undoAvailable ?? 0) > 0 ? (
+            <Button
+              size="sm"
+              variant="secondary"
+              loading={undoProfileMutation.isPending}
+              onClick={() => undoProfileMutation.mutate()}
+            >
+              Undo Last Change ({learnedQuery.data?.undoAvailable ?? 0})
+            </Button>
+          ) : undefined
+        }
+      >
+        {(learnedQuery.data?.proposals ?? []).length === 0 ? (
+          <p className="text-xs text-fg-muted">
+            No learned profile suggestions yet. When you skip jobs with a reason or give feedback
+            in iMessage, proposed refinements will appear here for one-click approval.
+          </p>
+        ) : (
+          <div className="space-y-2 text-xs">
+            {(learnedQuery.data?.proposals ?? []).map((p) => (
+              <div
+                key={p.id}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-border bg-surface-muted/30 px-3 py-2"
+              >
+                <div className="space-y-0.5">
+                  <div className="flex items-center gap-2">
+                    <span className="font-semibold text-fg">
+                      {p.field} ({p.action}: {String(p.proposedValue)})
+                    </span>
+                    <Badge
+                      variant={
+                        p.status === 'accepted'
+                          ? 'success'
+                          : p.status === 'rejected'
+                            ? 'neutral'
+                            : 'warning'
+                      }
+                    >
+                      {p.status}
+                    </Badge>
+                  </div>
+                  <p className="text-fg-muted">
+                    {p.reason} • Source: {p.source}
+                  </p>
+                </div>
+                {p.status === 'proposed' && (
+                  <div className="flex items-center gap-2">
+                    <Button
+                      size="sm"
+                      loading={decideLearnedMutation.isPending}
+                      onClick={() =>
+                        decideLearnedMutation.mutate({ id: p.id, decision: 'accepted' })
+                      }
+                    >
+                      Accept
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      loading={decideLearnedMutation.isPending}
+                      onClick={() =>
+                        decideLearnedMutation.mutate({ id: p.id, decision: 'rejected' })
+                      }
+                    >
+                      Dismiss
+                    </Button>
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
       </Card>
 
       <Card

@@ -3,6 +3,7 @@ import { desc, eq, inArray } from 'drizzle-orm';
 import {
   type FactInput,
   type FactKind,
+  type FactProvenanceSource,
   type ParsedResume,
   type Profile,
   type ProfileFact,
@@ -13,7 +14,13 @@ import {
   profilePreferencesSchema,
 } from '@jobpilot/shared';
 import type { JobpilotDb } from '../client.js';
-import { profile, profileFacts, resumes, tailoredDocuments } from '../schema.js';
+import {
+  profile,
+  profileFactVersions,
+  profileFacts,
+  resumes,
+  tailoredDocuments,
+} from '../schema.js';
 
 export class ProfileRepository {
   constructor(private readonly db: JobpilotDb) {}
@@ -197,19 +204,31 @@ export class ProfileRepository {
     return res.changes > 0;
   }
 
-  listFacts(kind?: FactKind): Array<ProfileFact & { embedding: Buffer | null }> {
+  listFacts(
+    kind?: FactKind,
+    options?: { confirmedOnly?: boolean },
+  ): Array<ProfileFact & { embedding: Buffer | null }> {
     const rows = kind
       ? this.db.select().from(profileFacts).where(eq(profileFacts.kind, kind)).all()
       : this.db.select().from(profileFacts).all();
-    return rows.map((r) => ({
+    const mapped = rows.map((r) => ({
       id: r.id,
       kind: r.kind as FactKind,
       text: r.text,
       structured: JSON.parse(r.structuredJson || '{}') as Record<string, unknown>,
       sourceResumeId: r.sourceResumeId ?? null,
+      provenanceSource: (r.provenanceSource as FactProvenanceSource) ?? 'user_confirmed',
+      provenanceChannel: r.provenanceChannel ?? 'dashboard',
+      provenanceActor: r.provenanceActor ?? 'user',
+      version: r.version ?? 1,
+      confirmedAt: r.confirmedAt ?? null,
       embedding: r.embedding ?? null,
       createdAt: r.createdAt,
     }));
+    if (options?.confirmedOnly) {
+      return mapped.filter((f) => f.provenanceSource !== 'pending_confirmation');
+    }
+    return mapped;
   }
 
   getFact(id: string): ProfileFact | null {
@@ -221,6 +240,11 @@ export class ProfileRepository {
       text: r.text,
       structured: JSON.parse(r.structuredJson || '{}') as Record<string, unknown>,
       sourceResumeId: r.sourceResumeId ?? null,
+      provenanceSource: (r.provenanceSource as FactProvenanceSource) ?? 'user_confirmed',
+      provenanceChannel: r.provenanceChannel ?? 'dashboard',
+      provenanceActor: r.provenanceActor ?? 'user',
+      version: r.version ?? 1,
+      confirmedAt: r.confirmedAt ?? null,
       createdAt: r.createdAt,
     };
   }
@@ -238,25 +262,74 @@ export class ProfileRepository {
       text: r.text,
       structured: JSON.parse(r.structuredJson || '{}') as Record<string, unknown>,
       sourceResumeId: r.sourceResumeId ?? null,
+      provenanceSource: (r.provenanceSource as FactProvenanceSource) ?? 'user_confirmed',
+      provenanceChannel: r.provenanceChannel ?? 'dashboard',
+      provenanceActor: r.provenanceActor ?? 'user',
+      version: r.version ?? 1,
+      confirmedAt: r.confirmedAt ?? null,
       createdAt: r.createdAt,
     }));
   }
 
-  createFact(input: FactInput & { id?: string; embedding?: Buffer | null }): ProfileFact {
+  getFactVersions(factId: string) {
+    return this.db
+      .select()
+      .from(profileFactVersions)
+      .where(eq(profileFactVersions.factId, factId))
+      .all();
+  }
+
+  createFact(
+    input: FactInput & {
+      id?: string;
+      embedding?: Buffer | null;
+      provenanceSource?: FactProvenanceSource;
+      provenanceChannel?: string;
+      provenanceActor?: string;
+      confirmedAt?: string | null;
+    },
+  ): ProfileFact {
     const id = input.id ?? crypto.randomUUID();
     const now = new Date().toISOString();
-    this.db
-      .insert(profileFacts)
-      .values({
-        id,
-        kind: input.kind,
-        text: input.text,
-        structuredJson: JSON.stringify(input.structured ?? {}),
-        sourceResumeId: input.sourceResumeId ?? null,
-        embedding: input.embedding ?? null,
-        createdAt: now,
-      })
-      .run();
+    const provenanceSource = input.provenanceSource ?? 'user_confirmed';
+    const provenanceChannel = input.provenanceChannel ?? 'dashboard';
+    const provenanceActor = input.provenanceActor ?? 'user';
+    const confirmedAt = input.confirmedAt ?? (provenanceSource === 'user_confirmed' ? now : null);
+
+    this.db.transaction((tx) => {
+      tx.insert(profileFacts)
+        .values({
+          id,
+          kind: input.kind,
+          text: input.text,
+          structuredJson: JSON.stringify(input.structured ?? {}),
+          sourceResumeId: input.sourceResumeId ?? null,
+          provenanceSource,
+          provenanceChannel,
+          provenanceActor,
+          version: 1,
+          confirmedAt,
+          embedding: input.embedding ?? null,
+          createdAt: now,
+        })
+        .run();
+
+      tx.insert(profileFactVersions)
+        .values({
+          id: crypto.randomUUID(),
+          factId: id,
+          version: 1,
+          kind: input.kind,
+          text: input.text,
+          structuredJson: JSON.stringify(input.structured ?? {}),
+          provenanceSource,
+          provenanceChannel,
+          provenanceActor,
+          confirmedAt,
+          createdAt: now,
+        })
+        .run();
+    });
     const created = this.getFact(id);
     if (!created) throw new Error('Failed to create fact');
     return created;
@@ -264,10 +337,31 @@ export class ProfileRepository {
 
   updateFact(
     id: string,
-    patch: Partial<FactInput> & { embedding?: Buffer | null },
+    patch: Partial<FactInput> & {
+      embedding?: Buffer | null;
+      provenanceSource?: FactProvenanceSource;
+      provenanceChannel?: string;
+      provenanceActor?: string;
+      confirmedAt?: string | null;
+    },
   ): ProfileFact | null {
     const existing = this.getFact(id);
     if (!existing) return null;
+
+    const now = new Date().toISOString();
+    const nextVersion = (existing.version ?? 1) + 1;
+    const nextKind = patch.kind ?? existing.kind;
+    const nextText = patch.text ?? existing.text;
+    const nextStructured = patch.structured ?? existing.structured;
+    const nextSource = patch.provenanceSource ?? existing.provenanceSource ?? 'user_confirmed';
+    const nextChannel = patch.provenanceChannel ?? existing.provenanceChannel ?? 'dashboard';
+    const nextActor = patch.provenanceActor ?? existing.provenanceActor ?? 'user';
+    const nextConfirmedAt =
+      patch.confirmedAt !== undefined
+        ? patch.confirmedAt
+        : nextSource === 'user_confirmed'
+          ? now
+          : (existing.confirmedAt ?? null);
 
     this.db.transaction((tx) => {
       tx.update(profileFacts)
@@ -279,8 +373,29 @@ export class ProfileRepository {
             : {}),
           ...(patch.sourceResumeId !== undefined ? { sourceResumeId: patch.sourceResumeId } : {}),
           ...(patch.embedding !== undefined ? { embedding: patch.embedding } : {}),
+          provenanceSource: nextSource,
+          provenanceChannel: nextChannel,
+          provenanceActor: nextActor,
+          version: nextVersion,
+          confirmedAt: nextConfirmedAt,
         })
         .where(eq(profileFacts.id, id))
+        .run();
+
+      tx.insert(profileFactVersions)
+        .values({
+          id: crypto.randomUUID(),
+          factId: id,
+          version: nextVersion,
+          kind: nextKind,
+          text: nextText,
+          structuredJson: JSON.stringify(nextStructured),
+          provenanceSource: nextSource,
+          provenanceChannel: nextChannel,
+          provenanceActor: nextActor,
+          confirmedAt: nextConfirmedAt,
+          createdAt: now,
+        })
         .run();
 
       // Mark tailored documents citing this fact as stale

@@ -1,9 +1,8 @@
 import { Inkbox } from '@inkbox/sdk';
 import type { SecretsVault } from '@jobpilot/core';
 import type { SettingsRepository } from '@jobpilot/db';
-import type { DecisionHandler } from './telegram.js';
-import { formatApprovalText } from './templates.js';
-import type { ApprovalRequestPayload, Channel } from './types.js';
+import { formatOutreachApprovalText } from './templates.js';
+import type { ApprovalRequestPayload, Channel, OutreachApprovalPayload } from './types.js';
 
 export interface InkboxChannelConfig {
   enabled: boolean;
@@ -36,34 +35,23 @@ export interface InkboxSetupResult {
   message: string;
 }
 
-function normalizePhoneDigits(phone: string | null | undefined): string {
-  return (phone ?? '').replace(/\D+/g, '').slice(-10);
-}
-
 /**
- * Inkbox SDK channel plugin supporting two-way iMessage approvals/Q&A and outbound email.
- * OFF by default; requires an INKBOX_API_KEY and agent identity to activate.
+ * Inkbox SDK outbound channel plugin for approvals, notifications, and Email.
+ * Inbound iMessage polling is intentionally disabled here so MyPiAgent (@jobpilot/mypi-gateway)
+ * is the sole listener and single autonomous agent on Inkbox iMessage.
  */
 export class InkboxChannel implements Channel {
   readonly id = 'inkbox';
-  readonly name = 'Inkbox (iMessage / Email)';
+  readonly name = 'Inkbox (Outbound iMessage / Email)';
 
-  private pollTimer: ReturnType<typeof setInterval> | null = null;
-  private pollBusy = false;
   private running = false;
-  private readonly processedMessageIds = new Set<string>();
   private pendingAnswerResolve: ((text: string) => void) | null = null;
   private pendingAnswerReject: ((err: Error) => void) | null = null;
+  private unansweredQuotaPausedUntil = 0;
 
   constructor(
     private readonly settingsRepo: SettingsRepository,
     private readonly vault: SecretsVault,
-    private readonly onDecision?: DecisionHandler,
-    private readonly handlers?: {
-      onTriggerRun?: () => Promise<string>;
-      onStatus?: () => string;
-      onMessage?: (text: string, sessionId: string) => Promise<string>;
-    },
   ) {}
 
   private loadRawConfig(): {
@@ -169,6 +157,25 @@ export class InkboxChannel implements Channel {
     return this.loadConfig() !== null;
   }
 
+  /**
+   * Inbound iMessage polling is intentionally handled solely by @jobpilot/mypi-gateway,
+   * so InkboxChannel cannot synchronously wait on a reply to askQuestion().
+   */
+  canAskQuestions(): boolean {
+    return false;
+  }
+
+  private handleInkboxSendError(err: unknown): never {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (/unanswered_message_quota_exceeded|consecutive unanswered-message limit/i.test(msg)) {
+      this.unansweredQuotaPausedUntil = Date.now() + 60 * 60_000;
+      throw new Error(
+        'iMessage notification paused: Inkbox reached its 30 consecutive unanswered-message limit. Reply once in iMessage to reset the quota.',
+      );
+    }
+    throw err instanceof Error ? err : new Error(msg);
+  }
+
   async setupIMessage(input: {
     apiKey?: string;
     agentHandle: string;
@@ -253,190 +260,27 @@ export class InkboxChannel implements Channel {
     };
   }
 
-  private recordShortCode(approvalId: string): string {
-    const state = this.settingsRepo.get<{ next?: number; map?: Record<string, string> }>(
-      'inkbox_approval_codes',
-    ) ?? { next: 1, map: {} };
-    const code = String(state.next ?? 1);
-    const map = { ...(state.map ?? {}), [code]: approvalId };
-    // Keep last 50 codes bounded
-    const keys = Object.keys(map);
-    if (keys.length > 50) {
-      for (const old of keys.slice(0, keys.length - 50)) {
-        delete map[old];
-      }
-    }
-    this.settingsRepo.set('inkbox_approval_codes', {
-      next: (state.next ?? 1) + 1,
-      latestApprovalId: approvalId,
-      map,
-    });
-    return code;
-  }
-
-  private resolveApprovalCode(code?: string): string | null {
-    const state = this.settingsRepo.get<{
-      latestApprovalId?: string;
-      map?: Record<string, string>;
-    }>('inkbox_approval_codes');
-    if (!state) return null;
-    if (code && state.map?.[code]) {
-      return state.map[code]!;
-    }
-    return state.latestApprovalId ?? null;
-  }
-
-  private async pollInboundIMessages(): Promise<void> {
-    if (this.pollBusy) return;
-    const cfg = this.loadConfig();
-    if (!cfg || !cfg.recipientPhone) return;
-
-    this.pollBusy = true;
-    try {
-      const client = new Inkbox({ apiKey: cfg.apiKey });
-      const identity = await client.getIdentity(cfg.agentHandle);
-      const messages = await identity.listIMessages({ isRead: false, limit: 20 });
-      const targetDigits = normalizePhoneDigits(cfg.recipientPhone);
-
-      // Process oldest unread first
-      const inbound = [...messages]
-        .reverse()
-        .filter((m) => m.direction === 'inbound' && Boolean(m.content?.trim()));
-
-      for (const msg of inbound) {
-        if (this.processedMessageIds.has(msg.id)) {
-          continue;
-        }
-        const senderDigits = normalizePhoneDigits(msg.senderNumber ?? msg.remoteNumber);
-        if (targetDigits && senderDigits && senderDigits !== targetDigits) {
-          continue;
-        }
-
-        this.processedMessageIds.add(msg.id);
-        if (this.processedMessageIds.size > 200) {
-          const oldest = this.processedMessageIds.values().next().value;
-          if (oldest) this.processedMessageIds.delete(oldest);
-        }
-        await identity.markIMessageConversationRead(msg.conversationId).catch(() => {});
-        const text = (msg.content ?? '').trim();
-
-        if (this.pendingAnswerResolve) {
-          const resolve = this.pendingAnswerResolve;
-          this.pendingAnswerResolve = null;
-          this.pendingAnswerReject = null;
-          resolve(text);
-          continue;
-        }
-
-        if (this.handlers?.onMessage) {
-          try {
-            const sessionId = `imessage:${targetDigits || 'default'}`;
-            const reply = await this.handlers.onMessage(text, sessionId);
-            if (reply) {
-              await identity.sendIMessage({ to: cfg.recipientPhone, text: reply }).catch(() => {});
-            }
-          } catch (err) {
-            await identity
-              .sendIMessage({
-                to: cfg.recipientPhone,
-                text: `Error: ${err instanceof Error ? err.message : String(err)}`,
-              })
-              .catch(() => {});
-          }
-          continue;
-        }
-
-        const applyMatch = text.match(/^(?:apply|approve|yes)(?:\s+#?(\d+))?$/i);
-        if (applyMatch && this.onDecision) {
-          const approvalId = this.resolveApprovalCode(applyMatch[1]);
-          if (approvalId) {
-            try {
-              await this.onDecision(approvalId, 'approved');
-              await identity
-                .sendIMessage({
-                  to: cfg.recipientPhone,
-                  text: `Approved (#${applyMatch[1] ?? 'latest'}). Starting application now.`,
-                })
-                .catch(() => {});
-            } catch (err) {
-              await identity
-                .sendIMessage({
-                  to: cfg.recipientPhone,
-                  text: `Could not approve: ${err instanceof Error ? err.message : String(err)}`,
-                })
-                .catch(() => {});
-            }
-          } else {
-            await identity
-              .sendIMessage({ to: cfg.recipientPhone, text: 'No pending approval found.' })
-              .catch(() => {});
-          }
-          continue;
-        }
-
-        const skipMatch = text.match(/^(?:skip|reject|no)(?:\s+#?(\d+))?$/i);
-        if (skipMatch && this.onDecision) {
-          const approvalId = this.resolveApprovalCode(skipMatch[1]);
-          if (approvalId) {
-            try {
-              await this.onDecision(approvalId, 'skipped');
-              await identity
-                .sendIMessage({
-                  to: cfg.recipientPhone,
-                  text: `Skipped (#${skipMatch[1] ?? 'latest'}).`,
-                })
-                .catch(() => {});
-            } catch (err) {
-              await identity
-                .sendIMessage({
-                  to: cfg.recipientPhone,
-                  text: `Could not skip: ${err instanceof Error ? err.message : String(err)}`,
-                })
-                .catch(() => {});
-            }
-          }
-          continue;
-        }
-
-        if (/^status$/i.test(text)) {
-          const summary = this.handlers?.onStatus?.() ?? 'jobpilot iMessage channel is online.';
-          await identity.sendIMessage({ to: cfg.recipientPhone, text: summary }).catch(() => {});
-          continue;
-        }
-
-        if (/^run$/i.test(text) && this.handlers?.onTriggerRun) {
-          const runId = await this.handlers.onTriggerRun().catch((e) => String(e));
-          await identity
-            .sendIMessage({
-              to: cfg.recipientPhone,
-              text: `Started jobpilot discovery run: ${runId}`,
-            })
-            .catch(() => {});
-        }
-      }
-    } catch {
-      // Ignore transient network errors during background polling
-    } finally {
-      this.pollBusy = false;
-    }
+  /**
+   * Resolves a pending interactive question (e.g. from dashboard or MyPiAgent API relay).
+   */
+  submitAnswer(text: string): boolean {
+    if (!this.pendingAnswerResolve) return false;
+    const resolve = this.pendingAnswerResolve;
+    this.pendingAnswerResolve = null;
+    this.pendingAnswerReject = null;
+    resolve(text.trim());
+    return true;
   }
 
   async start(): Promise<void> {
     if (this.running) return;
     const cfg = this.loadConfig();
     if (!cfg || !cfg.recipientPhone) return;
-
+    // Outbound-only: inbound iMessages are handled exclusively by @jobpilot/mypi-gateway.
     this.running = true;
-    this.pollTimer = setInterval(() => {
-      void this.pollInboundIMessages();
-    }, 6_000);
   }
 
   async stop(): Promise<void> {
-    if (this.pollTimer) {
-      clearInterval(this.pollTimer);
-      this.pollTimer = null;
-    }
     this.running = false;
     if (this.pendingAnswerReject) {
       this.pendingAnswerReject(new Error('Inkbox channel stopped'));
@@ -448,12 +292,36 @@ export class InkboxChannel implements Channel {
   async sendApprovalRequest(payload: ApprovalRequestPayload): Promise<string | null> {
     const cfg = this.loadConfig();
     if (!cfg) return null;
+
+    // Per-job approval notifications to iMessage are disabled by outbound policy (Phase 2).
+    // Approvals stay in the Dashboard and are surfaced via the run digest, detail replies, and explicit YES <code> confirmation.
+    if (cfg.recipientPhone) {
+      return null;
+    }
+
     const client = new Inkbox({ apiKey: cfg.apiKey });
     const identity = await client.getIdentity(cfg.agentHandle);
 
+    if (cfg.recipientEmail) {
+      const msg = await identity.sendEmail({
+        to: [cfg.recipientEmail],
+        subject: `[jobpilot] Review: ${payload.job.title} at ${payload.job.company}`,
+        bodyText: `${payload.job.title} at ${payload.job.company} (${payload.job.location}). Open the Dashboard Approvals page to review or decide.`,
+      });
+      return msg.id;
+    }
+
+    return null;
+  }
+
+  async sendOutreachApprovalRequest(payload: OutreachApprovalPayload): Promise<string | null> {
+    const cfg = this.loadConfig();
+    if (!cfg) return null;
+    const client = new Inkbox({ apiKey: cfg.apiKey });
+    const identity = await client.getIdentity(cfg.agentHandle);
+    const text = formatOutreachApprovalText(payload);
+
     if (cfg.recipientPhone) {
-      this.recordShortCode(payload.approvalId);
-      const text = formatApprovalText(payload);
       const msg = await identity.sendIMessage({
         to: cfg.recipientPhone,
         text,
@@ -464,8 +332,8 @@ export class InkboxChannel implements Channel {
     if (cfg.recipientEmail) {
       const msg = await identity.sendEmail({
         to: [cfg.recipientEmail],
-        subject: `[jobpilot] Approval: ${payload.job.title} at ${payload.job.company}`,
-        bodyText: `${formatApprovalText(payload)}\n\nReview in dashboard to Approve or Skip.`,
+        subject: `[jobpilot] Email Approval: ${payload.subject}`,
+        bodyText: text,
       });
       return msg.id;
     }
@@ -476,14 +344,21 @@ export class InkboxChannel implements Channel {
   async sendNotification(message: string): Promise<void> {
     const cfg = this.loadConfig();
     if (!cfg) return;
+    if (Date.now() < this.unansweredQuotaPausedUntil) {
+      return;
+    }
     const client = new Inkbox({ apiKey: cfg.apiKey });
     const identity = await client.getIdentity(cfg.agentHandle);
 
     if (cfg.recipientPhone) {
-      await identity.sendIMessage({
-        to: cfg.recipientPhone,
-        text: message,
-      });
+      try {
+        await identity.sendIMessage({
+          to: cfg.recipientPhone,
+          text: message,
+        });
+      } catch (err) {
+        this.handleInkboxSendError(err);
+      }
       return;
     }
 
@@ -501,12 +376,26 @@ export class InkboxChannel implements Channel {
     if (!cfg || !cfg.recipientPhone) {
       throw new Error('Inkbox iMessage phone number is not configured');
     }
+    if (!this.canAskQuestions()) {
+      throw new Error(
+        'InkboxChannel is outbound-only; answer missing fields via Dashboard Answer Bank or MyPiAgent chat.',
+      );
+    }
+    if (Date.now() < this.unansweredQuotaPausedUntil) {
+      throw new Error(
+        'iMessage notification paused after 30 consecutive unanswered messages. Reply in iMessage or answer on Dashboard.',
+      );
+    }
     const client = new Inkbox({ apiKey: cfg.apiKey });
     const identity = await client.getIdentity(cfg.agentHandle);
-    await identity.sendIMessage({
-      to: cfg.recipientPhone,
-      text: prompt,
-    });
+    try {
+      await identity.sendIMessage({
+        to: cfg.recipientPhone,
+        text: prompt,
+      });
+    } catch (err) {
+      this.handleInkboxSendError(err);
+    }
 
     if (!this.running) {
       await this.start();

@@ -12,6 +12,7 @@ import {
   SITE_DAILY_HARD_CAPS,
   Scheduler,
   SecretsVault,
+  evaluateTrustPolicy,
   redactSecrets,
   sanitizeUntrustedText,
   wrapUntrustedData,
@@ -196,5 +197,48 @@ describe('@jobpilot/core', () => {
     expect(liLimits.slowModeMultiplier).toBe(PACING_HARD_FLOORS.minSlowModeMultiplier);
     expect(liLimits.dailyMaxPages).toBe(SITE_DAILY_HARD_CAPS.linkedin!.maxPages);
     expect(liLimits.dailyMaxJobViews).toBe(SITE_DAILY_HARD_CAPS.linkedin!.maxJobViews);
+  });
+
+  it('enforces Trust Profile policy matrix (guarded / balanced / full_auto_test) and immutable safety rules', () => {
+    // Unknown portals & CAPTCHA/OTP ALWAYS require takeover even in full_auto_test
+    expect(evaluateTrustPolicy('full_auto_test', 'captcha_otp_login').decision).toBe('takeover');
+    expect(evaluateTrustPolicy('full_auto_test', 'apply_unknown_portal').decision).toBe('takeover');
+
+    // Profile facts & settings/delete ALWAYS require explicit human confirmation
+    expect(evaluateTrustPolicy('full_auto_test', 'profile_fact_change').decision).toBe('ask');
+    expect(evaluateTrustPolicy('balanced', 'settings_or_delete').decision).toBe('ask');
+
+    // Guarded asks on send/apply/calendar writes
+    expect(evaluateTrustPolicy('guarded', 'apply_verified_ats', { verifiedAts: true, liveMode: true, score: 90, applyThreshold: 75 }).decision).toBe('ask');
+    expect(evaluateTrustPolicy('guarded', 'send_application_inbox').decision).toBe('ask');
+    expect(evaluateTrustPolicy('guarded', 'draft_email').decision).toBe('auto');
+
+    // Balanced allows high-fit verified ATS apply when liveMode + capRemaining, blocks sub-threshold
+    expect(
+      evaluateTrustPolicy('balanced', 'apply_verified_ats', {
+        verifiedAts: true,
+        liveMode: true,
+        capRemaining: true,
+        score: 82,
+        applyThreshold: 75,
+      }).decision,
+    ).toBe('auto');
+    expect(
+      evaluateTrustPolicy('balanced', 'apply_verified_ats', {
+        verifiedAts: true,
+        liveMode: true,
+        capRemaining: true,
+        score: 68,
+        applyThreshold: 75,
+      }).decision,
+    ).toBe('ask');
+
+    // Prompt injection / untrusted external trigger downgrades high-risk actions to ask
+    expect(
+      evaluateTrustPolicy('full_auto_test', 'send_application_inbox', {
+        capRemaining: true,
+        untrustedTrigger: true,
+      }).decision,
+    ).toBe('ask');
   });
 });

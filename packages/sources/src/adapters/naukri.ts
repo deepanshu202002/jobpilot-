@@ -1,9 +1,15 @@
 import { type PolicyGuard } from '@jobpilot/core';
 import { ListCollector, type SourceRunStats } from '../browser/list-collector.js';
-import { canonicalizeUrl, computeDedupeHash, parseRelativePostedAt } from '../normalize.js';
+import {
+  canonicalizeUrl,
+  cleanJobFieldText,
+  computeDedupeHash,
+  parseSourcePostedDate,
+  validateJobForMessage,
+} from '../normalize.js';
 import { NAUKRI_CONFIG } from '../sources/naukri/config.js';
 import type { JobSource, NormalizedJob, SourceFetchOptions } from '../types.js';
-import { type BrowserJobScraper, randomHumanDelayMs } from './browser-types.js';
+import { type BrowserJobScraper, pickRotatedKeyword, randomHumanDelayMs } from './browser-types.js';
 
 /**
  * Optional Naukri browser-profile module (OFF by default, opt-in required).
@@ -43,7 +49,12 @@ export class NaukriSource implements JobSource {
     const specificCity = (options.locations ?? []).find(
       (l) => !/^(remote|anywhere|worldwide|global|any)$/i.test(l.trim()),
     );
-    const keyword = options.keywords[0] ?? 'software engineer';
+    const keyword = pickRotatedKeyword(
+      options.keywords,
+      'software engineer',
+      this.id,
+      options.settingsRepo,
+    );
 
     if (this.scraper.withBrowserPage) {
       const collector = new ListCollector(this.policyGuard);
@@ -102,23 +113,31 @@ export class NaukriSource implements JobSource {
 
     const jobs = cards.map((c, idx) => {
       const cleanUrl = canonicalizeUrl(c.url);
+      const cleanTitle = cleanJobFieldText(c.title, 'title');
+      const cleanCompany = cleanJobFieldText(c.company, 'company');
+      const cleanLoc = cleanJobFieldText(c.location, 'location') || 'India';
+      const cleanDesc = cleanJobFieldText(c.snippet, 'snippet');
+      const dateInfo = parseSourcePostedDate(c.snippet);
+      const validity = validateJobForMessage({
+        title: cleanTitle,
+        company: cleanCompany,
+        url: cleanUrl,
+        postedAt: dateInfo.postedAt,
+      });
       return {
         source: this.id,
         externalId: `naukri-${idx}-${cleanUrl.slice(-24)}`,
         url: cleanUrl,
-        company: c.company || 'Naukri Employer',
-        title: c.title,
-        location: c.location || 'India',
-        remote: /remote/i.test(c.location) || /remote/i.test(c.title),
-        description: c.snippet,
+        company: cleanCompany,
+        title: cleanTitle,
+        location: cleanLoc,
+        remote: /remote/i.test(cleanLoc) || /remote/i.test(cleanTitle),
+        description: cleanDesc,
         salaryText: null,
-        postedAt: parseRelativePostedAt(c.snippet),
-        dedupeHash: computeDedupeHash(
-          c.company || 'Naukri',
-          c.title,
-          c.location || 'India',
-          cleanUrl,
-        ),
+        postedAt: dateInfo.postedAt,
+        sourcePostedText: dateInfo.sourcePostedText,
+        dedupeHash: computeDedupeHash(cleanCompany, cleanTitle, cleanLoc, cleanUrl),
+        status: validity.valid ? ('new' as const) : ('incomplete' as const),
       };
     });
     this.lastStats = {

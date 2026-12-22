@@ -7,9 +7,9 @@ import helmet from 'helmet';
 import { z } from 'zod';
 import {
   AuthError,
+  ExternalServiceError,
   NotFoundError,
   SENIORITY_LEVELS,
-  ValidationError,
   authLoginInputSchema,
   llmNetworkConfigSchema,
   profileInputSchema,
@@ -33,6 +33,7 @@ import {
   parseBody,
 } from './middleware.js';
 import { createApplyAndAnswersRouter } from './routes/apply.js';
+import { createAgentApiRouter, createAgentTokenAdminRouter } from './routes/agent.js';
 import { createApprovalsAndConnectionsRouter } from './routes/approvals.js';
 import { createJobsAndSourcesRouter } from './routes/jobs.js';
 import { createMailAndOutreachRouter } from './routes/mail.js';
@@ -58,7 +59,11 @@ export function createApp(
           styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
           fontSrc: ["'self'", 'https://fonts.gstatic.com'],
           imgSrc: ["'self'", 'data:', 'blob:'],
+          objectSrc: ["'self'", 'blob:'],
+          frameSrc: ["'self'", 'blob:'],
+          frameAncestors: ["'self'"],
           connectSrc: ["'self'"],
+          upgradeInsecureRequests: null,
         },
       },
       crossOriginResourcePolicy: { policy: 'same-origin' },
@@ -141,8 +146,12 @@ export function createApp(
     res.json({ authenticated: true, expiresAt: req.sessionExpiresAt });
   });
 
-  // Protected routes below
+  // Scoped agent tool API (service-token authenticated, separate from dashboard cookie auth)
+  api.use('/agent', createAgentApiRouter(ctx));
+
+  // Protected dashboard routes below
   api.use(requireAuth);
+  api.use(createAgentTokenAdminRouter(ctx));
   api.use(createResumesAndFactsRouter(ctx));
   api.use(createJobsAndSourcesRouter(ctx));
   api.use(createApprovalsAndConnectionsRouter(ctx));
@@ -320,7 +329,7 @@ export function createApp(
 
   api.get('/runs/scraper-window', (_req, res) => {
     const enabled =
-      ctx.repos.settings.get<{ enabled?: boolean }>('scraper_visible_browser')?.enabled ?? true;
+      ctx.repos.settings.get<{ enabled?: boolean }>('scraper_visible_browser')?.enabled ?? false;
     res.json({ visibleBrowser: enabled });
   });
 
@@ -519,14 +528,18 @@ export function createApp(
     });
   });
 
-  // Conversational AI Assistant (with session memory & tool orchestration)
+  // Dashboard chat routes forward exclusively to the locked-down MyPiAgent bridge.
+  const dashboardChatHistory = new Map<
+    string,
+    Array<{ role: 'user' | 'assistant'; content: string; ts: string }>
+  >();
+
   api.get('/chat/history', (req, res) => {
     const sessionId = typeof req.query.sessionId === 'string' ? req.query.sessionId : 'dashboard';
-    const session = ctx.chatAssistant?.getSession(sessionId);
     res.json({
       sessionId,
-      history: session?.history ?? [],
-      lastListedJobs: session?.lastListedJobs ?? [],
+      history: dashboardChatHistory.get(sessionId) ?? [],
+      lastListedJobs: [],
     });
   });
 
@@ -538,21 +551,69 @@ export function createApp(
       }),
       req.body,
     );
-    if (!ctx.chatAssistant) {
-      throw new ValidationError('Chat assistant is not initialized');
+
+    const bridgeUrl = process.env.MYPI_LOCAL_BRIDGE_URL?.trim().replace(/\/+$/, '');
+    const bridgeToken = process.env.MYPI_LOCAL_BRIDGE_TOKEN?.trim();
+
+    if (bridgeUrl && bridgeToken) {
+      let bridgeResp: Response;
+      try {
+        bridgeResp = await fetch(`${bridgeUrl}/bridge/turn`, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            authorization: `Bearer ${bridgeToken}`,
+          },
+          body: JSON.stringify({ sessionId: body.sessionId, message: body.message }),
+          signal: AbortSignal.timeout(130_000),
+        });
+      } catch (err) {
+        throw new ExternalServiceError(
+          `MyPiAgent gateway bridge unreachable at ${bridgeUrl}: ${err instanceof Error ? err.message : String(err)}. Start @jobpilot/mypi-gateway first.`,
+        );
+      }
+      if (!bridgeResp.ok) {
+        const text = await bridgeResp.text().catch(() => '');
+        throw new ExternalServiceError(
+          `MyPiAgent gateway bridge returned HTTP ${bridgeResp.status}: ${text || 'error'}`,
+        );
+      }
+      const data = (await bridgeResp.json()) as { reply: string };
+      const now = new Date().toISOString();
+      const history = [...(dashboardChatHistory.get(body.sessionId) ?? [])];
+      history.push({ role: 'user', content: body.message, ts: now });
+      history.push({ role: 'assistant', content: data.reply, ts: new Date().toISOString() });
+      const bounded = history.slice(-40);
+      dashboardChatHistory.set(body.sessionId, bounded);
+      res.json({
+        reply: data.reply,
+        history: bounded,
+        lastListedJobs: [],
+      });
+      return;
     }
-    const reply = await ctx.chatAssistant.handleMessage(body.message, body.sessionId);
-    const session = ctx.chatAssistant.getSession(body.sessionId);
-    res.json({
-      reply,
-      history: session.history,
-      lastListedJobs: session.lastListedJobs,
-    });
+
+    throw new ExternalServiceError(
+      'Dashboard chat routes through MyPiAgent. Configure MYPI_LOCAL_BRIDGE_URL and MYPI_LOCAL_BRIDGE_TOKEN (or chat with MyPiAgent directly on iMessage).',
+    );
   });
 
-  api.delete('/chat/history', (req, res) => {
+  api.delete('/chat/history', async (req, res) => {
     const sessionId = typeof req.query.sessionId === 'string' ? req.query.sessionId : 'dashboard';
-    ctx.chatAssistant?.clearSession(sessionId);
+    dashboardChatHistory.delete(sessionId);
+    const bridgeUrl = process.env.MYPI_LOCAL_BRIDGE_URL?.trim().replace(/\/+$/, '');
+    const bridgeToken = process.env.MYPI_LOCAL_BRIDGE_TOKEN?.trim();
+    if (bridgeUrl && bridgeToken) {
+      await fetch(`${bridgeUrl}/bridge/reset`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer ${bridgeToken}`,
+        },
+        body: JSON.stringify({ sessionId }),
+        signal: AbortSignal.timeout(10_000),
+      }).catch(() => undefined);
+    }
     res.json({ cleared: true });
   });
 
