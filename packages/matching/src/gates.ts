@@ -177,6 +177,81 @@ function containsToken(text: string, token: string): boolean {
  * and unrelated non-engineering role families) are recorded independently so highRecallMode can never
  * bypass a location or deal-breaker check.
  */
+const AGENCY_COMPANY_REGEX =
+  /\b(staffing|placements|manpower|recruitment\s+agency|recruiting\s+agency|headhunter|hr\s+consultancy)\b/i;
+
+const AGENCY_BODY_REGEX =
+  /\b(staffing\s+(?:firm|agency|partner)|recruitment\s+agency|recruiting\s+agency|placement\s+agency|manpower\s+consultancy|hr\s+consultancy|hiring\s+for\s+(?:our|a)\s+client|on\s+behalf\s+of\s+(?:our|a)\s+client)\b/i;
+
+export interface ExtractedCompensationInr {
+  maxAnnualLpa: number | null;
+  maxMonthlyInr: number | null;
+  evidence: string | null;
+}
+
+/**
+ * Extracts INR annual LPA and/or monthly stipend from full job description text.
+ */
+export function extractCompensationInr(text: string): ExtractedCompensationInr {
+  let maxAnnualLpa: number | null = null;
+  let maxMonthlyInr: number | null = null;
+  let evidence: string | null = null;
+
+  // Annual LPA patterns: e.g. "4 - 5.5 LPA", "6 LPA", "8 Lakhs per annum", "5.5 Lakhs p.a."
+  const lpaRegex =
+    /(?:(?:₹|rs\.?|inr)\s*)?(\d+(?:\.\d+)?)(?:\s*[-–to]+\s*(\d+(?:\.\d+)?))?\s*(?:lpa|lakhs?\s*(?:per\s+annum|p\.?\s*a\.?|\/\s*y(?:ea)?r|annum))\b/gi;
+  for (const m of text.matchAll(lpaRegex)) {
+    const high = Number(m[2] ?? m[1]);
+    if (Number.isFinite(high) && high > 0 && high <= 200) {
+      if (maxAnnualLpa === null || high > maxAnnualLpa) {
+        maxAnnualLpa = high;
+        evidence = m[0].trim();
+      }
+    }
+  }
+
+  // Raw annual INR patterns: e.g. "Rs 4,50,000 - 5,00,000 per annum"
+  const rawAnnualRegex =
+    /(?:₹|rs\.?|inr)\s*(\d[\d,]{4,9})(?:\s*[-–to]+\s*(?:₹|rs\.?|inr)?\s*(\d[\d,]{4,9}))?\s*(?:per\s+annum|p\.?\s*a\.?|\/\s*y(?:ea)?r|annum)/gi;
+  for (const m of text.matchAll(rawAnnualRegex)) {
+    const rawNum = Number((m[2] ?? m[1] ?? '').replace(/,/g, ''));
+    if (Number.isFinite(rawNum) && rawNum >= 100_000) {
+      const lpa = rawNum / 100_000;
+      if (maxAnnualLpa === null || lpa > maxAnnualLpa) {
+        maxAnnualLpa = lpa;
+        evidence = m[0].trim();
+      }
+    }
+  }
+
+  // Monthly stipend/salary patterns: e.g. "15k/month", "15,000/mo", "₹20k - ₹25k per month"
+  const monthlyKRegex =
+    /(?:(?:₹|rs\.?|inr)\s*)?(\d+(?:\.\d+)?)\s*k(?:\s*[-–to]+\s*(?:₹|rs\.?|inr)?\s*(\d+(?:\.\d+)?)\s*k)?\s*(?:\/|\bper\s+|\b)\s*(?:month|mo|pm|p\.?\s*m\.?)\b/gi;
+  for (const m of text.matchAll(monthlyKRegex)) {
+    const high = Number(m[2] ?? m[1]) * 1_000;
+    if (Number.isFinite(high) && high > 0) {
+      if (maxMonthlyInr === null || high > maxMonthlyInr) {
+        maxMonthlyInr = high;
+        evidence = evidence ?? m[0].trim();
+      }
+    }
+  }
+
+  const monthlyFullRegex =
+    /(?:₹|rs\.?|inr)\s*(\d[\d,]{3,7})(?:\s*[-–to]+\s*(?:₹|rs\.?|inr)?\s*(\d[\d,]{3,7}))?\s*(?:\/|\bper\s+|\b)\s*(?:month|mo|pm|p\.?\s*m\.?)\b/gi;
+  for (const m of text.matchAll(monthlyFullRegex)) {
+    const high = Number((m[2] ?? m[1] ?? '').replace(/,/g, ''));
+    if (Number.isFinite(high) && high >= 1_000) {
+      if (maxMonthlyInr === null || high > maxMonthlyInr) {
+        maxMonthlyInr = high;
+        evidence = evidence ?? m[0].trim();
+      }
+    }
+  }
+
+  return { maxAnnualLpa, maxMonthlyInr, evidence };
+}
+
 export function evaluateHardGates(
   job: Pick<Job, 'title' | 'company' | 'location' | 'remote' | 'description'>,
   requirements: JobRequirements,
@@ -191,6 +266,13 @@ export function evaluateHardGates(
     unknownWarnings.push('Employment type unspecified');
   if (requirements.mustHaveSkills.length === 0)
     unknownWarnings.push('No explicit required skills extracted');
+  const comp = extractCompensationInr(`${job.title}\n${job.description}`);
+  if (comp.maxAnnualLpa === null && comp.maxMonthlyInr === null) {
+    unknownWarnings.push('Compensation/salary unspecified in JD');
+  }
+  if (/\b(?:6\s*day|six\s*day|mon(?:day)?\s*-\s*sat(?:urday)?)\b/i.test(job.description)) {
+    unknownWarnings.push('Six-day workweek (Mon-Sat) mentioned');
+  }
 
   const titleLower = job.title.toLowerCase();
   const companyLower = job.company.toLowerCase();
@@ -460,6 +542,60 @@ export function evaluateHardGates(
         true,
       );
     }
+  }
+
+  // 10. Drop staffing / recruitment agency posts (non-bypassable)
+  const companyAgencyMatch = job.company.match(AGENCY_COMPANY_REGEX);
+  const bodyAgencyMatch = job.description.match(AGENCY_BODY_REGEX);
+  if (companyAgencyMatch || bodyAgencyMatch) {
+    recordFail(
+      'agency_post',
+      'Staffing/recruitment agency post excluded',
+      (companyAgencyMatch?.[0] ?? bodyAgencyMatch?.[0] ?? 'agency').trim(),
+      true,
+    );
+  }
+
+  // 11. Compensation floor on full JD: >= 6 LPA (full-time) or >= 20k/month (internship)
+  const isInternRole =
+    requirements.employmentType === 'internship' || /\bintern(?:ship)?\b/i.test(titleLower);
+  if (isInternRole) {
+    if (comp.maxMonthlyInr !== null && comp.maxMonthlyInr < 20_000) {
+      recordFail(
+        'stipend_too_low',
+        `Internship stipend (${Math.round(comp.maxMonthlyInr).toLocaleString('en-IN')}/month) is below 20,000/month minimum`,
+        comp.evidence ?? `${comp.maxMonthlyInr}/month`,
+        true,
+      );
+    }
+  } else if (comp.maxAnnualLpa !== null && comp.maxAnnualLpa < 6) {
+    recordFail(
+      'compensation_too_low',
+      `Full-time compensation (${comp.maxAnnualLpa} LPA) is below 6 LPA minimum`,
+      comp.evidence ?? `${comp.maxAnnualLpa} LPA`,
+      true,
+    );
+  }
+
+  // 12. Payment / training-fee / paid-tool requests (non-bypassable)
+  const paidMatch = job.description.match(
+    /\b(registration\s+fee|training\s+fee|security\s+deposit|pay\s+to\s+apply|paid\s+internship\s+program|buy\s+a\s+(?:kit|laptop|course))\b/i,
+  );
+  if (paidMatch) {
+    recordFail(
+      'paid_tool',
+      'Posting asks candidate for a fee, deposit, or paid training/kit',
+      paidMatch[0],
+      true,
+    );
+  }
+
+  // 13. Excessive references gate (non-bypassable)
+  const refMatch = job.description.match(
+    /\b([3-9]|\d{2,})\+?\s+(?:professional\s+|manager\s+)?references\s+required\b/i,
+  );
+  if (refMatch) {
+    recordFail('references_gate', `Requires ${refMatch[1]} references`, refMatch[0], true);
   }
 
   if (failedGates.length === 0) {

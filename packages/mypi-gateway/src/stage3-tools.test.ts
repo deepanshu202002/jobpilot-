@@ -71,7 +71,7 @@ describe('Stage 3: MyPiAgent JobPilot Tools & Budgets', () => {
 
   it('validates tool schemas, sends scoped auth headers, truncates huge bodies, and handles unreachable backend without leaking token', async () => {
     expect(JOBPILOT_READ_TOOLS).toHaveLength(25);
-    expect(JOBPILOT_WRITE_TOOLS).toHaveLength(37);
+    expect(JOBPILOT_WRITE_TOOLS).toHaveLength(38);
     expect(JOBPILOT_GATED_TOOLS).toHaveLength(7);
     expect(JOBPILOT_TOOL_NAMES.some((n) => /get_password|dump_secret/i.test(n))).toBe(false);
 

@@ -4,12 +4,15 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   AgentRepository,
+  ApplicationRepository,
   ApprovalRepository,
   ContactsRepository,
   JobRepository,
   MailRepository,
+  OutcomeRepository,
   ProfileRepository,
   ProviderRepository,
+  QuestionRepository,
   RunRepository,
   SettingsRepository,
   createSqliteDatabase,
@@ -588,6 +591,130 @@ describe('@jobpilot/db', () => {
     } finally {
       h.close();
       fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('enforces claimApplication partial unique index (allows retry after failed, blocks open, keeps crashed submitting as unconfirmed)', async () => {
+    const h = createSqliteDatabase({ dbPath: ':memory:' });
+    try {
+      const jobs = new JobRepository(h.db);
+      const apps = new ApplicationRepository(h.db);
+      const { job } = jobs.upsertByDedupeHash({
+        source: 'greenhouse',
+        externalId: 'gh-claim-1',
+        url: 'https://boards.greenhouse.io/acme/jobs/1',
+        title: 'AI Engineer',
+        company: 'Acme',
+        location: 'Bengaluru',
+        remote: false,
+        description: 'Build LLM pipelines',
+        dedupeHash: 'hash_claim_1',
+      });
+
+      const first = apps.claimApplication({
+        jobId: job.id,
+        ats: 'greenhouse',
+        submitKey: 'sub_key_1',
+      });
+      expect(first?.status).toBe('claimed');
+
+      // Second open claim for the same job is blocked by uq_applications_job_open
+      const second = apps.claimApplication({
+        jobId: job.id,
+        ats: 'greenhouse',
+        submitKey: 'sub_key_2',
+      });
+      expect(second).toBeNull();
+
+      // Marking failed allows a new claim even with the same submitKey (Section 3 #4)
+      apps.updateState(first!.id, { status: 'failed', error: 'Before click' });
+      const retryClaim = apps.claimApplication({
+        jobId: job.id,
+        ats: 'greenhouse',
+        submitKey: 'sub_key_1',
+      });
+      expect(retryClaim).not.toBeNull();
+      expect(retryClaim?.status).toBe('claimed');
+
+      // Crash in 'submitting' with blank form on revisit becomes 'unconfirmed', never 'failed' (Section 3 #2 & #3)
+      apps.updateState(retryClaim!.id, {
+        status: 'submitting',
+        submittedAt: '2020-01-01T00:00:00.000Z',
+      });
+      const reconciled = await apps.reconcileStuckApplications({
+        nowMs: Date.parse('2020-01-01T02:00:00.000Z'),
+        checkPortalStatus: async () => 'blank_or_unknown',
+      });
+      expect(reconciled).toEqual([
+        { id: retryClaim!.id, fromStatus: 'submitting', toStatus: 'unconfirmed' },
+      ]);
+      expect(apps.getById(retryClaim!.id)?.status).toBe('unconfirmed');
+
+      // Unconfirmed blocks any further claim
+      expect(
+        apps.claimApplication({ jobId: job.id, ats: 'greenhouse', submitKey: 'sub_key_3' }),
+      ).toBeNull();
+
+      // QuestionRepository: dedupes open questions, answers, and expires after 72h
+      const qRepo = new QuestionRepository(h.db);
+      const q1 = qRepo.openQuestion({
+        applicationId: retryClaim!.id,
+        jobId: job.id,
+        fieldKey: 'expected_salary_lpa',
+        label: 'Expected CTC (LPA)',
+        fieldType: 'number',
+        suggestions: ['6', '8', '10'],
+        reason: 'salary',
+      });
+      const q1Dup = qRepo.openQuestion({
+        applicationId: retryClaim!.id,
+        jobId: job.id,
+        fieldKey: 'expected_salary_lpa',
+        label: 'Expected CTC (LPA)',
+        fieldType: 'number',
+        reason: 'salary',
+      });
+      expect(q1Dup.id).toBe(q1.id);
+      const answered = qRepo.answerQuestion(q1.id, '10', 'global');
+      expect(answered?.status).toBe('answered');
+      expect(answered?.answer).toBe('10');
+
+      const qOld = qRepo.openQuestion({
+        applicationId: retryClaim!.id,
+        jobId: job.id,
+        fieldKey: 'notice_period_days',
+        label: 'Notice period',
+        fieldType: 'number',
+        reason: 'unknown_field',
+      });
+      const expired = qRepo.expireStaleQuestions(72, Date.now() + 73 * 3_600_000);
+      expect(expired.some((q) => q.id === qOld.id)).toBe(true);
+      expect(jobs.getById(job.id)?.status).toBe('queued');
+
+      // OutcomeRepository: band precision joins ONLY on submitted/confirmed applications (Section 3 #14)
+      const outcomeRepo = new OutcomeRepository(h.db);
+      jobs.addScore({
+        jobId: job.id,
+        resumeId: null,
+        score: 85,
+        reasons: ['good'],
+        hardMismatches: [],
+        model: 'test',
+      });
+      // Before submission, precision query returns 0 rows
+      expect(outcomeRepo.computeBandPrecision(90)).toHaveLength(0);
+      // After submission + interview outcome, precision query includes it
+      apps.updateState(retryClaim!.id, {
+        status: 'confirmed',
+        submittedAt: new Date().toISOString(),
+      });
+      outcomeRepo.recordOutcome({ jobId: job.id, kind: 'interview', source: 'email' });
+      const bands = outcomeRepo.computeBandPrecision(90);
+      expect(bands).toHaveLength(1);
+      expect(bands[0]?.band).toBe('A');
+      expect(bands[0]?.precision).toBe(1);
+    } finally {
+      h.close();
     }
   });
 });

@@ -786,6 +786,105 @@ export const SQLITE_MIGRATIONS: readonly Migration[] = [
         ON standing_instructions(thread_key, status);
     `,
   },
+  {
+    id: 'v19_application_audit_fields',
+    sql: `
+      ALTER TABLE applications ADD COLUMN resume_id TEXT;
+      ALTER TABLE applications ADD COLUMN confirmation_ref TEXT;
+      ALTER TABLE applications ADD COLUMN answers_json TEXT;
+    `,
+  },
+  {
+    id: 'v20_spec_foundation',
+    sql: `
+      DROP INDEX IF EXISTS applications_job_id_unique_idx;
+      ALTER TABLE applications ADD COLUMN resume_version_id TEXT;
+      ALTER TABLE applications ADD COLUMN ats TEXT;
+      ALTER TABLE applications ADD COLUMN submit_key TEXT;
+      ALTER TABLE applications ADD COLUMN confirmation_code TEXT;
+      ALTER TABLE applications ADD COLUMN confirmation_text TEXT;
+      ALTER TABLE applications ADD COLUMN final_url TEXT;
+      ALTER TABLE applications ADD COLUMN started_at TEXT;
+      CREATE INDEX IF NOT EXISTS applications_submit_key_idx ON applications(submit_key);
+      CREATE UNIQUE INDEX IF NOT EXISTS uq_applications_job_open
+        ON applications(job_id) WHERE status NOT IN ('failed', 'withdrawn');
+
+      ALTER TABLE conversation_messages ADD COLUMN dedupe_key TEXT;
+      ALTER TABLE conversation_messages ADD COLUMN delivery_status TEXT NOT NULL DEFAULT 'sent';
+      ALTER TABLE conversation_messages ADD COLUMN provider_id TEXT;
+      CREATE UNIQUE INDEX IF NOT EXISTS conversation_messages_dedupe_idx
+        ON conversation_messages(dedupe_key);
+
+      CREATE TABLE IF NOT EXISTS job_sources (
+        id TEXT PRIMARY KEY NOT NULL,
+        job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+        source TEXT NOT NULL,
+        source_job_id TEXT NOT NULL,
+        url TEXT NOT NULL,
+        first_seen_at TEXT NOT NULL,
+        last_seen_at TEXT NOT NULL
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS job_sources_source_id_unique_idx
+        ON job_sources(source, source_job_id);
+      CREATE INDEX IF NOT EXISTS job_sources_job_idx ON job_sources(job_id);
+
+      CREATE TABLE IF NOT EXISTS resume_versions (
+        id TEXT PRIMARY KEY NOT NULL,
+        resume_id TEXT NOT NULL REFERENCES resumes(id) ON DELETE CASCADE,
+        job_id TEXT REFERENCES jobs(id) ON DELETE CASCADE,
+        plan_json TEXT NOT NULL,
+        rendered_json TEXT NOT NULL,
+        pdf_path TEXT,
+        verifier_ok INTEGER NOT NULL DEFAULT 0,
+        verifier_report TEXT,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS resume_versions_job_idx ON resume_versions(job_id);
+
+      CREATE TABLE IF NOT EXISTS questions (
+        id TEXT PRIMARY KEY NOT NULL,
+        application_id TEXT REFERENCES applications(id) ON DELETE CASCADE,
+        job_id TEXT REFERENCES jobs(id) ON DELETE CASCADE,
+        field_key TEXT NOT NULL,
+        label TEXT NOT NULL,
+        field_type TEXT NOT NULL,
+        options_json TEXT,
+        suggestions_json TEXT,
+        reason TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'open',
+        answer TEXT,
+        scope TEXT NOT NULL DEFAULT 'global',
+        asked_at TEXT,
+        answered_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS questions_open_idx ON questions(status, asked_at);
+
+      CREATE TABLE IF NOT EXISTS host_budget (
+        host TEXT PRIMARY KEY NOT NULL,
+        tokens REAL NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS outcomes (
+        id TEXT PRIMARY KEY NOT NULL,
+        job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+        kind TEXT NOT NULL,
+        source TEXT NOT NULL,
+        occurred_at TEXT NOT NULL,
+        note TEXT
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS outcomes_unique_idx
+        ON outcomes(job_id, kind, occurred_at);
+
+      CREATE TABLE IF NOT EXISTS tuning_runs (
+        id TEXT PRIMARY KEY NOT NULL,
+        created_at TEXT NOT NULL,
+        params_json TEXT NOT NULL,
+        metrics_json TEXT NOT NULL,
+        note TEXT
+      );
+    `,
+  },
 ];
 
 function reconcileAndNormalizeStoredJobs(sqlite: Database.Database): void {

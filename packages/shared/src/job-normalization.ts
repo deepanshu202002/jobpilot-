@@ -223,6 +223,63 @@ function sha256HexUtf8(input: string): string {
   return h.map((v) => v.toString(16).padStart(8, '0')).join('');
 }
 
+export function normCompanyForFingerprint(company: string): string {
+  return cleanJobFieldText(company, 'company')
+    .toLowerCase()
+    .replace(/\b(pvt|private|ltd|limited|inc|llc|technologies|solutions|systems)\b/g, ' ')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function normTitleForFingerprint(title: string): string {
+  return cleanJobFieldText(title, 'title')
+    .toLowerCase()
+    .replace(/\([^)]*\)/g, ' ')
+    .replace(/\s+[-–—]\s+[a-z\s]+$/i, ' ')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function normLocationForFingerprint(location: string | null | undefined): string {
+  if (!location) return '';
+  const cleaned = cleanJobFieldText(location, 'location')
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (cleaned === 'see posting' || cleaned === 'unspecified' || cleaned === 'unknown') return '';
+  return cleaned;
+}
+
+export function locationsMatchForDedupe(
+  a: string | null | undefined,
+  b: string | null | undefined,
+): boolean {
+  const na = normLocationForFingerprint(a);
+  const nb = normLocationForFingerprint(b);
+  if (!na || !nb) return true;
+  return na === nb || na.includes(nb) || nb.includes(na);
+}
+
+/**
+ * Single unified fingerprint across the entire codebase:
+ * sha256(company_norm|title_norm|location_norm) with no spaces around '|'.
+ */
+export function computeJobFingerprint(
+  company: string,
+  title: string,
+  location?: string | null,
+): string {
+  const key = [
+    normCompanyForFingerprint(company),
+    normTitleForFingerprint(title),
+    normLocationForFingerprint(location),
+  ].join('|');
+  return sha256HexUtf8(key);
+}
+
 export function computeCleanDedupeHash(
   company: string,
   title: string,

@@ -223,13 +223,23 @@ export const applications = sqliteTable(
     tailoredDocumentId: text('tailored_document_id').references(() => tailoredDocuments.id, {
       onDelete: 'set null',
     }),
+    resumeId: text('resume_id'),
+    resumeVersionId: text('resume_version_id'),
+    ats: text('ats'),
+    submitKey: text('submit_key'),
+    confirmationRef: text('confirmation_ref'),
+    confirmationCode: text('confirmation_code'),
+    confirmationText: text('confirmation_text'),
+    finalUrl: text('final_url'),
+    answersJson: text('answers_json'),
     mode: text('mode').notNull().default('dry_run'),
     status: text('status').notNull(),
+    startedAt: text('started_at'),
     submittedAt: text('submitted_at'),
     screenshotPath: text('screenshot_path'),
     error: text('error'),
   },
-  (table) => [uniqueIndex('applications_job_id_unique_idx').on(table.jobId)],
+  (table) => [index('applications_submit_key_idx').on(table.submitKey)],
 );
 
 export const answerBank = sqliteTable(
@@ -753,7 +763,9 @@ export const conversationMessages = sqliteTable(
     externalMessageId: text('external_message_id'),
     createdAt: text('created_at').notNull(),
   },
-  (table) => [index('conversation_messages_thread_created_idx').on(table.threadKey, table.createdAt)],
+  (table) => [
+    index('conversation_messages_thread_created_idx').on(table.threadKey, table.createdAt),
+  ],
 );
 
 export const conversationState = sqliteTable('conversation_state', {
@@ -782,9 +794,7 @@ export const inboundEvidenceMessages = sqliteTable(
     consumedForProposalId: text('consumed_for_proposal_id'),
     consumedForAction: text('consumed_for_action'),
   },
-  (table) => [
-    index('inbound_evidence_thread_received_idx').on(table.threadKey, table.receivedAt),
-  ],
+  (table) => [index('inbound_evidence_thread_received_idx').on(table.threadKey, table.receivedAt)],
 );
 
 export const standingInstructions = sqliteTable(
@@ -814,3 +824,92 @@ export const standingInstructions = sqliteTable(
     index('standing_instructions_thread_idx').on(table.threadKey, table.status),
   ],
 );
+
+export const jobSources = sqliteTable(
+  'job_sources',
+  {
+    id: text('id').primaryKey(),
+    jobId: text('job_id')
+      .notNull()
+      .references(() => jobs.id, { onDelete: 'cascade' }),
+    source: text('source').notNull(),
+    sourceJobId: text('source_job_id').notNull(),
+    url: text('url').notNull(),
+    firstSeenAt: text('first_seen_at').notNull(),
+    lastSeenAt: text('last_seen_at').notNull(),
+  },
+  (table) => [
+    uniqueIndex('job_sources_source_id_unique_idx').on(table.source, table.sourceJobId),
+    index('job_sources_job_idx').on(table.jobId),
+  ],
+);
+
+export const resumeVersions = sqliteTable(
+  'resume_versions',
+  {
+    id: text('id').primaryKey(),
+    resumeId: text('resume_id')
+      .notNull()
+      .references(() => resumes.id, { onDelete: 'cascade' }),
+    jobId: text('job_id').references(() => jobs.id, { onDelete: 'cascade' }),
+    planJson: text('plan_json').notNull(),
+    renderedJson: text('rendered_json').notNull(),
+    pdfPath: text('pdf_path'),
+    verifierOk: integer('verifier_ok', { mode: 'boolean' }).notNull().default(false),
+    verifierReport: text('verifier_report'),
+    createdAt: text('created_at').notNull(),
+  },
+  (table) => [index('resume_versions_job_idx').on(table.jobId)],
+);
+
+export const questions = sqliteTable(
+  'questions',
+  {
+    id: text('id').primaryKey(),
+    applicationId: text('application_id').references(() => applications.id, {
+      onDelete: 'cascade',
+    }),
+    jobId: text('job_id').references(() => jobs.id, { onDelete: 'cascade' }),
+    fieldKey: text('field_key').notNull(),
+    label: text('label').notNull(),
+    fieldType: text('field_type').notNull(),
+    optionsJson: text('options_json'),
+    suggestionsJson: text('suggestions_json'),
+    reason: text('reason').notNull(),
+    status: text('status').notNull().default('open'),
+    answer: text('answer'),
+    scope: text('scope').notNull().default('global'),
+    askedAt: text('asked_at'),
+    answeredAt: text('answered_at'),
+  },
+  (table) => [index('questions_open_idx').on(table.status, table.askedAt)],
+);
+
+export const hostBudget = sqliteTable('host_budget', {
+  host: text('host').primaryKey(),
+  tokens: real('tokens').notNull(),
+  updatedAt: text('updated_at').notNull(),
+});
+
+export const outcomes = sqliteTable(
+  'outcomes',
+  {
+    id: text('id').primaryKey(),
+    jobId: text('job_id')
+      .notNull()
+      .references(() => jobs.id, { onDelete: 'cascade' }),
+    kind: text('kind').notNull(),
+    source: text('source').notNull(),
+    occurredAt: text('occurred_at').notNull(),
+    note: text('note'),
+  },
+  (table) => [uniqueIndex('outcomes_unique_idx').on(table.jobId, table.kind, table.occurredAt)],
+);
+
+export const tuningRuns = sqliteTable('tuning_runs', {
+  id: text('id').primaryKey(),
+  createdAt: text('created_at').notNull(),
+  paramsJson: text('params_json').notNull(),
+  metricsJson: text('metrics_json').notNull(),
+  note: text('note'),
+});

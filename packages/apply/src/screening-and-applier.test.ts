@@ -43,11 +43,19 @@ describe('P7 (F11 & F12): Screening Classifier, Grounded Drafting, Mode Matrix, 
   it('classifies screening questions accurately, never auto-guesses sensitive/legal, asks once, and validates grounded free-text answers', async () => {
     expect(classifyScreeningQuestion('First Name')).toBe('factual');
     expect(classifyScreeningQuestion('How many years of experience do you have?')).toBe('factual');
-    expect(classifyScreeningQuestion('What is your desired salary / expected CTC?')).toBe('sensitive_legal');
-    expect(classifyScreeningQuestion('Do you require visa sponsorship now or in the future?')).toBe('sensitive_legal');
-    expect(classifyScreeningQuestion('What is your notice period in days?')).toBe('sensitive_legal');
+    expect(classifyScreeningQuestion('What is your desired salary / expected CTC?')).toBe(
+      'sensitive_legal',
+    );
+    expect(classifyScreeningQuestion('Do you require visa sponsorship now or in the future?')).toBe(
+      'sensitive_legal',
+    );
+    expect(classifyScreeningQuestion('What is your notice period in days?')).toBe(
+      'sensitive_legal',
+    );
     expect(classifyScreeningQuestion('Emergency contact name and relationship')).toBe('user_only');
-    expect(classifyScreeningQuestion('Why do you want to work at Acme AI?')).toBe('free_text_motivation');
+    expect(classifyScreeningQuestion('Why do you want to work at Acme AI?')).toBe(
+      'free_text_motivation',
+    );
 
     const handle = createSqliteDatabase({ dbPath: ':memory:' });
     try {
@@ -246,7 +254,7 @@ describe('P7 (F11 & F12): Screening Classifier, Grounded Drafting, Mode Matrix, 
       const { job: jobA } = jobRepo.upsertByDedupeHash({
         source: 'greenhouse',
         externalId: 'p7-a',
-        url: `http://127.0.0.1:${port}/mock-greenhouse/a`,
+        url: `http://127.0.0.1:${port}/mock-greenhouse/resume-1`,
         title: 'AI Engineer',
         company: 'Acme Inc',
         location: 'Remote',
@@ -330,6 +338,24 @@ describe('P7 (F11 & F12): Screening Classifier, Grounded Drafting, Mode Matrix, 
       expect(submitCount).toBe(0);
 
       // 3. auto_submit on verified greenhouse ATS with score >= 80 & liveMode=true submits once
+      // First-N ATS approval gate (Section 3 #5): fresh ATS (<5 approved) holds in dry_run ('filled')
+      const heldFirstN = await runner.applyToJob(jobA.id, {
+        headless: true,
+        requestedMode: 'auto_submit',
+      });
+      expect(heldFirstN.status).toBe('filled');
+      expect(submitCount).toBe(0);
+
+      // Once approved (or >=5 approved on ATS), auto_submit submits cleanly
+      const pendingApproval = approvalRepo.create({
+        jobId: jobA.id,
+        kind: 'apply',
+        targetId: jobA.id,
+        channel: 'dashboard',
+        actionPayload: { jobId: jobA.id },
+        renderedSummary: 'Approve jobA',
+      });
+      approvalRepo.decide(pendingApproval.id, 'approved');
       const autoRes = await runner.applyToJob(jobA.id, {
         headless: true,
         requestedMode: 'auto_submit',
@@ -339,7 +365,10 @@ describe('P7 (F11 & F12): Screening Classifier, Grounded Drafting, Mode Matrix, 
 
       // 4. Duplicate guard: second call on jobA OR same (company, title) returns without re-submitting
       const spyGot = vi.fn();
-      const dupSameJob = await runner.applyToJob(jobA.id, { headless: true, requestedMode: 'approved_submit' });
+      const dupSameJob = await runner.applyToJob(jobA.id, {
+        headless: true,
+        requestedMode: 'approved_submit',
+      });
       expect(dupSameJob.status).toBe('submitted');
       expect(submitCount).toBe(1);
 
@@ -351,6 +380,114 @@ describe('P7 (F11 & F12): Screening Classifier, Grounded Drafting, Mode Matrix, 
       expect(dupSameCompanyRole.error).toMatch(/already submitted/i);
       expect(submitCount).toBe(1);
       expect(spyGot).not.toHaveBeenCalled();
+
+      // 5. Declined role guard: skipped role (same job or matching company+role) is blocked before opening form
+      const { job: declinedJob } = jobRepo.upsertByDedupeHash({
+        source: 'greenhouse',
+        externalId: 'gh-declined-1',
+        url: `http://127.0.0.1:${port}/mock-greenhouse/999`,
+        title: 'ML Engineer',
+        company: 'DeclinedCorp',
+        location: 'Remote',
+        remote: true,
+        description: 'ML role',
+        status: 'skipped',
+        dedupeHash: crypto.createHash('sha256').update('gh-declined-1').digest('hex'),
+      });
+      const declinedRes = await runner.applyToJob(declinedJob.id, {
+        headless: true,
+        requestedMode: 'approved_submit',
+      });
+      expect(declinedRes.status).toBe('failed');
+      expect(declinedRes.error).toMatch(/declined/i);
+      expect(submitCount).toBe(1);
+
+      // 6. Unconfirmed submission guard: never auto-retries an unconfirmed application
+      const { job: unconfirmedJob } = jobRepo.upsertByDedupeHash({
+        source: 'greenhouse',
+        externalId: 'gh-unconfirmed-1',
+        url: `http://127.0.0.1:${port}/mock-greenhouse/unconfirmed-1`,
+        title: 'AI Systems Engineer',
+        company: 'UncertainCorp',
+        location: 'Remote',
+        remote: true,
+        description: 'AI role',
+        status: 'approved',
+        dedupeHash: crypto.createHash('sha256').update('gh-unconfirmed-1').digest('hex'),
+      });
+      applicationRepo.upsert({
+        jobId: unconfirmedJob.id,
+        resumeId: 'res_test_1',
+        confirmationRef: null,
+        answers: { 'Notice period': '7 days' },
+        mode: 'submitted',
+        status: 'unconfirmed',
+        submittedAt: new Date().toISOString(),
+        error: 'Submission unconfirmed on portal',
+      });
+      const retryUnconfirmed = await runner.applyToJob(unconfirmedJob.id, {
+        headless: true,
+        requestedMode: 'approved_submit',
+      });
+      expect(retryUnconfirmed.status).toBe('failed');
+      expect(retryUnconfirmed.error).toMatch(/unconfirmed/i);
+      expect(submitCount).toBe(1);
+
+      // 7. Aggregator discovery-only guard: blocks applying directly to aggregator without original portal URL
+      const { job: aggJob } = jobRepo.upsertByDedupeHash({
+        source: 'adzuna',
+        externalId: 'adzuna-agg-1',
+        url: 'https://www.adzuna.in/details/12345',
+        title: 'AI Engineer',
+        company: 'AggCorp',
+        location: 'Bengaluru',
+        remote: false,
+        description: 'AI Engineer role',
+        status: 'approved',
+        dedupeHash: crypto.createHash('sha256').update('adzuna-agg-1').digest('hex'),
+      });
+      const aggRes = await runner.applyToJob(aggJob.id, {
+        headless: true,
+        requestedMode: 'approved_submit',
+      });
+      expect(aggRes.status).toBe('blocked');
+      expect(aggRes.error).toMatch(/discovery-only/i);
+      expect(submitCount).toBe(1);
+
+      // 8. resumeApplication reuses existing awaiting_human row without re-claiming (Section 3 #1)
+      const { job: resumeJob } = jobRepo.upsertByDedupeHash({
+        source: 'greenhouse',
+        externalId: 'gh-resume-app-1',
+        url: `http://127.0.0.1:${port}/mock-greenhouse/resume-unique-1`,
+        title: 'Backend Engineer',
+        company: 'ResumeCo',
+        location: 'Remote',
+        remote: true,
+        description: 'Backend role',
+        status: 'approved',
+        dedupeHash: crypto.createHash('sha256').update('gh-resume-app-1').digest('hex'),
+      });
+      const resumeApproval = approvalRepo.create({
+        jobId: resumeJob.id,
+        kind: 'apply',
+        targetId: resumeJob.id,
+        channel: 'dashboard',
+        actionPayload: { jobId: resumeJob.id },
+        renderedSummary: 'Approve resumeJob',
+      });
+      approvalRepo.decide(resumeApproval.id, 'approved');
+      const claimedApp = applicationRepo.claimApplication({
+        jobId: resumeJob.id,
+        ats: 'greenhouse',
+        submitKey: 'resume_app_key_1',
+      })!;
+      applicationRepo.updateState(claimedApp.id, { status: 'awaiting_human' });
+      const resumed = await runner.resumeApplication(claimedApp.id, {
+        headless: true,
+        requestedMode: 'approved_submit',
+      });
+      expect(resumed.id).toBe(claimedApp.id);
+      expect(resumed.status).toBe('submitted');
     } finally {
       handle.close();
       await new Promise<void>((r) => server.close(() => r()));
@@ -426,7 +563,7 @@ describe('P7 (F11 & F12): Screening Classifier, Grounded Drafting, Mode Matrix, 
       profileRepo.upsertProfile({
         fullName: 'Deepanshu Moorjani',
         email: 'deep@example.com',
-        phone: '+91-6350124004',
+        phone: '+1-555-123-4567',
         location: 'Gurugram',
         links: {},
         preferences: {
@@ -456,7 +593,10 @@ describe('P7 (F11 & F12): Screening Classifier, Grounded Drafting, Mode Matrix, 
           const out: Record<string, { answer: string; factIds?: string[] }> = {};
           for (const q of questions) {
             if (/python/i.test(q.question)) {
-              out[q.id] = { answer: 'Built Python AI agents with 1 year experience.', factIds: [fact1.id] };
+              out[q.id] = {
+                answer: 'Built Python AI agents with 1 year experience.',
+                factIds: [fact1.id],
+              };
             }
           }
           return out;
@@ -481,23 +621,26 @@ describe('P7 (F11 & F12): Screening Classifier, Grounded Drafting, Mode Matrix, 
 
       // 1. Without CTC in AnswerBank: radio onsite ("Yes" via Bengaluru/Bangalore alias!) and Python ("1" via batch AI) fill,
       // while missing Current/Expected CTC are reported immediately without calling embeddings.embed per field.
-      const missingRes = await browserManager.withPersistentPage({ headless: true }, async (page) => {
-        await page.goto(job.url, { waitUntil: 'domcontentloaded' });
-        const modal = page.locator('.jobs-easy-apply-modal');
-        return fillFormFieldsDetailed(
-          {
-            page,
-            job,
-            profile: profileRepo.getProfile(),
-            facts: [fact1],
-            tailoredDocument: null,
-            mode: 'submitted',
-            screenshotPath: path.join(tmpDir, 's1.png'),
-            answerResolver: resolver,
-          },
-          modal,
-        );
-      });
+      const missingRes = await browserManager.withPersistentPage(
+        { headless: true },
+        async (page) => {
+          await page.goto(job.url, { waitUntil: 'domcontentloaded' });
+          const modal = page.locator('.jobs-easy-apply-modal');
+          return fillFormFieldsDetailed(
+            {
+              page,
+              job,
+              profile: profileRepo.getProfile(),
+              facts: [fact1],
+              tailoredDocument: null,
+              mode: 'submitted',
+              screenshotPath: path.join(tmpDir, 's1.png'),
+              answerResolver: resolver,
+            },
+            modal,
+          );
+        },
+      );
       expect(missingRes.filledCount).toBe(2); // Python years + Onsite radio
       expect(missingRes.missingQuestions).toHaveLength(2); // Current CTC + Expected CTC
       expect(batchDrafterCalls).toBe(1);

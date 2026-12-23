@@ -12,6 +12,10 @@ pnpm-debug.log*
 .DS_Store
 Thumbs.db
 .jobpilot/
+*.db
+*.sqlite
+*.sqlite-*
+docs/internal/
 playwright-report/
 test-results/
 tmp/

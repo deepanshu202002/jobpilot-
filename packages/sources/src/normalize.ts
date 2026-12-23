@@ -1,10 +1,18 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import type { PolicyGuard } from '@jobpilot/core';
 import {
   canonicalizeJobUrl,
   cleanJobFieldText,
   collapseDuplicatedHalf,
   computeCleanDedupeHash,
+  computeJobFingerprint,
   formatFriendlyPostedDate,
+  locationsMatchForDedupe,
+  normCompanyForFingerprint,
+  normLocationForFingerprint,
+  normTitleForFingerprint,
   parsePostedDateWithText,
   stripBadgePhrases,
   validateJobForMessage,
@@ -13,7 +21,12 @@ import {
 export {
   cleanJobFieldText,
   collapseDuplicatedHalf,
+  computeJobFingerprint,
   formatFriendlyPostedDate,
+  locationsMatchForDedupe,
+  normCompanyForFingerprint,
+  normLocationForFingerprint,
+  normTitleForFingerprint,
   parsePostedDateWithText,
   stripBadgePhrases,
   validateJobForMessage,
@@ -31,8 +44,26 @@ export function normalizeTextPart(value: string): string {
     .trim();
 }
 
-export function computeRoleSignature(company: string, title: string): string {
-  return `${normalizeTextPart(company)}|${normalizeTextPart(title)}`;
+export function computeRoleSignature(
+  company: string,
+  title: string,
+  location?: string | null,
+): string {
+  return computeJobFingerprint(company, title, location);
+}
+
+export function archiveRawJdHtml(varJdDir: string, rawHtml: string): string {
+  fs.mkdirSync(varJdDir, { recursive: true });
+  const hash = crypto.createHash('sha256').update(rawHtml, 'utf8').digest('hex');
+  const filePath = path.join(varJdDir, `${hash}.html`);
+  if (!fs.existsSync(filePath)) {
+    fs.writeFileSync(filePath, rawHtml, 'utf8');
+  }
+  return filePath;
+}
+
+export function isCardOnlyWithoutJd(jdText: string | null | undefined): boolean {
+  return !jdText || jdText.trim().length < 40;
 }
 
 export function computeDedupeHash(

@@ -1,11 +1,18 @@
 export const JOB_STATUSES = [
   'new',
+  'pending_jd',
+  'rejected',
   'scored',
+  'queued',
+  'tailoring',
+  'ready',
+  'applying',
   'below_threshold',
   'rejected_gate',
   'unverified',
   'pending_approval',
   'approved',
+  'needs_human',
   'skipped',
   'applied',
   'failed',
@@ -64,7 +71,19 @@ export const APPROVAL_STATUSES = ['pending', 'approved', 'skipped', 'expired'] a
 
 export const APPLICATION_MODES = ['dry_run', 'submitted'] as const;
 
-export const APPLICATION_STATUSES = ['filled', 'submitted', 'blocked', 'failed'] as const;
+export const APPLICATION_STATUSES = [
+  'claimed',
+  'filling',
+  'awaiting_human',
+  'submitting',
+  'filled',
+  'submitted',
+  'confirmed',
+  'unconfirmed',
+  'blocked',
+  'failed',
+  'withdrawn',
+] as const;
 
 export const VALIDATION_STATUSES = ['passed', 'failed'] as const;
 
@@ -284,19 +303,9 @@ export const PERMISSION_CAPABILITIES = [
   'answer_screening',
 ] as const;
 
-export const PERMISSION_DECISION_OUTCOMES = [
-  'approved',
-  'skipped',
-  'edited',
-  'rejected',
-] as const;
+export const PERMISSION_DECISION_OUTCOMES = ['approved', 'skipped', 'edited', 'rejected'] as const;
 
-export const PERMISSION_RULE_STATUSES = [
-  'proposed',
-  'accepted',
-  'rejected',
-  'snoozed',
-] as const;
+export const PERMISSION_RULE_STATUSES = ['proposed', 'accepted', 'rejected', 'snoozed'] as const;
 
 export const SKIP_REASON_TAGS = [
   'too_senior',

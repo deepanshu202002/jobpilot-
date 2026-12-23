@@ -81,9 +81,11 @@ export async function resolveLoginWallIfPossible(
 }
 
 export interface ApplierRunResult {
-  status: 'filled' | 'submitted' | 'blocked' | 'failed';
+  status: 'filled' | 'submitted' | 'unconfirmed' | 'blocked' | 'failed';
   fieldsFilled: number;
   screenshotPath: string;
+  confirmationRef?: string | null;
+  answers?: Record<string, string> | null;
   missingQuestions?: string[];
   error?: string;
 }
@@ -123,7 +125,8 @@ export async function fillFormFieldsDetailed(
   input: ApplierRunInput,
   targetSurface?: Page | Frame | Locator,
 ): Promise<FormFillDetails> {
-  const { page, job, profile, facts, resume, tailoredDocument, answerResolver, approvalManager } = input;
+  const { page, job, profile, facts, resume, tailoredDocument, answerResolver, approvalManager } =
+    input;
   const surface = targetSurface ?? page;
   let filledCount = 0;
   const missingQuestions: string[] = [];
@@ -201,7 +204,16 @@ export async function fillFormFieldsDetailed(
         };
       }),
     )
-    .catch(() => [] as Array<{ idx: number; visible: boolean; skip: boolean; question: string; required: boolean }>);
+    .catch(
+      () =>
+        [] as Array<{
+          idx: number;
+          visible: boolean;
+          skip: boolean;
+          question: string;
+          required: boolean;
+        }>,
+    );
 
   // Single-shot DOM snapshot of visible <select> dropdowns
   const selects = surface.locator('select');
@@ -242,7 +254,11 @@ export async function fillFormFieldsDetailed(
             labelText = el.previousElementSibling.textContent || '';
           }
         }
-        const question = [labelText, ariaAttr, nameAttr].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
+        const question = [labelText, ariaAttr, nameAttr]
+          .filter(Boolean)
+          .join(' ')
+          .replace(/\s+/g, ' ')
+          .trim();
         const options = Array.from(el.options ?? [])
           .map((o) => ({ value: o.value ?? '', text: (o.text ?? '').trim() }))
           .filter((o) => o.text.length > 0);
@@ -308,7 +324,8 @@ export async function fillFormFieldsDetailed(
             text: label.replace(/\s+/g, ' ').trim() || (r.value ?? '').trim(),
           };
         });
-        const required = radios.length > 0 && (question.includes('*') || g.hasAttribute('required'));
+        const required =
+          radios.length > 0 && (question.includes('*') || g.hasAttribute('required'));
         return {
           idx,
           skip: !visible || radios.length === 0 || alreadyChecked || !question,
@@ -338,7 +355,8 @@ export async function fillFormFieldsDetailed(
   }> = [];
 
   for (const tf of textFieldsMeta) {
-    if (!tf.skip) batchItems.push({ id: `text:${tf.idx}`, question: tf.question, fieldType: 'text' });
+    if (!tf.skip)
+      batchItems.push({ id: `text:${tf.idx}`, question: tf.question, fieldType: 'text' });
   }
   for (const sf of selectFieldsMeta) {
     if (!sf.skip) {
@@ -376,7 +394,10 @@ export async function fillFormFieldsDetailed(
     const res = resolvedMap[`text:${tf.idx}`];
     if (res?.answer) {
       const formatted = normalizeNumericHintAnswer(tf.question, res.answer);
-      await inputs.nth(tf.idx).fill(formatted).catch(() => undefined);
+      await inputs
+        .nth(tf.idx)
+        .fill(formatted)
+        .catch(() => undefined);
       filledCount += 1;
     } else if (tf.required || (res && res.classification !== 'factual')) {
       if (!missingQuestions.includes(tf.question)) {
@@ -633,7 +654,8 @@ export async function runCommonAtsFlow(
   if (wall.kind === 'otp') {
     if (
       !approvalManager ||
-      (typeof approvalManager.canAskInteractive === 'function' && !approvalManager.canAskInteractive())
+      (typeof approvalManager.canAskInteractive === 'function' &&
+        !approvalManager.canAskInteractive())
     ) {
       await activePage.screenshot({ path: screenshotPath, fullPage: true });
       return {
@@ -698,7 +720,10 @@ export async function runCommonAtsFlow(
         await activePage.screenshot({ path: screenshotPath, fullPage: true });
 
         if (missingQuestions.length > 0) {
-          const invalidCount = await target.locator(':invalid').count().catch(() => 0);
+          const invalidCount = await target
+            .locator(':invalid')
+            .count()
+            .catch(() => 0);
           if (invalidCount > 0) {
             const qList = missingQuestions.slice(0, 3).join('; ');
             return {
@@ -736,6 +761,7 @@ export async function runCommonAtsFlow(
     status: 'failed',
     fieldsFilled,
     screenshotPath,
-    error: 'Submit button not found on portal page (check screenshot in Dashboard -> Applications).',
+    error:
+      'Submit button not found on portal page (check screenshot in Dashboard -> Applications).',
   };
 }

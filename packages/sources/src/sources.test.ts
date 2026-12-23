@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { PolicyViolationError } from '@jobpilot/shared';
 import { PolicyGuard } from '@jobpilot/core';
@@ -5,6 +8,7 @@ import {
   ArbeitnowSource,
   AshbySource,
   CompanyCareersSource,
+  FounditSource,
   GreenhouseSource,
   HimalayasSource,
   InstahyreSource,
@@ -15,10 +19,14 @@ import {
   Pacer,
   RemoteOkSource,
   WellfoundSource,
+  archiveRawJdHtml,
   buildCuttshortSearchUrl,
   buildDiscoveryQueries,
   buildLinkedInSearchUrl,
   buildNaukriSearchUrl,
+  computeJobFingerprint,
+  isCardOnlyWithoutJd,
+  locationsMatchForDedupe,
   canonicalizeUrl,
   computeDedupeHash,
   createDefaultSourceRegistry,
@@ -545,5 +553,74 @@ describe('@jobpilot/sources', () => {
       targetSeniorities: ['entry'],
     });
     expect(naukriInferredUrl).toContain('experience=0');
+  });
+
+  it('supports FounditSource and dual Naukri account slots', async () => {
+    const guard = new PolicyGuard();
+    const foundit = new FounditSource(guard, {
+      scrapeFirstPage: async () => [
+        {
+          url: 'https://www.foundit.in/job/ai-engineer-12345',
+          title: 'AI Engineer',
+          company: 'FounditCo',
+          location: 'Bengaluru',
+          snippet: '0-2 years experience. Posted 1 day ago',
+        },
+      ],
+    });
+    const founditJobs = await foundit.fetchRecent({
+      lookbackHours: 24,
+      keywords: ['AI Engineer'],
+      locations: ['Bengaluru'],
+      config: {
+        greenhouseBoards: [],
+        leverSites: [],
+        ashbyBoards: [],
+        adzunaQueries: [],
+        careerUrls: [],
+      },
+    });
+    expect(founditJobs).toHaveLength(1);
+    expect(founditJobs[0]?.source).toBe('foundit');
+
+    const naukri2 = new NaukriSource(guard, undefined, () => false, {
+      id: 'naukri_2',
+      name: 'Naukri Account 2',
+    });
+    expect(naukri2.id).toBe('naukri_2');
+  });
+
+  it('preserves jobid in canonicalizeUrl, uses unified location-aware fingerprint, archives raw HTML, and flags card-only JDs', () => {
+    // Section 3 #6: jobid must NOT be stripped as a tracking param
+    const canon = canonicalizeUrl(
+      'https://boards.example.com/apply?jobid=9876&utm_source=linkedin',
+    );
+    expect(canon).toContain('jobid=9876');
+    expect(canon).not.toContain('utm_source');
+
+    // Section 3 #7: unified fingerprint includes location and treats missing location as matching
+    const fpBlr = computeJobFingerprint(
+      'Acme Technologies Pvt Ltd',
+      'AI Engineer (Remote)',
+      'Bengaluru',
+    );
+    const fpMum = computeJobFingerprint('Acme', 'AI Engineer', 'Mumbai');
+    expect(fpBlr).not.toBe(fpMum);
+    expect(locationsMatchForDedupe('Bengaluru', '')).toBe(true);
+    expect(locationsMatchForDedupe('Bengaluru', 'Mumbai')).toBe(false);
+
+    // Card-only JD guard & raw HTML archiving
+    expect(isCardOnlyWithoutJd('Apply now')).toBe(true);
+    expect(
+      isCardOnlyWithoutJd('We are hiring an AI Engineer with Python, RAG, and FastAPI experience.'),
+    ).toBe(false);
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'jp-jd-html-'));
+    try {
+      const savedPath = archiveRawJdHtml(tmpDir, '<html><body><p>Full JD text</p></body></html>');
+      expect(fs.existsSync(savedPath)).toBe(true);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });

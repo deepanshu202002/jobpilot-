@@ -26,7 +26,7 @@ import {
   parsePostedDateWithText,
 } from '@jobpilot/shared';
 import type { JobpilotDb } from '../client.js';
-import { jobRequirementsCache, jobScores, jobs, tailoredDocuments } from '../schema.js';
+import { jobRequirementsCache, jobScores, jobSources, jobs, tailoredDocuments } from '../schema.js';
 
 export interface ScoreDetailsPayload {
   requirements?: JobRequirements | null;
@@ -874,6 +874,63 @@ export class JobRepository {
       .where(gte(jobs.fetchedAt, sinceIso))
       .get();
     return Number(row?.count ?? 0);
+  }
+
+  upsertJobSource(input: {
+    jobId: string;
+    source: string;
+    sourceJobId: string;
+    url: string;
+  }): void {
+    const now = new Date().toISOString();
+    const existing = this.db
+      .select()
+      .from(jobSources)
+      .where(
+        and(eq(jobSources.source, input.source), eq(jobSources.sourceJobId, input.sourceJobId)),
+      )
+      .get();
+    if (existing) {
+      this.db
+        .update(jobSources)
+        .set({ lastSeenAt: now, url: input.url })
+        .where(eq(jobSources.id, existing.id))
+        .run();
+      return;
+    }
+    this.db
+      .insert(jobSources)
+      .values({
+        id: crypto.randomUUID(),
+        jobId: input.jobId,
+        source: input.source,
+        sourceJobId: input.sourceJobId,
+        url: input.url,
+        firstSeenAt: now,
+        lastSeenAt: now,
+      })
+      .run();
+  }
+
+  findJobBySourceAndId(source: string, sourceJobId: string): Job | null {
+    const link = this.db
+      .select()
+      .from(jobSources)
+      .where(and(eq(jobSources.source, source), eq(jobSources.sourceJobId, sourceJobId)))
+      .get();
+    if (!link) return null;
+    return this.getById(link.jobId);
+  }
+
+  listJobSources(jobId: string): Array<{
+    id: string;
+    source: string;
+    sourceJobId: string;
+    url: string;
+    firstSeenAt: string;
+    lastSeenAt: string;
+  }> {
+    return this.db.select().from(jobSources).where(eq(jobSources.jobId, jobId)).all();
   }
 
   private mapJob(row: typeof jobs.$inferSelect): Job {

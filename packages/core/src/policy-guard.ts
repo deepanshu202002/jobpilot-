@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import {
   type PermissionCapability,
   type PermissionGrant,
@@ -73,6 +74,51 @@ const BLOCKED_SITE_PATHS: Record<string, RegExp[]> = {
 
 export interface PolicyGuardOptions {
   allowLocalhostForTests?: boolean;
+}
+
+export const DEFAULT_EMAIL_SEND_WINDOWS_IST = [
+  { startHour: 10, endHour: 11 },
+  { startHour: 16, endHour: 17 },
+] as const;
+
+export function getHourInTimeZone(date: Date, timeZone = 'Asia/Kolkata'): number {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    hour: 'numeric',
+    hour12: false,
+    timeZone,
+  }).formatToParts(date);
+  const hourPart = parts.find((p) => p.type === 'hour')?.value ?? '0';
+  const parsed = Number(hourPart);
+  return parsed === 24 ? 0 : parsed;
+}
+
+export function isInQuietHours(
+  date: Date = new Date(),
+  timeZone = 'Asia/Kolkata',
+  eventType?: string,
+): boolean {
+  if (
+    eventType === 'interview_invite' ||
+    eventType === 'otp_blocker' ||
+    eventType === 'expiring_blocker'
+  ) {
+    return false;
+  }
+  const parts = new Intl.DateTimeFormat('en-US', {
+    hour: 'numeric',
+    minute: 'numeric',
+    hour12: false,
+    timeZone,
+  }).formatToParts(date);
+  const h = Number(parts.find((p) => p.type === 'hour')?.value ?? '0');
+  const m = Number(parts.find((p) => p.type === 'minute')?.value ?? '0');
+  const mins = (h === 24 ? 0 : h) * 60 + m;
+  // Quiet hours: 23:30 (1410) to 08:00 (480)
+  return mins >= 23 * 60 + 30 || mins < 8 * 60;
+}
+
+export function hashExactText(text: string): string {
+  return crypto.createHash('sha256').update(text, 'utf8').digest('hex');
 }
 
 export class PolicyGuard {
@@ -225,6 +271,7 @@ export class PolicyGuard {
       'breezy.hr',
       'wellfound.com',
       'naukri.com',
+      'foundit.in',
       'linkedin.com',
       'instahyre.com',
       'cutshort.io',
@@ -253,6 +300,56 @@ export class PolicyGuard {
         currentCount,
         cap,
       });
+    }
+  }
+
+  assertNotDuplicateOrDeclined(params: {
+    company: string;
+    title: string;
+    alreadySubmitted: boolean;
+    declined: boolean;
+    unconfirmed?: boolean;
+  }): void {
+    if (params.alreadySubmitted) {
+      throw new PolicyViolationError(
+        `Duplicate blocked: already submitted to ${params.company} for "${params.title}".`,
+        { reason: 'duplicate_application' },
+      );
+    }
+    if (params.declined) {
+      throw new PolicyViolationError(
+        `Declined role blocked: "${params.title}" at ${params.company} was previously declined.`,
+        { reason: 'declined_role' },
+      );
+    }
+    if (params.unconfirmed) {
+      throw new PolicyViolationError(
+        `Unconfirmed submission blocked: "${params.title}" at ${params.company} is unconfirmed and will not auto-retry.`,
+        { reason: 'unconfirmed_no_retry' },
+      );
+    }
+  }
+
+  assertAtsFirstNApproved(params: {
+    ats: string;
+    approvedCountForAts: number;
+    requiredFirstN?: number;
+  }): void {
+    const reqN = params.requiredFirstN ?? 5;
+    if (params.approvedCountForAts < reqN) {
+      throw new PolicyViolationError(
+        `ATS "${params.ats}" has ${params.approvedCountForAts}/${reqN} approved applications; holding in ready for human approval.`,
+        { reason: 'ats_first_n_approval_required', ats: params.ats },
+      );
+    }
+  }
+
+  assertSubmitClickAllowed(dryRun = true): void {
+    if (dryRun) {
+      throw new PolicyViolationError(
+        'Dry-run mode is active: final submit click is blocked in PolicyGuard.',
+        { reason: 'dry_run_submit_blocked' },
+      );
     }
   }
 
@@ -301,6 +398,8 @@ export class PolicyGuard {
     dailyCap: number;
     activeHoursStart: number | null;
     activeHoursEnd: number | null;
+    sendWindows?: ReadonlyArray<{ startHour: number; endHour: number }>;
+    timeZone?: string;
     currentHour?: number;
     body: string;
   }): void {
@@ -357,15 +456,25 @@ export class PolicyGuard {
     const hardCap = Math.max(0, Math.min(25, params.dailyCap));
     this.assertDailyCap('outreach', params.sentTodayCount, hardCap);
 
-    if (params.activeHoursStart !== null && params.activeHoursEnd !== null) {
-      const hour = params.currentHour ?? new Date().getHours();
-      const inWindow =
-        params.activeHoursStart <= params.activeHoursEnd
-          ? hour >= params.activeHoursStart && hour < params.activeHoursEnd
-          : hour >= params.activeHoursStart || hour < params.activeHoursEnd;
+    const windows =
+      params.sendWindows && params.sendWindows.length > 0
+        ? params.sendWindows
+        : params.activeHoursStart !== null && params.activeHoursEnd !== null
+          ? [{ startHour: params.activeHoursStart, endHour: params.activeHoursEnd }]
+          : [];
+
+    if (windows.length > 0) {
+      const hour =
+        params.currentHour ?? getHourInTimeZone(new Date(), params.timeZone ?? 'Asia/Kolkata');
+      const inWindow = windows.some((w) =>
+        w.startHour <= w.endHour
+          ? hour >= w.startHour && hour < w.endHour
+          : hour >= w.startHour || hour < w.endHour,
+      );
       if (!inWindow) {
+        const label = windows.map((w) => `${w.startHour}:00-${w.endHour}:00`).join(' or ');
         throw new PolicyViolationError(
-          `Outside configured active sending hours (${params.activeHoursStart}:00-${params.activeHoursEnd}:00).`,
+          `Outside allowed email sending window (${label} ${params.timeZone ?? 'Asia/Kolkata'}).`,
         );
       }
     }
@@ -382,6 +491,20 @@ export class PolicyGuard {
     }
 
     this.assertToolRateLimit('mail.send', 5);
+  }
+
+  assertExactTextApproved(params: {
+    kind: 'written_answer' | 'email';
+    text: string;
+    approvedHash: string | null | undefined;
+  }): void {
+    const actualHash = hashExactText(params.text);
+    if (!params.approvedHash || params.approvedHash !== actualHash) {
+      throw new PolicyViolationError(
+        `${params.kind === 'email' ? 'Email' : 'Written answer'} must have user approval for this exact text before sending/submitting.`,
+        { reason: 'exact_text_approval_required', kind: params.kind },
+      );
+    }
   }
 
   evaluateTrustAction(
@@ -455,11 +578,11 @@ export function evaluateTrustPolicy(
   action: TrustAction,
   ctx: TrustPolicyContext = {},
 ): TrustPolicyDecision {
-  const { mode: effectiveMode, expired, paused } = resolveEffectivePermissionMode(
-    profile,
-    ctx.grant,
-    ctx.nowMs,
-  );
+  const {
+    mode: effectiveMode,
+    expired,
+    paused,
+  } = resolveEffectivePermissionMode(profile, ctx.grant, ctx.nowMs);
 
   // Immutable safety invariants across ALL trust profiles & grants:
   if (action === 'captcha_otp_login' || action === 'apply_unknown_portal') {
@@ -579,13 +702,15 @@ export function evaluateTrustPolicy(
             decision: 'auto',
             effectiveMode,
             expired: false,
-            reason: 'Verified ATS job meets balanced auto-apply score threshold with remaining daily cap.',
+            reason:
+              'Verified ATS job meets balanced auto-apply score threshold with remaining daily cap.',
           }
         : {
             decision: 'ask',
             effectiveMode,
             expired: false,
-            reason: 'Balanced mode requires confirmation unless live verified ATS threshold & daily cap are satisfied.',
+            reason:
+              'Balanced mode requires confirmation unless live verified ATS threshold & daily cap are satisfied.',
           };
     }
     if (action === 'calendar_write') {

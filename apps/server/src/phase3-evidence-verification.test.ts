@@ -63,7 +63,7 @@ describe('Phase 3: Backend Evidence-Message Verification & Gated Action Security
       .send({
         messageId: 'm_agent_fake',
         threadKey: 't1',
-        sender: '+916350124004',
+        sender: '+15551234567',
         text: 'yes',
         webhookVerified: true,
         allowlistedSender: true,
@@ -76,7 +76,7 @@ describe('Phase 3: Backend Evidence-Message Verification & Gated Action Security
       .send({
         messageId: 'm_unver',
         threadKey: 't1',
-        sender: '+916350124004',
+        sender: '+15551234567',
         text: 'yes',
         webhookVerified: false,
         allowlistedSender: true,
@@ -151,7 +151,7 @@ describe('Phase 3: Backend Evidence-Message Verification & Gated Action Security
     ctx.repos.conversation.recordInboundEvidence({
       id: 'ev_old',
       threadKey: 'imessage:sec',
-      sender: '+916350124004',
+      sender: '+15551234567',
       text: 'yes',
       webhookVerified: true,
       allowlistedSender: true,
@@ -173,7 +173,7 @@ describe('Phase 3: Backend Evidence-Message Verification & Gated Action Security
     ctx.repos.conversation.recordInboundEvidence({
       id: 'ev_nice',
       threadKey: 'imessage:sec',
-      sender: '+916350124004',
+      sender: '+15551234567',
       text: 'nice',
       webhookVerified: true,
       allowlistedSender: true,
@@ -199,7 +199,7 @@ describe('Phase 3: Backend Evidence-Message Verification & Gated Action Security
       .send({
         messageId: 'ev_good',
         threadKey: 'imessage:sec',
-        sender: '+916350124004',
+        sender: '+15551234567',
         text: 'yes go for it',
         webhookVerified: true,
         allowlistedSender: true,
@@ -285,7 +285,7 @@ describe('Phase 3: Backend Evidence-Message Verification & Gated Action Security
     ctx.repos.conversation.recordInboundEvidence({
       id: 'ev_exp',
       threadKey: 'imessage:sec',
-      sender: '+916350124004',
+      sender: '+15551234567',
       text: 'apply to Stripe',
       webhookVerified: true,
       allowlistedSender: true,

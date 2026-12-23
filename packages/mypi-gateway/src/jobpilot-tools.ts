@@ -43,6 +43,7 @@ export const JOBPILOT_WRITE_TOOLS = [
   'find_company_contact',
   'block_company',
   'stage_candidate_fact',
+  'save_answer_bank',
   'stage_settings_change',
   'stage_delete_record',
   'connect_account',
@@ -613,6 +614,10 @@ export const JOBPILOT_TOOL_SPECS: readonly JobPilotToolSpec[] = [
         itemNumber: { type: 'number', description: 'Item number from the latest digest (e.g. 1)' },
         jobRef: { type: 'string', description: 'Optional job shortRef or UUID' },
         resumeId: { type: 'string', description: 'Optional resume ID' },
+        threadKey: {
+          type: 'string',
+          description: 'Optional conversation threadKey from system context',
+        },
         idempotencyKey: { type: 'string', description: 'Unique idempotency key' },
       },
     },
@@ -621,6 +626,7 @@ export const JOBPILOT_TOOL_SPECS: readonly JobPilotToolSpec[] = [
         itemNumber: z.number().int().positive().optional(),
         jobRef: z.string().min(1).optional(),
         resumeId: z.string().optional(),
+        threadKey: z.string().min(1).optional(),
         idempotencyKey: z.string().min(4).optional(),
       })
       .refine((v) => v.itemNumber !== undefined || Boolean(v.jobRef), {
@@ -636,7 +642,7 @@ export const JOBPILOT_TOOL_SPECS: readonly JobPilotToolSpec[] = [
     name: 'prepare_outreach_email',
     label: 'Prepare Outreach Email',
     description:
-      'Draft a fact-grounded outreach email for itemNumber or jobRef and send a short YES confirmation prompt directly to the user.',
+      'Draft a fact-grounded outreach email for itemNumber or jobRef and create an open proposal for natural conversational approval.',
     scope: 'write',
     timeoutMs: 90_000,
     parameters: {
@@ -742,7 +748,7 @@ export const JOBPILOT_TOOL_SPECS: readonly JobPilotToolSpec[] = [
     name: 'stage_candidate_fact',
     label: 'Stage Candidate Fact',
     description:
-      'Stage a candidate fact or resume roleTag update for explicit user confirmation (sends single-use code to user).',
+      'Stage a candidate fact or resume roleTag update for explicit conversational confirmation from the user.',
     scope: 'write',
     timeoutMs: 10_000,
     parameters: {
@@ -794,26 +800,67 @@ export const JOBPILOT_TOOL_SPECS: readonly JobPilotToolSpec[] = [
     }),
   },
   {
-    name: 'stage_settings_change',
-    label: 'Stage Settings Change',
+    name: 'save_answer_bank',
+    label: 'Save Answer Bank Entries',
     description:
-      'Stage sensitive settings changes (live mode, auto-apply, LinkedIn/Naukri opt-in) for user confirmation.',
+      'Save or update candidate application answers (e.g. Current CTC, Expected CTC, notice period, availability) shared by the user in chat directly into the Answer Bank.',
     scope: 'write',
     timeoutMs: 10_000,
     parameters: {
       type: 'object',
       properties: {
+        entries: {
+          type: 'array',
+          items: { type: 'object' },
+          description: 'Array of { questionText, answerText } objects',
+        },
+      },
+      required: ['entries'],
+    },
+    inputSchema: z.object({
+      entries: z
+        .array(
+          z.object({
+            questionText: z.string().trim().min(2).max(300),
+            answerText: z.string().trim().min(1).max(2000),
+          }),
+        )
+        .min(1)
+        .max(20),
+    }),
+    buildRequest: (input) => ({ method: 'POST', path: '/api/agent/answers/save', body: input }),
+  },
+  {
+    name: 'stage_settings_change',
+    label: 'Stage Settings Change',
+    description:
+      'Stage settings or policy changes (liveMode, autoApplyEnabled, autoApplyMinScore 0-100, dailyApplicationCap, applyHoldSeconds, dryRunDefault, LinkedIn/Naukri opt-in) for user confirmation.',
+    scope: 'write',
+    timeoutMs: 10_000,
+    parameters: {
+      type: 'object',
+      properties: {
+        liveMode: { type: 'boolean' },
         dryRunDefault: { type: 'boolean' },
         autoApplyEnabled: { type: 'boolean' },
+        autoApplyMinScore: { type: 'number', description: '0-100 minimum score for auto-apply' },
+        dailyApplicationCap: { type: 'number', description: '1-50 daily cap' },
+        applyHoldSeconds: { type: 'number', description: '0-60 hold window seconds' },
         linkedinEnabled: { type: 'boolean' },
         naukriEnabled: { type: 'boolean' },
+        threadKey: { type: 'string', description: 'Current threadKey from system context' },
       },
     },
     inputSchema: z.object({
+      liveMode: z.boolean().optional(),
       dryRunDefault: z.boolean().optional(),
       autoApplyEnabled: z.boolean().optional(),
+      autoApplyMinScore: z.number().int().min(0).max(100).optional(),
+      dailyApplicationCap: z.number().int().min(1).max(50).optional(),
+      applyHoldSeconds: z.number().int().min(0).max(60).optional(),
       linkedinEnabled: z.boolean().optional(),
       naukriEnabled: z.boolean().optional(),
+      threadKey: z.string().min(1).optional(),
     }),
     buildRequest: (input) => ({ method: 'POST', path: '/api/agent/settings/stage', body: input }),
   },
@@ -898,8 +945,7 @@ export const JOBPILOT_TOOL_SPECS: readonly JobPilotToolSpec[] = [
   {
     name: 'save_candidate_info',
     label: 'Confirm Candidate Fact (Gated)',
-    description:
-      'Commit a staged candidate fact ONLY with verified inbound message evidence.',
+    description: 'Commit a staged candidate fact ONLY with verified inbound message evidence.',
     scope: 'gated',
     timeoutMs: 10_000,
     parameters: {
@@ -979,8 +1025,7 @@ export const JOBPILOT_TOOL_SPECS: readonly JobPilotToolSpec[] = [
   {
     name: 'delete_record',
     label: 'Confirm Delete (Gated)',
-    description:
-      'Execute a staged deletion ONLY with verified inbound message evidence.',
+    description: 'Execute a staged deletion ONLY with verified inbound message evidence.',
     scope: 'gated',
     timeoutMs: 10_000,
     parameters: {
@@ -1081,7 +1126,9 @@ export const JOBPILOT_TOOL_SPECS: readonly JobPilotToolSpec[] = [
     timeoutMs: 15_000,
     parameters: {
       type: 'object',
-      properties: { limit: { type: 'number', description: 'Max messages to inspect (default 20)' } },
+      properties: {
+        limit: { type: 'number', description: 'Max messages to inspect (default 20)' },
+      },
     },
     inputSchema: z.object({ limit: z.number().int().min(1).max(50).optional() }),
     buildRequest: (input) => ({
@@ -1126,7 +1173,8 @@ export const JOBPILOT_TOOL_SPECS: readonly JobPilotToolSpec[] = [
       properties: {
         provider: {
           type: 'string',
-          description: 'Provider id (google_gmail, google_calendar, linkedin, naukri, cuttshort, instahyre, wellfound)',
+          description:
+            'Provider id (google_gmail, google_calendar, linkedin, naukri, cuttshort, instahyre, wellfound)',
         },
         resumeTaskId: { type: 'string', description: 'Optional paused task ID to auto-resume' },
         idempotencyKey: { type: 'string' },
@@ -1160,7 +1208,16 @@ export const JOBPILOT_TOOL_SPECS: readonly JobPilotToolSpec[] = [
         provider: { type: 'string' },
         reason: {
           type: 'string',
-          enum: ['login', 'otp', 'captcha', 'mfa', 'passkey', 'google_approval', 'payment', 'manual_review'],
+          enum: [
+            'login',
+            'otp',
+            'captcha',
+            'mfa',
+            'passkey',
+            'google_approval',
+            'payment',
+            'manual_review',
+          ],
         },
         targetUrl: { type: 'string' },
         taskId: { type: 'string' },
@@ -1171,7 +1228,16 @@ export const JOBPILOT_TOOL_SPECS: readonly JobPilotToolSpec[] = [
     },
     inputSchema: z.object({
       provider: z.string().min(1),
-      reason: z.enum(['login', 'otp', 'captcha', 'mfa', 'passkey', 'google_approval', 'payment', 'manual_review']),
+      reason: z.enum([
+        'login',
+        'otp',
+        'captcha',
+        'mfa',
+        'passkey',
+        'google_approval',
+        'payment',
+        'manual_review',
+      ]),
       targetUrl: z.string().url(),
       taskId: z.string().optional(),
       detail: z.string().optional(),
@@ -1193,7 +1259,10 @@ export const JOBPILOT_TOOL_SPECS: readonly JobPilotToolSpec[] = [
     parameters: {
       type: 'object',
       properties: {
-        site: { type: 'string', description: 'Site key, domain, or URL (e.g. naukri, linkedin, naukri.com)' },
+        site: {
+          type: 'string',
+          description: 'Site key, domain, or URL (e.g. naukri, linkedin, naukri.com)',
+        },
       },
       required: ['site'],
     },
@@ -1216,9 +1285,18 @@ export const JOBPILOT_TOOL_SPECS: readonly JobPilotToolSpec[] = [
     parameters: {
       type: 'object',
       properties: {
-        siteOrUrl: { type: 'string', description: 'Site key (e.g. naukri, linkedin) or target URL' },
-        targetUrl: { type: 'string', description: 'Optional specific page URL on the allowed domain' },
-        taskId: { type: 'string', description: 'Optional active taskId to pause on MFA/OTP/CAPTCHA' },
+        siteOrUrl: {
+          type: 'string',
+          description: 'Site key (e.g. naukri, linkedin) or target URL',
+        },
+        targetUrl: {
+          type: 'string',
+          description: 'Optional specific page URL on the allowed domain',
+        },
+        taskId: {
+          type: 'string',
+          description: 'Optional active taskId to pause on MFA/OTP/CAPTCHA',
+        },
         idempotencyKey: { type: 'string' },
       },
       required: ['siteOrUrl'],
@@ -1284,7 +1362,13 @@ export const JOBPILOT_TOOL_SPECS: readonly JobPilotToolSpec[] = [
       required: ['kind', 'memoryKey', 'summary'],
     },
     inputSchema: z.object({
-      kind: z.enum(['preference', 'style_note', 'outreach_learning', 'task_episode', 'company_note']),
+      kind: z.enum([
+        'preference',
+        'style_note',
+        'outreach_learning',
+        'task_episode',
+        'company_note',
+      ]),
       memoryKey: z.string().min(1),
       summary: z.string().min(1),
     }),
@@ -1304,7 +1388,10 @@ export const JOBPILOT_TOOL_SPECS: readonly JobPilotToolSpec[] = [
       type: 'object',
       properties: {
         name: { type: 'string' },
-        kind: { type: 'string', enum: ['reminder', 'briefing', 'inbox_check', 'follow_up', 'custom'] },
+        kind: {
+          type: 'string',
+          enum: ['reminder', 'briefing', 'inbox_check', 'follow_up', 'custom'],
+        },
         prompt: { type: 'string' },
         cron: { type: 'string' },
         tz: { type: 'string' },
@@ -1400,7 +1487,8 @@ export const JOBPILOT_TOOL_SPECS: readonly JobPilotToolSpec[] = [
   {
     name: 'create_calendar_event',
     label: 'Create Calendar Event',
-    description: 'Create an interview prep hold or approved calendar event respecting Trust Profile policy.',
+    description:
+      'Create an interview prep hold or approved calendar event respecting Trust Profile policy.',
     scope: 'write',
     timeoutMs: 12_000,
     parameters: {
@@ -1486,7 +1574,8 @@ export const JOBPILOT_TOOL_SPECS: readonly JobPilotToolSpec[] = [
         allowedCapabilities: {
           type: 'array',
           items: { type: 'string' },
-          description: 'Subset of discovery, tailor, apply_verified_ats, send_application_inbox, answer_screening',
+          description:
+            'Subset of discovery, tailor, apply_verified_ats, send_application_inbox, answer_screening',
         },
         allowedSites: {
           type: 'array',
@@ -1494,8 +1583,15 @@ export const JOBPILOT_TOOL_SPECS: readonly JobPilotToolSpec[] = [
           description: 'Optional list of sites (e.g. ["naukri"]); empty for all enabled sites',
         },
         dailyApplicationCap: { type: 'number', description: 'Daily cap (default 20)' },
-        durationMinutes: { type: 'number', description: 'Duration in minutes (default: end of today unless indefinite)' },
-        indefinite: { type: 'boolean', description: 'Only true if user explicitly said until I say stop' },
+        durationMinutes: {
+          type: 'number',
+          description: 'Duration in minutes (default: end of today unless indefinite)',
+        },
+        indefinite: {
+          type: 'boolean',
+          description: 'Only true if user explicitly said until I say stop',
+        },
+        threadKey: { type: 'string', description: 'Current threadKey from system context' },
       },
     },
     inputSchema: z.object({
@@ -1515,6 +1611,7 @@ export const JOBPILOT_TOOL_SPECS: readonly JobPilotToolSpec[] = [
       dailyApplicationCap: z.number().int().min(1).max(50).default(20),
       durationMinutes: z.number().int().min(5).max(1440).optional(),
       indefinite: z.boolean().default(false),
+      threadKey: z.string().min(1).optional(),
     }),
     buildRequest: (input) => ({
       method: 'POST',
@@ -1704,7 +1801,8 @@ export const JOBPILOT_TOOL_SPECS: readonly JobPilotToolSpec[] = [
   {
     name: 'decide_profile_learning',
     label: 'Accept or Reject Profile Suggestion',
-    description: 'Applies (accepted) or dismisses (rejected) a pending Search Profile learning suggestion by ID.',
+    description:
+      'Applies (accepted) or dismisses (rejected) a pending Search Profile learning suggestion by ID.',
     scope: 'write',
     timeoutMs: 8_000,
     parameters: {
@@ -1728,7 +1826,8 @@ export const JOBPILOT_TOOL_SPECS: readonly JobPilotToolSpec[] = [
   {
     name: 'tag_resume',
     label: 'Set Resume Role Tag',
-    description: 'Updates a stored resume role tag (e.g. AI Engineer) and optionally sets it as default.',
+    description:
+      'Updates a stored resume role tag (e.g. AI Engineer) and optionally sets it as default.',
     scope: 'write',
     timeoutMs: 8_000,
     parameters: {
@@ -1768,7 +1867,10 @@ export const JOBPILOT_TOOL_SPECS: readonly JobPilotToolSpec[] = [
         shorterSummary: { type: 'boolean' },
         emphasizeSkills: { type: 'array', items: { type: 'string' } },
         addCoverLetter: { type: 'boolean' },
-        answerOverrides: { type: 'object', description: 'Map of screening question labels to override answers.' },
+        answerOverrides: {
+          type: 'object',
+          description: 'Map of screening question labels to override answers.',
+        },
         saveAnswersToBank: { type: 'boolean' },
         alreadyAuthorized: { type: 'boolean' },
       },

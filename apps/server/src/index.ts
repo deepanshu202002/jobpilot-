@@ -45,13 +45,18 @@ export async function startServer(options?: { host?: string; port?: number }) {
   // Pipeline schedule
   const profile = ctx.repos.profile.getProfile();
   const pipelineCron = profile?.preferences.scheduleCron ?? config.scheduleCron;
-  ctx.scheduler.schedule('pipeline', pipelineCron, async () => {
-    try {
-      await ctx.triggerRun?.('schedule');
-    } catch (err) {
-      ctx.logger.error({ err }, 'Scheduled pipeline run failed');
-    }
-  });
+  ctx.scheduler.schedule(
+    'pipeline',
+    pipelineCron,
+    async () => {
+      try {
+        await ctx.triggerRun?.('schedule');
+      } catch (err) {
+        ctx.logger.error({ err }, 'Scheduled pipeline run failed');
+      }
+    },
+    { timeZone: 'Asia/Kolkata' },
+  );
 
   // Daily summary at 19:00 local time
   ctx.scheduler.schedule('daily-summary', '0 19 * * *', async () => {

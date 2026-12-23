@@ -122,7 +122,7 @@ describe('Phase 4: Apply Flow Hold Window, Verified Cancellation & Specific Resu
     ctx.repos.conversation.recordInboundEvidence({
       id: 'ev_pre_stop',
       threadKey: 'imessage:hold1',
-      sender: '+916350124004',
+      sender: '+15551234567',
       text: 'stop',
       webhookVerified: true,
       allowlistedSender: true,
@@ -158,7 +158,7 @@ describe('Phase 4: Apply Flow Hold Window, Verified Cancellation & Specific Resu
         ctx.repos.conversation.recordInboundEvidence({
           id: 'ev_cancel_ok',
           threadKey: 'imessage:hold1',
-          sender: '+916350124004',
+          sender: '+15551234567',
           text: 'hold on',
           webhookVerified: true,
           allowlistedSender: true,
@@ -213,7 +213,7 @@ describe('Phase 4: Apply Flow Hold Window, Verified Cancellation & Specific Resu
       .send({
         messageId: 'ev_api_go',
         threadKey: 'imessage:hold_api',
-        sender: '+916350124004',
+        sender: '+15551234567',
         text: 'yes go for it',
         webhookVerified: true,
         allowlistedSender: true,

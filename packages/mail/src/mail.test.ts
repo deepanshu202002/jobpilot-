@@ -326,7 +326,13 @@ describe('@jobpilot/mail', () => {
 
       // Re-approve and send cleanly
       await outreachService.decideOutreach(edited.id, 'approved');
-      const sent = await outreachService.sendOutreach(edited.id);
+      // Outside IST send windows (14:00) is blocked in code
+      await expect(outreachService.sendOutreach(edited.id, { currentHour: 14 })).rejects.toThrow(
+        /sending window/i,
+      );
+
+      // Sending inside 10:00-11:00 IST window succeeds with approved exact text
+      const sent = await outreachService.sendOutreach(edited.id, { currentHour: 10 });
       expect(sent.status).toBe('sent');
       expect(sent.gmailMessageId).toBeTruthy();
       expect(sentPayloads).toHaveLength(1);

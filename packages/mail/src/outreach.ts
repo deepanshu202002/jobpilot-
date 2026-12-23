@@ -17,6 +17,7 @@ import {
 } from '@jobpilot/shared';
 import {
   type AuditLogger,
+  DEFAULT_EMAIL_SEND_WINDOWS_IST,
   type EventBus,
   type PolicyGuard,
   wrapUntrustedData,
@@ -870,6 +871,11 @@ export class OutreachService {
       dailyCap: mailPrefs.dailyOutreachCap,
       activeHoursStart: mailPrefs.mailActiveHoursStart,
       activeHoursEnd: mailPrefs.mailActiveHoursEnd,
+      sendWindows:
+        mailPrefs.mailActiveHoursStart !== null && mailPrefs.mailActiveHoursEnd !== null
+          ? undefined
+          : DEFAULT_EMAIL_SEND_WINDOWS_IST,
+      timeZone: 'Asia/Kolkata',
       currentHour: options?.currentHour,
       body: existing.body,
     });

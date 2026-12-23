@@ -22,7 +22,10 @@ import {
   retrieveCandidateJobs,
   runRecallEvalSuite,
   runScoringEvalSuite,
+  scoreWithQuoteRetry,
   selectBestResume,
+  stripResumeContactDetails,
+  validateStage2Score,
 } from './index.js';
 
 describe('@jobpilot/matching', () => {
@@ -742,7 +745,7 @@ describe('@jobpilot/matching', () => {
     const internPrefs = profilePreferencesSchema.parse({
       targetRoles: ['AI Engineer', 'ML Engineer'],
       locations: ['bengaluru', 'gurugram', 'mumbai', 'noida'],
-      seniority: ['intern', 'entry'],
+      seniority: ['intern', 'entry', 'junior'],
       yearsOfExperience: 1,
       scoreThreshold: 50,
       reviewThreshold: 50,
@@ -824,5 +827,180 @@ describe('@jobpilot/matching', () => {
         `Decision must not be apply for ${c.id} (${c.title})`,
       ).not.toBe('apply');
     }
+  });
+
+  it('drops agency posts and below-floor compensation (<6 LPA FT, <20k/mo intern) on full JD and flags missing salary', async () => {
+    const prefs = profilePreferencesSchema.parse({
+      targetRoles: ['AI Engineer', 'Software Engineer'],
+      seniority: ['intern', 'entry', 'junior'],
+      employmentTypes: ['full_time', 'internship'],
+      locations: ['Bengaluru', 'Remote'],
+      yearsOfExperience: 1,
+    });
+    const cand = computeCandidateExperience(null, [], [], prefs);
+
+    // 1. Agency post is rejected
+    const agencyJob = {
+      title: 'AI Engineer',
+      company: 'Apex Staffing Solutions',
+      location: 'Bengaluru',
+      remote: false,
+      description: 'Hiring for our client in Bengaluru. Compensation: 8 LPA. 0-2 years experience.',
+      dedupeHash: 'step3-agency-1',
+    };
+    const agencyGate = evaluateHardGates(
+      agencyJob,
+      await extractJobRequirements(agencyJob),
+      cand,
+      prefs,
+    );
+    expect(agencyGate.passed).toBe(false);
+    expect(agencyGate.failedGates?.some((g) => g.gateName === 'agency_post')).toBe(true);
+
+    // 2. Full-time < 6 LPA is rejected; >= 6 LPA passes
+    const lowFtJob = {
+      title: 'Junior Software Engineer',
+      company: 'ProductCo',
+      location: 'Bengaluru',
+      remote: false,
+      description: 'Full-time Software Engineer, 0-2 years. Salary: 4.5 LPA.',
+      dedupeHash: 'step3-low-ft',
+    };
+    const lowFtGate = evaluateHardGates(
+      lowFtJob,
+      await extractJobRequirements(lowFtJob),
+      cand,
+      prefs,
+    );
+    expect(lowFtGate.passed).toBe(false);
+    expect(lowFtGate.failedGates?.some((g) => g.gateName === 'compensation_too_low')).toBe(true);
+
+    const okFtJob = {
+      ...lowFtJob,
+      description: 'Full-time Software Engineer, 0-2 years. Salary: 6.5 - 9 LPA.',
+      dedupeHash: 'step3-ok-ft',
+    };
+    expect(
+      evaluateHardGates(okFtJob, await extractJobRequirements(okFtJob), cand, prefs).passed,
+    ).toBe(true);
+
+    // 3. Internship < 20k/month is rejected; >= 20k/month passes
+    const lowIntern = {
+      title: 'AI Engineer Intern',
+      company: 'StartupAI',
+      location: 'Remote',
+      remote: true,
+      description: 'AI internship, 0-1 years. Stipend: 15k/month.',
+      dedupeHash: 'step3-low-intern',
+    };
+    const lowInternGate = evaluateHardGates(
+      lowIntern,
+      await extractJobRequirements(lowIntern),
+      cand,
+      prefs,
+    );
+    expect(lowInternGate.passed).toBe(false);
+    expect(lowInternGate.failedGates?.some((g) => g.gateName === 'stipend_too_low')).toBe(true);
+
+    const okIntern = {
+      ...lowIntern,
+      description: 'AI internship, 0-1 years. Stipend: ₹25,000/month.',
+      dedupeHash: 'step3-ok-intern',
+    };
+    expect(
+      evaluateHardGates(okIntern, await extractJobRequirements(okIntern), cand, prefs).passed,
+    ).toBe(true);
+
+    // 4. Missing compensation is flagged in unknownWarnings so assistant can ask user
+    const missingSalaryJob = {
+      title: 'AI Engineer',
+      company: 'StealthLab',
+      location: 'Bengaluru',
+      remote: false,
+      description: 'Building LLM agents. 0-2 years experience.',
+      dedupeHash: 'step3-missing-sal',
+    };
+    const missingGate = evaluateHardGates(
+      missingSalaryJob,
+      await extractJobRequirements(missingSalaryJob),
+      cand,
+      prefs,
+    );
+    expect(missingGate.passed).toBe(true);
+    expect(missingGate.unknownWarnings).toContain('Compensation/salary unspecified in JD');
+
+    // 5. Paid-tool / registration fee posts are rejected; Mon-Sat passes with flag
+    const paidJob = {
+      ...okFtJob,
+      description: 'Junior Software Engineer, 0-2 years. 7 LPA. Registration fee Rs 1500 required.',
+      dedupeHash: 'step3-paid-1',
+    };
+    const paidGate = evaluateHardGates(paidJob, await extractJobRequirements(paidJob), cand, prefs);
+    expect(paidGate.passed).toBe(false);
+    expect(paidGate.failedGates?.some((g) => g.gateName === 'paid_tool')).toBe(true);
+
+    const sixDayJob = {
+      ...okFtJob,
+      description: 'Junior Software Engineer, 0-2 years. 7 LPA. Mon-Sat working days.',
+      dedupeHash: 'step3-sixday-1',
+    };
+    const sixDayGate = evaluateHardGates(
+      sixDayJob,
+      await extractJobRequirements(sixDayJob),
+      cand,
+      prefs,
+    );
+    expect(sixDayGate.passed).toBe(true);
+    expect(sixDayGate.unknownWarnings).toContain('Six-day workweek (Mon-Sat) mentioned');
+  });
+
+  it('validates Stage-2 verbatim JD quotes, strips contact details, and routes 2nd quote failure to needs_human', async () => {
+    const jdText =
+      'We are looking for an AI Engineer to build and ship RAG pipelines over internal document stores using Python, FastAPI and vector databases.';
+    const stripped = stripResumeContactDetails(
+      'Ada Lovelace\nada@example.com | +91 9876543210 | https://github.com/ada',
+    );
+    expect(stripped).not.toContain('ada@example.com');
+    expect(stripped).not.toContain('9876543210');
+
+    // Made-up quote is rejected
+    const fakeScore = {
+      fit: 8.5,
+      family: 'ai_ml',
+      must_have_gaps: [],
+      evidence: [
+        { quote: 'Build and ship RAG pipelines over internal document stores', why: 'matches' },
+        { quote: 'Requires 10 years of quantum computing', why: 'fabricated' },
+      ],
+      red_flags: [],
+    };
+    expect(validateStage2Score(fakeScore, jdText)).toBeNull();
+
+    // Two invalid attempts -> needs_human (not low_fit)
+    const invalidRes = await scoreWithQuoteRetry({
+      jdText,
+      runModel: async () => fakeScore,
+    });
+    expect(invalidRes.verdict).toBe('invalid');
+    expect(invalidRes.nextStatus).toBe('needs_human');
+    expect(invalidRes.score).toBeNull();
+
+    // Valid retry succeeds and classifies >= 7.0 as scored
+    const validScore = {
+      fit: 7.4,
+      family: 'ai_ml',
+      must_have_gaps: [],
+      evidence: [
+        { quote: 'Build and ship RAG pipelines over internal document stores', why: 'matches' },
+        { quote: 'Python, FastAPI and vector databases', why: 'on resume' },
+      ],
+      red_flags: [],
+    };
+    const validRes = await scoreWithQuoteRetry({
+      jdText,
+      runModel: async (attempt) => (attempt === 0 ? fakeScore : validScore),
+    });
+    expect(validRes.verdict).toBe('pass');
+    expect(validRes.nextStatus).toBe('scored');
   });
 });

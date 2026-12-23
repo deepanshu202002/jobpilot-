@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import type { Application } from '@jobpilot/shared';
+import { PolicyViolationError, type Application } from '@jobpilot/shared';
 import type { AuditLogger, EventBus, PolicyGuard } from '@jobpilot/core';
 import type { ApprovalManager } from '@jobpilot/channels';
 import type {
@@ -33,8 +33,31 @@ const VERIFIED_AUTO_SUBMIT_APPLIERS = new Set([
   'cuttshort',
 ]);
 
+const AGGREGATOR_SOURCES = new Set([
+  'adzuna',
+  'remotive',
+  'arbeitnow',
+  'himalayas',
+  'jobicy',
+  'remoteok',
+]);
+
 function normCompanyRole(company: string, title: string): string {
   return `${company.trim().toLowerCase()}::${title.trim().toLowerCase().replace(/\s+/g, ' ')}`;
+}
+
+function normalizeUrlForDedupe(rawUrl: string): string {
+  try {
+    const u = new URL(rawUrl);
+    const pathname = u.pathname.replace(/\/+$/, '').toLowerCase() || '/';
+    return `${u.hostname.toLowerCase()}${pathname}`;
+  } catch {
+    return rawUrl
+      .trim()
+      .toLowerCase()
+      .replace(/[?#].*$/, '')
+      .replace(/\/+$/, '');
+  }
 }
 
 export class ApplicationRunner {
@@ -85,52 +108,155 @@ export class ApplicationRunner {
     return this.enqueueSequential(() => this.applyToJobSequential(jobId, options));
   }
 
+  /**
+   * Resumes an existing awaiting_human / claimed / filling application row
+   * after the user answers open questions — never re-claims (Section 3 #1).
+   */
+  async resumeApplication(
+    applicationId: string,
+    options?: { headless?: boolean; userId?: string; requestedMode?: RequestedApplyMode },
+  ): Promise<Application> {
+    return this.enqueueSequential(async () => {
+      const existing = this.deps.applicationRepo.getById(applicationId);
+      if (!existing) {
+        throw new Error(`Application ${applicationId} not found`);
+      }
+      if (existing.status === 'confirmed' || existing.status === 'submitted') {
+        return existing;
+      }
+      return this.applyToJobSequential(existing.jobId, {
+        ...options,
+        resumingApplicationId: applicationId,
+      });
+    });
+  }
+
   private async applyToJobSequential(
     jobId: string,
-    options?: { headless?: boolean; userId?: string; requestedMode?: RequestedApplyMode },
+    options?: {
+      headless?: boolean;
+      userId?: string;
+      requestedMode?: RequestedApplyMode;
+      resumingApplicationId?: string;
+    },
   ): Promise<Application> {
     const job = this.deps.jobRepo.getById(jobId);
     if (!job) {
       throw new Error(`Job ${jobId} not found`);
     }
 
-    // Duplicate submission guard: by exact job AND by normalized (company, title)
+    // Tracker & duplicate/declined guard BEFORE opening any browser or form
     const existingForJob = this.deps.applicationRepo.getByJobId(job.id);
     if (existingForJob && existingForJob.status === 'submitted') {
       return existingForJob;
     }
     const targetKey = normCompanyRole(job.company, job.title);
-    const duplicateSubmitted = this.deps.applicationRepo
-      .list()
-      .find((appItem) => {
-        if (appItem.status !== 'submitted' || appItem.jobId === job.id) return false;
-        const other = this.deps.jobRepo.getById(appItem.jobId);
-        return other ? normCompanyRole(other.company, other.title) === targetKey : false;
+    const targetUrlKey = normalizeUrlForDedupe(job.url);
+
+    const allApps = this.deps.applicationRepo.list();
+    const duplicateSubmitted = allApps.find((appItem) => {
+      if (appItem.status !== 'submitted' || appItem.jobId === job.id) return false;
+      const other = this.deps.jobRepo.getById(appItem.jobId);
+      if (!other) return false;
+      return (
+        normCompanyRole(other.company, other.title) === targetKey ||
+        normalizeUrlForDedupe(other.url) === targetUrlKey
+      );
+    });
+
+    const latestApprovalForJob = this.deps.approvalRepo.getLatestByJobId(job.id);
+    const allJobs = this.deps.jobRepo.list({ pageSize: 5000 }).items;
+    const declinedMatch =
+      job.status === 'skipped' ||
+      job.status === 'rejected_gate' ||
+      latestApprovalForJob?.status === 'skipped' ||
+      allJobs.some((other) => {
+        if (other.id === job.id) return false;
+        const isSameRole =
+          normCompanyRole(other.company, other.title) === targetKey ||
+          normalizeUrlForDedupe(other.url) === targetUrlKey;
+        if (!isSameRole) return false;
+        if (other.status === 'skipped' || other.status === 'rejected_gate') return true;
+        return this.deps.approvalRepo.getLatestByJobId(other.id)?.status === 'skipped';
       });
-    if (duplicateSubmitted) {
-      const msg = `Duplicate blocked: already submitted to ${job.company} for "${job.title}".`;
-      await this.deps.auditLogger.log({
-        actor: 'system',
-        action: 'apply.duplicate_blocked',
-        target: job.id,
-        payload: { existingJobId: duplicateSubmitted.jobId, company: job.company, title: job.title },
+
+    const unconfirmedPrior = Boolean(
+      existingForJob &&
+      (existingForJob.status === 'unconfirmed' ||
+        (existingForJob.status === 'failed' && /unconfirmed/i.test(existingForJob.error ?? ''))),
+    );
+
+    try {
+      this.deps.policyGuard.assertNotDuplicateOrDeclined({
+        company: job.company,
+        title: job.title,
+        alreadySubmitted: Boolean(duplicateSubmitted),
+        declined: declinedMatch,
+        unconfirmed: unconfirmedPrior,
       });
-      return this.deps.applicationRepo.upsert({
-        jobId: job.id,
-        tailoredDocumentId: null,
-        mode: 'dry_run',
-        status: 'failed',
-        submittedAt: new Date().toISOString(),
-        screenshotPath: null,
-        error: msg,
-      });
+    } catch (err) {
+      if (err instanceof PolicyViolationError) {
+        const action = duplicateSubmitted
+          ? 'apply.duplicate_blocked'
+          : declinedMatch
+            ? 'apply.declined_blocked'
+            : 'apply.unconfirmed_blocked';
+        await this.deps.auditLogger.log({
+          actor: 'system',
+          action,
+          target: job.id,
+          payload: {
+            existingJobId: duplicateSubmitted?.jobId ?? null,
+            company: job.company,
+            title: job.title,
+          },
+        });
+        return this.deps.applicationRepo.upsert({
+          jobId: job.id,
+          tailoredDocumentId: null,
+          mode: 'dry_run',
+          status: 'failed',
+          submittedAt: new Date().toISOString(),
+          screenshotPath: null,
+          error: err.message,
+        });
+      }
+      throw err;
+    }
+
+    // Aggregator discovery-only guard: resolve to original portal URL or block
+    let effectiveJob = job;
+    if (AGGREGATOR_SOURCES.has(job.source)) {
+      const originalLink = (job.alternateLinks ?? []).find(
+        (alt) => alt.url && !AGGREGATOR_SOURCES.has(alt.source),
+      );
+      if (originalLink) {
+        effectiveJob = { ...job, url: originalLink.url };
+      } else {
+        const msg = `Aggregator listing (${job.source}) is discovery-only; original company/portal URL required to apply.`;
+        await this.deps.auditLogger.log({
+          actor: 'system',
+          action: 'apply.aggregator_blocked',
+          target: job.id,
+          payload: { source: job.source, url: job.url },
+        });
+        return this.deps.applicationRepo.upsert({
+          jobId: job.id,
+          tailoredDocumentId: null,
+          mode: 'dry_run',
+          status: 'blocked',
+          submittedAt: new Date().toISOString(),
+          screenshotPath: null,
+          error: msg,
+        });
+      }
     }
 
     const profile = this.deps.profileRepo.getProfile();
     const prefs = profile?.preferences;
 
     // Policy Guard: URL allowlist / SSRF check
-    this.deps.policyGuard.assertAllowedUrl(job.url, this.deps.allowedApplyHosts);
+    this.deps.policyGuard.assertAllowedUrl(effectiveJob.url, this.deps.allowedApplyHosts);
 
     // Policy Guard: Daily application cap
     const todayStart = new Date().toISOString().slice(0, 10) + 'T00:00:00.000Z';
@@ -141,7 +267,8 @@ export class ApplicationRunner {
       prefs?.dailyApplicationCap ?? 10,
     );
 
-    const applier = this.appliers.find((a) => a.matches(job.url)) ?? new GenericFallbackApplier();
+    const applier =
+      this.appliers.find((a) => a.matches(effectiveJob.url)) ?? new GenericFallbackApplier();
     const approval = this.deps.approvalRepo.getLatestByJobId(job.id);
     const latestScore = this.deps.jobRepo.getLatestScore(job.id);
 
@@ -163,9 +290,19 @@ export class ApplicationRunner {
         score: latestScore?.score,
         autoApplyMinScore: prefs?.autoApplyMinScore,
       });
+      // First-N ATS approval gate (Section 3 #5): hold in ready until ATS has >= 5 approved/submitted applications
+      const approvedForAts = allApps.filter(
+        (a) =>
+          (a.ats === applier.id || !a.ats) &&
+          (a.status === 'submitted' || a.status === 'confirmed'),
+      ).length;
+      const atsApprovedOk =
+        approval?.status === 'approved' ||
+        approvedForAts >= 5 ||
+        !VERIFIED_AUTO_SUBMIT_APPLIERS.has(applier.id);
       // Never blind-submit unknown generic/Workday forms under auto_submit; fill & hand off assisted
       mode =
-        checked === 'submitted' && VERIFIED_AUTO_SUBMIT_APPLIERS.has(applier.id)
+        checked === 'submitted' && VERIFIED_AUTO_SUBMIT_APPLIERS.has(applier.id) && atsApprovedOk
           ? 'submitted'
           : 'dry_run';
     } else {
@@ -201,7 +338,7 @@ export class ApplicationRunner {
       const runPage = (page: Parameters<typeof applier.apply>[0]['page']) =>
         applier.apply({
           page,
-          job,
+          job: effectiveJob,
           profile,
           facts,
           resume: fallbackResume,
@@ -230,15 +367,52 @@ export class ApplicationRunner {
           .catch(() => undefined);
       }
 
-      const app = this.deps.applicationRepo.upsert({
-        jobId: job.id,
-        tailoredDocumentId: tailoredDocument?.id ?? null,
-        mode,
-        status: result.status,
-        submittedAt: new Date().toISOString(),
-        screenshotPath: result.screenshotPath,
-        error: result.error ?? null,
-      });
+      const submittedAt = new Date().toISOString();
+      const resumeId = fallbackResume?.id ?? tailoredDocument?.resumeId ?? null;
+      const app = options?.resumingApplicationId
+        ? (this.deps.applicationRepo.updateState(options.resumingApplicationId, {
+            mode,
+            status: result.status,
+            answers: result.answers ?? null,
+            confirmationRef: result.confirmationRef ?? null,
+            submittedAt,
+            screenshotPath: result.screenshotPath,
+            error:
+              result.status === 'unconfirmed'
+                ? (result.error ??
+                  'Submission could not be confirmed; flagged and will not auto-retry.')
+                : (result.error ?? null),
+          }) ??
+          this.deps.applicationRepo.upsert({
+            jobId: job.id,
+            tailoredDocumentId: tailoredDocument?.id ?? null,
+            resumeId,
+            ats: applier.id,
+            confirmationRef: result.confirmationRef ?? null,
+            answers: result.answers ?? null,
+            mode,
+            status: result.status,
+            submittedAt,
+            screenshotPath: result.screenshotPath,
+            error: result.error ?? null,
+          }))
+        : this.deps.applicationRepo.upsert({
+            jobId: job.id,
+            tailoredDocumentId: tailoredDocument?.id ?? null,
+            resumeId,
+            ats: applier.id,
+            confirmationRef: result.confirmationRef ?? null,
+            answers: result.answers ?? null,
+            mode,
+            status: result.status,
+            submittedAt,
+            screenshotPath: result.screenshotPath,
+            error:
+              result.status === 'unconfirmed'
+                ? (result.error ??
+                  'Submission could not be confirmed; flagged and will not auto-retry.')
+                : (result.error ?? null),
+          });
 
       const nextJobStatus =
         result.status === 'submitted'
@@ -266,6 +440,13 @@ export class ApplicationRunner {
         action: `apply.${result.status}`,
         target: job.id,
         payload: {
+          applicationId: app.id,
+          date: submittedAt,
+          company: job.company,
+          role: job.title,
+          resumeId,
+          confirmationRef: result.confirmationRef ?? null,
+          answers: result.answers ?? null,
           applier: applier.id,
           mode,
           requestedMode: requestedMode ?? null,

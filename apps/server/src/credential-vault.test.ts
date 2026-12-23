@@ -5,10 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import request from 'supertest';
 import { afterEach, describe, expect, it } from 'vitest';
-import {
-  PolicyGuard,
-  loadConfig,
-} from '@jobpilot/core';
+import { PolicyGuard, loadConfig } from '@jobpilot/core';
 import { siteCredentials } from '@jobpilot/db';
 import { BrowserManager, WebsiteLoginBroker, GuardedBrowserToolbox } from '@jobpilot/apply';
 import { ForbiddenError } from '@jobpilot/shared';
@@ -87,7 +84,9 @@ function startMockPortalServer() {
 
       if (mode === 'passkey') {
         res.writeHead(200, { 'content-type': 'text/html' });
-        res.end(`<html><body><h1>Sign in with a passkey</h1><p>Touch ID / security key required</p></body></html>`);
+        res.end(
+          `<html><body><h1>Sign in with a passkey</h1><p>Touch ID / security key required</p></body></html>`,
+        );
         return;
       }
 
@@ -274,7 +273,10 @@ describe('Secure Website Credential Vault & Playwright Login Broker', () => {
     expect(JSON.stringify(okRes)).not.toContain('alice@example.com');
 
     // Snapshot tool still never leaks password field values
-    const toolbox = new GuardedBrowserToolbox({ browserManager: browserMgr, policyGuard: localPolicy });
+    const toolbox = new GuardedBrowserToolbox({
+      browserManager: browserMgr,
+      policyGuard: localPolicy,
+    });
     const snap = await toolbox.inspectPage(`${baseUrl}/login`);
     expect(JSON.stringify(snap)).not.toContain(secretPassword);
 
@@ -397,7 +399,7 @@ describe('Secure Website Credential Vault & Playwright Login Broker', () => {
       domain: 'naukri.com',
       allowedDomains: ['naukri.com'],
       loginUrl: 'https://www.naukri.com/nlogin/login',
-      username: 'deepanshu@example.com',
+      username: 'candidate@example.com',
       password: secretPw,
       authType: 'password',
     });
@@ -416,7 +418,7 @@ describe('Secure Website Credential Vault & Playwright Login Broker', () => {
     expect(checkRes.body.hasCredentials).toBe(true);
     expect(checkRes.body.siteKey).toBe('naukri');
     expect(JSON.stringify(checkRes.body)).not.toContain(secretPw);
-    expect(JSON.stringify(checkRes.body)).not.toContain('deepanshu@example.com');
+    expect(JSON.stringify(checkRes.body)).not.toContain('candidate@example.com');
 
     // Missing site returns clean prompt guidance
     const missingRes = await request(app)
@@ -424,7 +426,7 @@ describe('Secure Website Credential Vault & Playwright Login Broker', () => {
       .set('Authorization', `Bearer ${agentTok}`);
     expect(missingRes.status).toBe(200);
     expect(missingRes.body.hasCredentials).toBe(false);
-    expect(missingRes.body.message).toContain('Website Login Vault');
+    expect(missingRes.body.message).toContain('Settings -> Google account');
   });
 
   it('requires valid dashboard passcode to reveal a saved password and logs an audit entry', async () => {
@@ -471,14 +473,14 @@ describe('Secure Website Credential Vault & Playwright Login Broker', () => {
     expect(badReveal.status).toBe(403);
 
     // Correct passcode reveals password & logs audit event
-    const okReveal = await agent
-      .post('/api/credentials/naukri/reveal')
-      .send({ passcode });
+    const okReveal = await agent.post('/api/credentials/naukri/reveal').send({ passcode });
     expect(okReveal.status).toBe(200);
     expect(okReveal.body.username).toBe('owner@example.com');
     expect(okReveal.body.password).toBe('RevealableSecret!42');
 
     const logs = ctx.repos.runs.listAuditLogs({ limit: 20 });
-    expect(logs.some((l) => l.action === 'credential_vault.password_revealed' && l.target === 'naukri')).toBe(true);
+    expect(
+      logs.some((l) => l.action === 'credential_vault.password_revealed' && l.target === 'naukri'),
+    ).toBe(true);
   });
 });

@@ -298,11 +298,16 @@ export function createApp(
     const prefs = parseBody(profilePreferencesSchema, req.body);
     const saved = ctx.repos.profile.updatePreferences(prefs);
     if (ctx.scheduler.list().some((j) => j.name === 'pipeline')) {
-      ctx.scheduler.schedule('pipeline', saved.preferences.scheduleCron, async () => {
-        if (ctx.triggerRun) {
-          await ctx.triggerRun('schedule');
-        }
-      });
+      ctx.scheduler.schedule(
+        'pipeline',
+        saved.preferences.scheduleCron,
+        async () => {
+          if (ctx.triggerRun) {
+            await ctx.triggerRun('schedule');
+          }
+        },
+        { timeZone: 'Asia/Kolkata' },
+      );
     }
     await ctx.auditLogger.log({
       actor: 'user',

@@ -143,6 +143,13 @@ export function createApprovalsAndConnectionsRouter(ctx: ServerContext): Router 
     if (body.paused) {
       ctx.stopRun?.();
     }
+    const profile = ctx.repos.profile.getProfile();
+    if (profile) {
+      ctx.repos.profile.updatePreferences({
+        ...profile.preferences,
+        autoApplyEnabled: false,
+      });
+    }
     await ctx.auditLogger.log({
       actor: 'user',
       action: body.paused ? 'permission.paused' : 'permission.downgraded',
@@ -173,6 +180,16 @@ export function createApprovalsAndConnectionsRouter(ctx: ServerContext): Router 
       grantedByMessageId: null,
       lastReason: 'Updated via Dashboard Permissions UI',
     });
+    const profile = ctx.repos.profile.getProfile();
+    if (profile) {
+      const autoMode = !body.paused && (body.mode === 'balanced' || body.mode === 'full_auto_test');
+      ctx.repos.profile.updatePreferences({
+        ...profile.preferences,
+        liveMode: autoMode ? true : profile.preferences.liveMode,
+        autoApplyEnabled: autoMode && body.allowedCapabilities.includes('apply_verified_ats'),
+        dailyApplicationCap: body.dailyApplicationCap,
+      });
+    }
     await ctx.auditLogger.log({
       actor: 'user',
       action: 'permission.updated_ui',

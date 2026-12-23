@@ -343,13 +343,13 @@ export const profilePreferencesSchema = z.object({
   mailEligibleContactTypes: z.array(contactTypeSchema).optional(),
   mailFollowUpEnabled: z.boolean().optional(),
   mailFollowUpWaitDays: z.number().int().min(1).max(30).optional(),
-  scheduleCron: z.string().default('interval:45m'),
+  scheduleCron: z.string().default('0 12,17,21 * * *'),
   approvalExpiryHours: z.number().int().min(1).max(168).default(48),
   trustProfile: trustProfileSchema.default('guarded').optional(),
   googleSessionPolicy: z.enum(GOOGLE_SESSION_POLICIES).default('keep_session').optional(),
   liveMode: z.boolean().default(false),
   autoApplyEnabled: z.boolean().default(false),
-  autoApplyMinScore: z.number().int().min(50).max(100).default(85),
+  autoApplyMinScore: z.number().int().min(0).max(100).default(85),
   applyHoldSeconds: z.number().int().min(0).max(60).default(15).optional(),
   localOnlyMode: z.boolean().default(false),
   enabledSources: z
@@ -854,8 +854,18 @@ export const applicationSchema = z.object({
   id: z.string(),
   jobId: z.string(),
   tailoredDocumentId: z.string().nullable(),
+  resumeId: z.string().nullable().optional(),
+  resumeVersionId: z.string().nullable().optional(),
+  ats: z.string().nullable().optional(),
+  submitKey: z.string().nullable().optional(),
+  confirmationRef: z.string().nullable().optional(),
+  confirmationCode: z.string().nullable().optional(),
+  confirmationText: z.string().nullable().optional(),
+  finalUrl: z.string().nullable().optional(),
+  answers: z.record(z.string()).nullable().optional(),
   mode: applicationModeSchema,
   status: applicationStatusSchema,
+  startedAt: z.string().nullable().optional(),
   submittedAt: z.string().nullable(),
   screenshotPath: z.string().nullable(),
   error: z.string().nullable(),
@@ -1384,7 +1394,10 @@ export const siteCredentialInputSchema = z.object({
   loginUrl: z
     .string()
     .trim()
-    .refine((v) => v === '' || /^https?:\/\/.+/i.test(v), 'Login URL must start with http:// or https://')
+    .refine(
+      (v) => v === '' || /^https?:\/\/.+/i.test(v),
+      'Login URL must start with http:// or https://',
+    )
     .default(''),
   username: z.string().trim().min(1).max(240),
   password: z.string().min(1).max(500).optional(),
@@ -1447,9 +1460,7 @@ export type SkipReasonTag = z.infer<typeof skipReasonTagSchema>;
 
 export const permissionGrantSchema = z.object({
   mode: trustProfileSchema.default('guarded'),
-  allowedCapabilities: z
-    .array(permissionCapabilitySchema)
-    .default(['discovery', 'tailor']),
+  allowedCapabilities: z.array(permissionCapabilitySchema).default(['discovery', 'tailor']),
   allowedSites: z.array(z.string().trim().min(1)).default([]),
   dailyApplicationCap: z.number().int().min(1).max(50).default(20),
   expiresAt: z.string().nullable().default(null),
@@ -1519,7 +1530,11 @@ export function formatPermissionModeLabel(
   if (grant.paused) {
     return 'paused (all automatic actions halted)';
   }
-  if (grant.expiresAt && Number.isFinite(Date.parse(grant.expiresAt)) && Date.parse(grant.expiresAt) <= nowMs) {
+  if (
+    grant.expiresAt &&
+    Number.isFinite(Date.parse(grant.expiresAt)) &&
+    Date.parse(grant.expiresAt) <= nowMs
+  ) {
     return 'asking before every application (timed grant expired)';
   }
   if (grant.mode === 'guarded') {
@@ -1536,13 +1551,7 @@ export function formatPermissionModeLabel(
 }
 
 // Conversational Apply & Approval Flow (Phase 2)
-export const PROPOSAL_STATUSES = [
-  'open',
-  'approved',
-  'cancelled',
-  'executed',
-  'expired',
-] as const;
+export const PROPOSAL_STATUSES = ['open', 'approved', 'cancelled', 'executed', 'expired'] as const;
 export const proposalStatusSchema = z.enum(PROPOSAL_STATUSES);
 export type ProposalStatus = z.infer<typeof proposalStatusSchema>;
 

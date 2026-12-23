@@ -4,6 +4,7 @@ export * from './adapters/ashby.js';
 export * from './adapters/browser-types.js';
 export * from './adapters/company-careers.js';
 export * from './adapters/cuttshort.js';
+export * from './adapters/foundit.js';
 export * from './adapters/greenhouse.js';
 export * from './adapters/himalayas.js';
 export * from './adapters/instahyre.js';

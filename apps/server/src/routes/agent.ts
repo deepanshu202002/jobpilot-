@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { z } from 'zod';
+import { encodeVector } from '@jobpilot/rag';
 import type { AgentTokenScope, Job, JobScore, OutreachTone } from '@jobpilot/shared';
 import {
   AGENT_MEMORY_KINDS,
@@ -42,10 +43,7 @@ import { readVerificationCodeFromGmail } from '@jobpilot/mail';
 import { retrieveCandidateJobs } from '@jobpilot/matching';
 import { buildIntelligentCandidateProfile } from '@jobpilot/rag';
 import { isBareAffirmative, isPurePraiseOrSmallTalk } from '../conversation-flow.js';
-import {
-  answerJobOrCompanyQuestion,
-  applyProposalEdit,
-} from '../edit-and-qa.js';
+import { answerJobOrCompanyQuestion, applyProposalEdit } from '../edit-and-qa.js';
 import {
   agentApiRateLimiter,
   createRequireAgentAuth,
@@ -289,9 +287,9 @@ function buildDetailCardForJob(
     expl?.missingRequirements && expl.missingRequirements.length > 0
       ? expl.missingRequirements.slice(0, 3)
       : reqTable
-        .filter((r) => r.status === 'missing')
-        .map((r) => r.requirement)
-        .slice(0, 3);
+          .filter((r) => r.status === 'missing')
+          .map((r) => r.requirement)
+          .slice(0, 3);
   const missingLine = missingList.length > 0 ? missingList.join(', ') : 'None noted';
 
   const workType = job.remote
@@ -326,7 +324,11 @@ function resolveDigestOrJobRef(
   ref: { itemNumber?: number; jobRef?: string; digestId?: string },
 ):
   | { ok: true; job: Job; itemNumber: number | null; postedFriendly: string | null }
-  | { ok: false; status: 'no_digest' | 'expired' | 'item_not_found' | 'not_found'; clarification: string } {
+  | {
+      ok: false;
+      status: 'no_digest' | 'expired' | 'item_not_found' | 'not_found';
+      clarification: string;
+    } {
   const numCandidate =
     ref.itemNumber !== undefined
       ? ref.itemNumber
@@ -364,7 +366,8 @@ function resolveDigestOrJobRef(
       return {
         ok: false,
         status: 'not_found',
-        clarification: 'That job is no longer in your list. Want me to show your current top picks?',
+        clarification:
+          'That job is no longer in your list. Want me to show your current top picks?',
       };
     }
     return {
@@ -384,7 +387,8 @@ function resolveDigestOrJobRef(
   return {
     ok: false,
     status: 'not_found',
-    clarification: 'I could not match that job reference. Which number from the latest digest (e.g. 1 or 2) did you mean?',
+    clarification:
+      'I could not match that job reference. Which number from the latest digest (e.g. 1 or 2) did you mean?',
   };
 }
 
@@ -460,7 +464,9 @@ export function createAgentApiRouter(ctx: ServerContext): Router {
       const isVerificationReason = (reason: string) =>
         reason === 'otp' || reason === 'mfa' || reason === 'google_approval';
 
-      let targetTakeover = body.takeoverId ? ctx.takeoverManager.getTakeover(body.takeoverId) : null;
+      let targetTakeover = body.takeoverId
+        ? ctx.takeoverManager.getTakeover(body.takeoverId)
+        : null;
       if (!targetTakeover) {
         const active = [
           ...ctx.takeoverManager.listTakeovers('waiting_for_human'),
@@ -469,7 +475,9 @@ export function createAgentApiRouter(ctx: ServerContext): Router {
         targetTakeover =
           (body.providerHint
             ? active.find((t) => t.provider.toLowerCase() === body.providerHint!.toLowerCase())
-            : undefined) ?? active[0] ?? null;
+            : undefined) ??
+          active[0] ??
+          null;
 
         if (!targetTakeover && body.action === 'retry_login') {
           const paused = ctx.takeoverManager
@@ -478,7 +486,9 @@ export function createAgentApiRouter(ctx: ServerContext): Router {
           targetTakeover =
             (body.providerHint
               ? paused.find((t) => t.provider.toLowerCase() === body.providerHint!.toLowerCase())
-              : undefined) ?? paused[0] ?? null;
+              : undefined) ??
+            paused[0] ??
+            null;
         }
       }
 
@@ -842,11 +852,11 @@ export function createAgentApiRouter(ctx: ServerContext): Router {
       descriptionWrapped: wrapUntrustedData('job_description', boundText(job.description, 6000)),
       scoreSummary: latestScore
         ? {
-          score: latestScore.score,
-          reasons: latestScore.reasons.slice(0, 6),
-          hardMismatches: latestScore.hardMismatches.slice(0, 6),
-          matchTier: latestScore.matchExplanation?.matchTier ?? null,
-        }
+            score: latestScore.score,
+            reasons: latestScore.reasons.slice(0, 6),
+            hardMismatches: latestScore.hardMismatches.slice(0, 6),
+            matchTier: latestScore.matchExplanation?.matchTier ?? null,
+          }
         : null,
       approvalStatus: approval?.status ?? null,
       applicationStatus: application?.status ?? null,
@@ -933,17 +943,14 @@ export function createAgentApiRouter(ctx: ServerContext): Router {
     res.json({ connections });
   });
 
-  router.post(
-    '/connections/:provider/check',
-    async (req: AgentAuthenticatedRequest, res) => {
-      const provider = String(req.params.provider);
-      const connection = await ctx.connectionManager.checkStatus(provider);
-      await auditAgentCall(ctx, req, 'agent_tool.check_connection', provider, {
-        status: connection.status,
-      });
-      res.json({ connection });
-    },
-  );
+  router.post('/connections/:provider/check', async (req: AgentAuthenticatedRequest, res) => {
+    const provider = String(req.params.provider);
+    const connection = await ctx.connectionManager.checkStatus(provider);
+    await auditAgentCall(ctx, req, 'agent_tool.check_connection', provider, {
+      status: connection.status,
+    });
+    res.json({ connection });
+  });
 
   router.post(
     '/connections/:provider/connect',
@@ -1012,9 +1019,7 @@ export function createAgentApiRouter(ctx: ServerContext): Router {
       const conn = portalKey
         ? await ctx.connectionManager.checkStatus(portalKey).catch(() => null)
         : null;
-      const googleSaved = Boolean(
-        ctx.repos.credentials.getGoogleAccountSummary('owner')?.saved,
-      );
+      const googleSaved = Boolean(ctx.repos.credentials.getGoogleAccountSummary('owner')?.saved);
       if (conn?.status === 'connected') {
         res.json({
           hasCredentials: false,
@@ -1124,9 +1129,15 @@ export function createAgentApiRouter(ctx: ServerContext): Router {
                     'completed',
                     'Verified automatically using narrow Gmail code lookup',
                   );
-                  await auditAgentCall(ctx, req, 'credential_login.gmail_otp_auto_verified', loginRes.siteKey, {
-                    senderDomain: lookup.senderDomain,
-                  });
+                  await auditAgentCall(
+                    ctx,
+                    req,
+                    'credential_login.gmail_otp_auto_verified',
+                    loginRes.siteKey,
+                    {
+                      senderDomain: lookup.senderDomain,
+                    },
+                  );
                   return autoVerify;
                 }
               }
@@ -1187,39 +1198,34 @@ export function createAgentApiRouter(ctx: ServerContext): Router {
     },
   );
 
-  router.post(
-    '/browser/inspect',
-    async (req: AgentAuthenticatedRequest, res) => {
-      const body = parseBody(
-        z.object({
-          url: z.string().url(),
-          siteId: z.string().min(1).max(40).optional(),
-          allowedHosts: z.array(z.string().min(1)).optional(),
-        }),
-        req.body ?? {},
-      );
-      const toolbox = new GuardedBrowserToolbox({
-        browserManager: ctx.browserManager,
-        policyGuard: ctx.policyGuard,
-        siteId: body.siteId,
-        allowedHosts: body.allowedHosts,
-      });
-      const snapshot = await toolbox.inspectPage(body.url, { headless: true });
-      await auditAgentCall(ctx, req, 'agent_tool.browser_inspect', body.url, {
-        elementsCount: snapshot.elements.length,
-        securityWall: snapshot.securityWall.kind,
-      });
-      res.json({ snapshot });
-    },
-  );
+  router.post('/browser/inspect', async (req: AgentAuthenticatedRequest, res) => {
+    const body = parseBody(
+      z.object({
+        url: z.string().url(),
+        siteId: z.string().min(1).max(40).optional(),
+        allowedHosts: z.array(z.string().min(1)).optional(),
+      }),
+      req.body ?? {},
+    );
+    const toolbox = new GuardedBrowserToolbox({
+      browserManager: ctx.browserManager,
+      policyGuard: ctx.policyGuard,
+      siteId: body.siteId,
+      allowedHosts: body.allowedHosts,
+    });
+    const snapshot = await toolbox.inspectPage(body.url, { headless: true });
+    await auditAgentCall(ctx, req, 'agent_tool.browser_inspect', body.url, {
+      elementsCount: snapshot.elements.length,
+      securityWall: snapshot.securityWall.kind,
+    });
+    res.json({ snapshot });
+  });
 
   router.get('/otp-pending', async (req: AgentAuthenticatedRequest, res) => {
     const active = [
       ...ctx.takeoverManager.listTakeovers('waiting_for_human'),
       ...ctx.takeoverManager.listTakeovers('human_in_control'),
-    ].filter(
-      (t) => t.reason === 'otp' || t.reason === 'mfa' || t.reason === 'google_approval',
-    );
+    ].filter((t) => t.reason === 'otp' || t.reason === 'mfa' || t.reason === 'google_approval');
     const first = active[0] ?? null;
     await auditAgentCall(ctx, req, 'agent_tool.check_otp_pending', 'takeovers', {
       pending: Boolean(first),
@@ -1285,13 +1291,10 @@ export function createAgentApiRouter(ctx: ServerContext): Router {
     const query = typeof req.query.q === 'string' ? req.query.q.trim() : '';
     const kind =
       typeof req.query.kind === 'string' &&
-        (AGENT_MEMORY_KINDS as readonly string[]).includes(req.query.kind)
+      (AGENT_MEMORY_KINDS as readonly string[]).includes(req.query.kind)
         ? (req.query.kind as (typeof AGENT_MEMORY_KINDS)[number])
         : undefined;
-    const maxChars = Math.max(
-      400,
-      Math.min(4000, Number(req.query.maxChars ?? 2400) || 2400),
-    );
+    const maxChars = Math.max(400, Math.min(4000, Number(req.query.maxChars ?? 2400) || 2400));
     const items = query
       ? ctx.repos.agent.searchMemory(query, kind ? [kind] : undefined, 20)
       : ctx.repos.agent.listMemory(kind, 20);
@@ -1320,10 +1323,16 @@ export function createAgentApiRouter(ctx: ServerContext): Router {
         source: untrustedTrigger ? 'untrusted_external' : body.source,
         untrusted: untrustedTrigger || body.untrusted,
       });
-      await auditAgentCall(ctx, req, 'agent_tool.write_memory', `${entry.kind}:${entry.memoryKey}`, {
-        source: entry.source,
-        untrusted: entry.untrusted,
-      });
+      await auditAgentCall(
+        ctx,
+        req,
+        'agent_tool.write_memory',
+        `${entry.kind}:${entry.memoryKey}`,
+        {
+          source: entry.source,
+          untrusted: entry.untrusted,
+        },
+      );
       res.status(201).json({ entry });
     },
   );
@@ -1403,51 +1412,47 @@ export function createAgentApiRouter(ctx: ServerContext): Router {
     res.json({ task });
   });
 
-  router.post(
-    '/tasks',
-    requireAgentScope('write'),
-    async (req: AgentAuthenticatedRequest, res) => {
-      const body = parseBody(
-        z.object({
-          idempotencyKey: z.string().min(4).optional(),
-          kind: agentTaskKindSchema.default('goal'),
-          goalText: z.string().min(1).max(2000).optional(),
-          conversationKey: z.string().min(1).max(200).optional(),
-          budget: agentTaskBudgetSchema.optional(),
-          progress: z.record(z.unknown()).optional(),
-          cursor: z.record(z.unknown()).optional(),
-        }),
-        req.body ?? {},
-      );
-      const key = extractIdempotencyKey(req, body);
-      const { result, replayed } = await runIdempotent(
-        ctx,
-        key,
-        'task.create',
-        {
+  router.post('/tasks', requireAgentScope('write'), async (req: AgentAuthenticatedRequest, res) => {
+    const body = parseBody(
+      z.object({
+        idempotencyKey: z.string().min(4).optional(),
+        kind: agentTaskKindSchema.default('goal'),
+        goalText: z.string().min(1).max(2000).optional(),
+        conversationKey: z.string().min(1).max(200).optional(),
+        budget: agentTaskBudgetSchema.optional(),
+        progress: z.record(z.unknown()).optional(),
+        cursor: z.record(z.unknown()).optional(),
+      }),
+      req.body ?? {},
+    );
+    const key = extractIdempotencyKey(req, body);
+    const { result, replayed } = await runIdempotent(
+      ctx,
+      key,
+      'task.create',
+      {
+        kind: body.kind,
+        goalText: body.goalText ?? null,
+        conversationKey: body.conversationKey ?? null,
+        budget: body.budget ?? null,
+      },
+      async () => {
+        const task = ctx.repos.agent.createTask({
           kind: body.kind,
+          status: 'running',
+          idempotencyKey: key,
           goalText: body.goalText ?? null,
           conversationKey: body.conversationKey ?? null,
           budget: body.budget ?? null,
-        },
-        async () => {
-          const task = ctx.repos.agent.createTask({
-            kind: body.kind,
-            status: 'running',
-            idempotencyKey: key,
-            goalText: body.goalText ?? null,
-            conversationKey: body.conversationKey ?? null,
-            budget: body.budget ?? null,
-            progress: body.progress ?? {},
-            cursor: body.cursor ?? null,
-          });
-          await auditAgentCall(ctx, req, 'agent_tool.create_task', task.id, { kind: body.kind });
-          return { task };
-        },
-      );
-      res.status(replayed ? 200 : 201).json({ ...result, replayed });
-    },
-  );
+          progress: body.progress ?? {},
+          cursor: body.cursor ?? null,
+        });
+        await auditAgentCall(ctx, req, 'agent_tool.create_task', task.id, { kind: body.kind });
+        return { task };
+      },
+    );
+    res.status(replayed ? 200 : 201).json({ ...result, replayed });
+  });
 
   router.post(
     '/tasks/:taskId/checkpoint',
@@ -1692,10 +1697,8 @@ export function createAgentApiRouter(ctx: ServerContext): Router {
   });
 
   router.get('/calendar/events', async (req: AgentAuthenticatedRequest, res) => {
-    const timeMinIso =
-      typeof req.query.timeMin === 'string' ? req.query.timeMin : undefined;
-    const timeMaxIso =
-      typeof req.query.timeMax === 'string' ? req.query.timeMax : undefined;
+    const timeMinIso = typeof req.query.timeMin === 'string' ? req.query.timeMin : undefined;
+    const timeMaxIso = typeof req.query.timeMax === 'string' ? req.query.timeMax : undefined;
     const events = await ctx.calendarClient.listEvents({ timeMinIso, timeMaxIso });
     await auditAgentCall(ctx, req, 'agent_tool.list_calendar_events', 'calendar', {
       count: events.length,
@@ -2007,12 +2010,12 @@ export function createAgentApiRouter(ctx: ServerContext): Router {
             const candidateInsight = parsedCached?.success
               ? parsedCached.data
               : await buildIntelligentCandidateProfile({
-                resumes,
-                facts,
-                profile,
-                llm: ctx.llm,
-                localOnlyMode: profile?.preferences.localOnlyMode,
-              });
+                  resumes,
+                  facts,
+                  profile,
+                  llm: ctx.llm,
+                  localOnlyMode: profile?.preferences.localOnlyMode,
+                });
 
             const pool = ctx.repos.jobs.list({ page: 1, pageSize: 200 }).items;
             const jobById = new Map(pool.map((j) => [j.id, j]));
@@ -2301,11 +2304,11 @@ export function createAgentApiRouter(ctx: ServerContext): Router {
       res.json({
         profile: profile
           ? {
-            fullName: profile.fullName,
-            email: profile.email,
-            location: profile.location,
-            preferences: profile.preferences,
-          }
+              fullName: profile.fullName,
+              email: profile.email,
+              location: profile.location,
+              preferences: profile.preferences,
+            }
           : null,
         undoAvailable: undoCount,
         pendingProposals: proposals.filter((p) => p.status === 'proposed').slice(0, 10),
@@ -2512,9 +2515,7 @@ export function createAgentApiRouter(ctx: ServerContext): Router {
     requireAgentScope('write'),
     async (req: AgentAuthenticatedRequest, res) => {
       if (req.untrustedTrigger) {
-        throw new PolicyViolationError(
-          'Resumes cannot be uploaded from untrusted content.',
-        );
+        throw new PolicyViolationError('Resumes cannot be uploaded from untrusted content.');
       }
       const body = parseBody(
         z.object({
@@ -2654,7 +2655,8 @@ export function createAgentApiRouter(ctx: ServerContext): Router {
       if (targets.length === 0) {
         res.status(409).json({
           status: 'item_not_found',
-          clarification: 'Which job numbers from the latest digest would you like tailored (for example "tailor 1 and 2")?',
+          clarification:
+            'Which job numbers from the latest digest would you like tailored (for example "tailor 1 and 2")?',
         });
         return;
       }
@@ -2726,6 +2728,7 @@ export function createAgentApiRouter(ctx: ServerContext): Router {
           itemNumber: z.number().int().positive().optional(),
           digestId: z.string().optional(),
           resumeId: z.string().optional(),
+          threadKey: z.string().min(1).default('imessage:primary'),
           idempotencyKey: z.string().min(4).optional(),
         }),
         req.body,
@@ -2769,11 +2772,11 @@ export function createAgentApiRouter(ctx: ServerContext): Router {
           const tailored = canReuseTailored
             ? { document: existingTailored! }
             : await ctx.tailorService.tailorForJob({
-              job,
-              resume,
-              profile,
-              allFacts: facts,
-            });
+                job,
+                resume,
+                profile,
+                allFacts: facts,
+              });
           if (tailored.document.validationStatus !== 'passed') {
             throw new ValidationError(
               `Resume validation failed (${(tailored.document.violations ?? []).join('; ')})`,
@@ -2790,12 +2793,28 @@ export function createAgentApiRouter(ctx: ServerContext): Router {
           const renderedSummary = sanitizePlainPhoneText(
             `Submit to ${job.company} for ${job.title} with ${resume.label || resume.filename}?`,
           );
+          const proposal = ctx.repos.conversation.createProposal({
+            threadKey: body.threadKey,
+            approvalId: approval.id,
+            actionKind: 'apply',
+            jobIds: [job.id],
+            resumeId: resume.id,
+            summary: renderedSummary,
+            ttlHours: 24,
+          });
+          ctx.repos.conversation.upsertState(body.threadKey, {
+            activeJobIds: [job.id],
+            activeProposalIds: [proposal.id],
+            lastAssistantTopic: 'proposal',
+          });
           await auditAgentCall(ctx, req, 'agent_tool.prepare_application', job.id, {
             approvalId: approval.id,
+            proposalId: proposal.id,
           });
 
           return {
             approvalId: approval.id,
+            proposalId: proposal.id,
             itemNumber,
             shortRef: formatShortJobRef(job.id),
             tailoredDocumentId: tailored.document.id,
@@ -2803,7 +2822,7 @@ export function createAgentApiRouter(ctx: ServerContext): Router {
             renderedSummary,
             actionHash: approval.actionHash,
             nextStepHint:
-              'Application prepared and confirmation code queued via notification. Tell the user briefly and ask them to reply with their YES <code> confirmation; stop calling additional tools.',
+              'Application prepared and staged as a proposal. Tell the user briefly what is ready (company, role, resume) and ask naturally if they want you to go ahead and submit it (e.g., reply yes or go ahead); stop calling additional tools.',
           };
         },
       );
@@ -3045,20 +3064,35 @@ export function createAgentApiRouter(ctx: ServerContext): Router {
       }
       const body = parseBody(
         z.object({
+          liveMode: z.boolean().optional(),
           dryRunDefault: z.boolean().optional(),
           autoApplyEnabled: z.boolean().optional(),
+          autoApplyMinScore: z.number().int().min(0).max(100).optional(),
+          dailyApplicationCap: z.number().int().min(1).max(50).optional(),
+          applyHoldSeconds: z.number().int().min(0).max(60).optional(),
           linkedinEnabled: z.boolean().optional(),
           naukriEnabled: z.boolean().optional(),
+          threadKey: z.string().min(1).default('imessage:primary'),
         }),
         req.body,
       );
       const renderedSummary = [
         'Proposed settings change:',
+        ...(body.liveMode !== undefined ? [`liveMode -> ${String(body.liveMode)}`] : []),
         ...(body.dryRunDefault !== undefined
           ? [`dryRunDefault -> ${String(body.dryRunDefault)}`]
           : []),
         ...(body.autoApplyEnabled !== undefined
           ? [`autoApplyEnabled -> ${String(body.autoApplyEnabled)}`]
+          : []),
+        ...(body.autoApplyMinScore !== undefined
+          ? [`autoApplyMinScore -> ${String(body.autoApplyMinScore)}`]
+          : []),
+        ...(body.dailyApplicationCap !== undefined
+          ? [`dailyApplicationCap -> ${String(body.dailyApplicationCap)}`]
+          : []),
+        ...(body.applyHoldSeconds !== undefined
+          ? [`applyHoldSeconds -> ${String(body.applyHoldSeconds)}`]
           : []),
         ...(body.linkedinEnabled !== undefined
           ? [`linkedinEnabled -> ${String(body.linkedinEnabled)}`]
@@ -3077,15 +3111,102 @@ export function createAgentApiRouter(ctx: ServerContext): Router {
         actionPayload,
         renderedSummary,
       });
+      const proposal = ctx.repos.conversation.createProposal({
+        threadKey: body.threadKey,
+        approvalId: approval.id,
+        actionKind: 'settings_change',
+        jobIds: [],
+        payload: { patch: body },
+        summary: renderedSummary,
+        ttlHours: 24,
+      });
+      ctx.repos.conversation.upsertState(body.threadKey, {
+        activeProposalIds: [proposal.id],
+        lastAssistantTopic: 'proposal',
+      });
 
       await auditAgentCall(ctx, req, 'agent_tool.stage_settings', approval.id);
       res.json({
         approvalId: approval.id,
+        proposalId: proposal.id,
         kind: 'settings_change',
         status: 'pending_approval',
         renderedSummary,
         actionHash: approval.actionHash,
       });
+    },
+  );
+
+  router.post(
+    '/answers/save',
+    requireAgentScope('write'),
+    async (req: AgentAuthenticatedRequest, res) => {
+      if (req.untrustedTrigger) {
+        throw new PolicyViolationError('Answers cannot be saved from untrusted external content.');
+      }
+      const body = parseBody(
+        z.object({
+          entries: z
+            .array(
+              z.object({
+                questionText: z.string().trim().min(2).max(300),
+                answerText: z.string().trim().min(1).max(2000),
+              }),
+            )
+            .min(1)
+            .max(20),
+        }),
+        req.body ?? {},
+      );
+      const prefs = ctx.repos.profile.getProfile()?.preferences;
+      const saved: Array<{
+        id: string;
+        questionText: string;
+        answerText: string;
+        updated: boolean;
+      }> = [];
+      for (const entry of body.entries) {
+        const existing = ctx.repos.answers.findExact(entry.questionText);
+        if (existing) {
+          const updated = ctx.repos.answers.update(existing.id, {
+            questionText: entry.questionText,
+            answerText: entry.answerText,
+          });
+          saved.push({
+            id: updated?.id ?? existing.id,
+            questionText: entry.questionText,
+            answerText: entry.answerText,
+            updated: true,
+          });
+        } else {
+          let vectorBuf: Buffer | null = null;
+          try {
+            const emb = await ctx.embeddings.embed(entry.questionText, {
+              localOnlyMode: prefs?.localOnlyMode,
+            });
+            vectorBuf = encodeVector(emb.vector);
+          } catch {
+            vectorBuf = null;
+          }
+          const created = ctx.repos.answers.create({
+            questionText: entry.questionText,
+            answerText: entry.answerText,
+            factIds: [],
+            embedding: vectorBuf,
+          });
+          saved.push({
+            id: created.id,
+            questionText: created.questionText,
+            answerText: created.answerText,
+            updated: false,
+          });
+        }
+      }
+      await auditAgentCall(ctx, req, 'agent_tool.save_answer_bank', 'answer_bank', {
+        count: saved.length,
+        questions: saved.map((s) => s.questionText),
+      });
+      res.json({ saved, count: saved.length });
     },
   );
 
@@ -3108,7 +3229,9 @@ export function createAgentApiRouter(ctx: ServerContext): Router {
       );
       const grant = ctx.repos.permissions.downgradeToGuarded({
         paused: body.stopAll,
-        reason: body.reason ?? (body.stopAll ? 'Stopped everything per user request' : 'Ask before every application'),
+        reason:
+          body.reason ??
+          (body.stopAll ? 'Stopped everything per user request' : 'Ask before every application'),
         grantedByMessageId: body.messageId ?? req.agentRequestId ?? null,
       });
       let cancelledRunId: string | null = null;
@@ -3155,6 +3278,7 @@ export function createAgentApiRouter(ctx: ServerContext): Router {
           durationMinutes: z.number().int().min(5).max(1440).optional(),
           indefinite: z.boolean().default(false),
           messageId: z.string().max(120).optional(),
+          threadKey: z.string().min(1).default('imessage:primary'),
         }),
         req.body ?? {},
       );
@@ -3210,15 +3334,30 @@ export function createAgentApiRouter(ctx: ServerContext): Router {
         actionPayload,
         renderedSummary,
       });
+      const proposal = ctx.repos.conversation.createProposal({
+        threadKey: body.threadKey,
+        approvalId: approval.id,
+        actionKind: 'settings_change',
+        jobIds: [],
+        payload: { grant: proposedGrant },
+        summary: renderedSummary,
+        ttlHours: 24,
+      });
+      ctx.repos.conversation.upsertState(body.threadKey, {
+        activeProposalIds: [proposal.id],
+        lastAssistantTopic: 'proposal',
+      });
 
       await auditAgentCall(ctx, req, 'agent_tool.stage_permission_change', approval.id, {
         mode: proposedGrant.mode,
         allowedSites: proposedGrant.allowedSites,
         dailyApplicationCap: proposedGrant.dailyApplicationCap,
         expiresAt: proposedGrant.expiresAt,
+        proposalId: proposal.id,
       });
       res.json({
         approvalId: approval.id,
+        proposalId: proposal.id,
         status: 'pending_approval',
         renderedSummary,
         confirmationPrompt: renderedSummary,
@@ -3284,26 +3423,39 @@ export function createAgentApiRouter(ctx: ServerContext): Router {
   );
 
   // -------------------- CONVERSATION STATE & PROPOSALS (Phase 2) --------------------
-  router.get('/conversation/state', requireAgentScope('read'), (req: AgentAuthenticatedRequest, res) => {
-    const threadKey = typeof req.query.threadKey === 'string' && req.query.threadKey.trim()
-      ? req.query.threadKey.trim()
-      : 'imessage:primary';
-    ctx.repos.conversation.expireStaleProposals();
-    const state = ctx.repos.conversation.getState(threadKey);
-    const openProposals = ctx.repos.conversation.listOpenProposals(threadKey);
-    const recentMessages = ctx.repos.conversation.getRecentMessages(threadKey, 10);
-    const recentAssistantMessages = ctx.repos.conversation.getRecentAssistantMessages(threadKey, 30);
-    res.json({ state, openProposals, recentMessages, recentAssistantMessages });
-  });
+  router.get(
+    '/conversation/state',
+    requireAgentScope('read'),
+    (req: AgentAuthenticatedRequest, res) => {
+      const threadKey =
+        typeof req.query.threadKey === 'string' && req.query.threadKey.trim()
+          ? req.query.threadKey.trim()
+          : 'imessage:primary';
+      ctx.repos.conversation.expireStaleProposals();
+      const state = ctx.repos.conversation.getState(threadKey);
+      const openProposals = ctx.repos.conversation.listOpenProposals(threadKey);
+      const recentMessages = ctx.repos.conversation.getRecentMessages(threadKey, 10);
+      const recentAssistantMessages = ctx.repos.conversation.getRecentAssistantMessages(
+        threadKey,
+        30,
+      );
+      res.json({ state, openProposals, recentMessages, recentAssistantMessages });
+    },
+  );
 
-  router.get('/conversation/proposals', requireAgentScope('read'), (req: AgentAuthenticatedRequest, res) => {
-    const threadKey = typeof req.query.threadKey === 'string' && req.query.threadKey.trim()
-      ? req.query.threadKey.trim()
-      : 'imessage:primary';
-    ctx.repos.conversation.expireStaleProposals();
-    const proposals = ctx.repos.conversation.listOpenProposals(threadKey);
-    res.json({ proposals });
-  });
+  router.get(
+    '/conversation/proposals',
+    requireAgentScope('read'),
+    (req: AgentAuthenticatedRequest, res) => {
+      const threadKey =
+        typeof req.query.threadKey === 'string' && req.query.threadKey.trim()
+          ? req.query.threadKey.trim()
+          : 'imessage:primary';
+      ctx.repos.conversation.expireStaleProposals();
+      const proposals = ctx.repos.conversation.listOpenProposals(threadKey);
+      res.json({ proposals });
+    },
+  );
 
   router.post(
     '/conversation/proposals',
@@ -3615,7 +3767,12 @@ export function createAgentApiRouter(ctx: ServerContext): Router {
 
       // Message 1 MUST be a verified allow-listed inbound webhook message.
       const msg1 = ctx.repos.conversation.getInboundEvidence(body.proposalMessageId);
-      if (!msg1 || msg1.sourceKind !== 'webhook' || !msg1.webhookVerified || !msg1.allowlistedSender) {
+      if (
+        !msg1 ||
+        msg1.sourceKind !== 'webhook' ||
+        !msg1.webhookVerified ||
+        !msg1.allowlistedSender
+      ) {
         throw new PolicyViolationError(
           'proposalMessageId must reference a signature-verified allow-listed inbound webhook message.',
           { reason: 'unverified_proposal_message' },
@@ -3679,7 +3836,10 @@ export function createAgentApiRouter(ctx: ServerContext): Router {
       }
 
       // Mandatory two-message rule: reject single-message creation!
-      if (!pending.proposalMessageId || pending.proposalMessageId === body.confirmEvidenceMessageId) {
+      if (
+        !pending.proposalMessageId ||
+        pending.proposalMessageId === body.confirmEvidenceMessageId
+      ) {
         throw new PolicyViolationError(
           'Standing instructions require a clear yes in a second, separate message after the read-back.',
           { reason: 'two_message_rule_violation' },
@@ -3839,7 +3999,11 @@ export function createAgentApiRouter(ctx: ServerContext): Router {
     if (!proposal) {
       throw new PolicyViolationError('Proposal not found.', { reason: 'proposal_not_found' });
     }
-    if (params.targetJobId && proposal.jobIds.length > 0 && !proposal.jobIds.includes(params.targetJobId)) {
+    if (
+      params.targetJobId &&
+      proposal.jobIds.length > 0 &&
+      !proposal.jobIds.includes(params.targetJobId)
+    ) {
       throw new PolicyViolationError('Target job is not covered by the referenced proposal.', {
         reason: 'job_not_in_proposal',
       });
@@ -3850,7 +4014,11 @@ export function createAgentApiRouter(ctx: ServerContext): Router {
         reason: 'evidence_not_found',
       });
     }
-    if (evidence.sourceKind !== 'webhook' || !evidence.webhookVerified || !evidence.allowlistedSender) {
+    if (
+      evidence.sourceKind !== 'webhook' ||
+      !evidence.webhookVerified ||
+      !evidence.allowlistedSender
+    ) {
       throw new PolicyViolationError(
         'Only verified allow-listed inbound webhook messages are accepted as approval evidence.',
         { reason: 'untrusted_evidence' },
@@ -3961,7 +4129,11 @@ export function createAgentApiRouter(ctx: ServerContext): Router {
                 eventType: 'task_progress',
                 dedupeKey: `apply_hold:${verified.proposal.id}`,
                 verbatimText: text,
-                metadata: { proposalId: verified.proposal.id, jobId: job.id, holdSeconds: effectiveHold },
+                metadata: {
+                  proposalId: verified.proposal.id,
+                  jobId: job.id,
+                  holdSeconds: effectiveHold,
+                },
               });
               ctx.repos.conversation.appendMessage({
                 threadKey: verified.proposal.threadKey,
@@ -3980,6 +4152,19 @@ export function createAgentApiRouter(ctx: ServerContext): Router {
               });
             },
             runApply: async () => {
+              const approvalToApprove =
+                verified.proposal.approvalId ?? ctx.repos.approvals.getLatestByJobId(job.id)?.id;
+              if (approvalToApprove) {
+                ctx.repos.approvals.decide(approvalToApprove, 'approved');
+              } else {
+                const createdApproval = await ctx.approvalManager.requestApproval({
+                  job,
+                  score: ctx.repos.jobs.getLatestScore(job.id),
+                  resume: chosenResume ?? null,
+                  notifyChannel: false,
+                });
+                ctx.repos.approvals.decide(createdApproval.id, 'approved');
+              }
               ctx.repos.jobs.updateStatus(job.id, 'approved');
               return ctx.applicationRunner.applyToJob(job.id);
             },
@@ -4057,7 +4242,11 @@ export function createAgentApiRouter(ctx: ServerContext): Router {
         ctx,
         key,
         'gated.send_email',
-        { outreachId: outreach.id, proposalId: body.proposalId, evidenceMessageId: body.evidenceMessageId },
+        {
+          outreachId: outreach.id,
+          proposalId: body.proposalId,
+          evidenceMessageId: body.evidenceMessageId,
+        },
         async () => {
           const verified = await verifyGatedProposalEvidence({
             req,
@@ -4191,11 +4380,41 @@ export function createAgentApiRouter(ctx: ServerContext): Router {
             expectedActionKinds: ['settings_change'],
           });
           const patch = (verified.proposal.payload.patch ?? {}) as {
+            liveMode?: boolean;
             dryRunDefault?: boolean;
             autoApplyEnabled?: boolean;
+            autoApplyMinScore?: number;
+            dailyApplicationCap?: number;
+            applyHoldSeconds?: number;
             linkedinEnabled?: boolean;
             naukriEnabled?: boolean;
           };
+          const grantPayload = verified.proposal.payload.grant as
+            | {
+                mode: 'balanced' | 'full_auto_test';
+                allowedCapabilities: string[];
+                allowedSites: string[];
+                dailyApplicationCap: number;
+                expiresAt: string | null;
+                grantedByMessageId: string | null;
+                lastReason: string;
+              }
+            | undefined;
+
+          if (grantPayload) {
+            ctx.repos.permissions.setActiveGrant({
+              mode: grantPayload.mode,
+              allowedCapabilities: grantPayload.allowedCapabilities as never,
+              allowedSites: grantPayload.allowedSites,
+              dailyApplicationCap: grantPayload.dailyApplicationCap,
+              expiresAt: grantPayload.expiresAt,
+              paused: false,
+              updatedAt: new Date().toISOString(),
+              grantedByMessageId: verified.evidence.id,
+              lastReason: grantPayload.lastReason,
+            });
+          }
+
           if (patch.linkedinEnabled !== undefined) {
             ctx.repos.settings.set('linkedin_enabled', { enabled: patch.linkedinEnabled });
           }
@@ -4207,6 +4426,33 @@ export function createAgentApiRouter(ctx: ServerContext): Router {
           }
           if (patch.autoApplyEnabled !== undefined) {
             ctx.repos.settings.set('auto_apply_enabled', { enabled: patch.autoApplyEnabled });
+          }
+
+          const profile = ctx.repos.profile.getProfile();
+          if (profile) {
+            ctx.repos.profile.updatePreferences({
+              ...profile.preferences,
+              ...(patch.liveMode !== undefined ? { liveMode: patch.liveMode } : {}),
+              ...(grantPayload
+                ? {
+                    liveMode: true,
+                    autoApplyEnabled: true,
+                    dailyApplicationCap: grantPayload.dailyApplicationCap,
+                  }
+                : {}),
+              ...(patch.autoApplyEnabled !== undefined
+                ? { autoApplyEnabled: patch.autoApplyEnabled }
+                : {}),
+              ...(patch.autoApplyMinScore !== undefined
+                ? { autoApplyMinScore: patch.autoApplyMinScore }
+                : {}),
+              ...(patch.dailyApplicationCap !== undefined
+                ? { dailyApplicationCap: patch.dailyApplicationCap }
+                : {}),
+              ...(patch.applyHoldSeconds !== undefined
+                ? { applyHoldSeconds: patch.applyHoldSeconds }
+                : {}),
+            });
           }
           ctx.repos.conversation.updateProposalStatus(
             verified.proposal.id,

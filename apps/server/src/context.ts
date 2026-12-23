@@ -65,6 +65,7 @@ import { ComposioGoogleBridge, ComposioLoggingPlugin, PluginRegistry } from '@jo
 import {
   CompanyCareersSource,
   CuttshortSource,
+  FounditSource,
   InstahyreSource,
   LinkedInJobsSource,
   NaukriSource,
@@ -338,6 +339,18 @@ export async function createServerContext(
       () => repos.settings.get<{ enabled?: boolean }>('naukri_enabled')?.enabled ?? false,
     ),
   );
+  sourceRegistry.register(
+    new NaukriSource(
+      policyGuard,
+      browserScraper,
+      () =>
+        repos.settings.get<{ enabled?: boolean }>('naukri_2_enabled')?.enabled ??
+        repos.settings.get<{ enabled?: boolean }>('naukri_enabled')?.enabled ??
+        false,
+      { id: 'naukri_2', name: 'Naukri Account 2 (Optional)' },
+    ),
+  );
+  sourceRegistry.register(new FounditSource(policyGuard, browserScraper));
   sourceRegistry.register(new CuttshortSource(policyGuard, browserScraper));
   sourceRegistry.register(new InstahyreSource(policyGuard, browserScraper));
   sourceRegistry.register(new WellfoundSource(policyGuard, browserScraper));
@@ -368,7 +381,7 @@ export async function createServerContext(
         `You are filling a job application form for ${job.title} at ${job.company}.`,
         'Return ONLY JSON mapping each question id to { "answer": string, "factIds": string[] }.',
         'Rules:',
-        '- For radio or select fields with options, pick ONLY one exact string from that question\'s options list.',
+        "- For radio or select fields with options, pick ONLY one exact string from that question's options list.",
         '- Answer ONLY from the verified candidate profile, resume summary, skills, experiences, and confirmed facts below.',
         '- If a required numeric field asks for years of experience with a skill, return an accurate integer/number from the facts/experiences (0 if not used).',
         '- If there is not enough verified information to answer honestly, omit that id from the JSON.',
@@ -441,7 +454,9 @@ export async function createServerContext(
       activeTakeoverId: openTk.id,
       isTakeoverActive: (id) => {
         const cur = takeoverManagerRef?.getTakeover(id);
-        return Boolean(cur && (cur.status === 'waiting_for_human' || cur.status === 'human_in_control'));
+        return Boolean(
+          cur && (cur.status === 'waiting_for_human' || cur.status === 'human_in_control'),
+        );
       },
       expectedDomain,
       maxAgeMinutes: 10,
@@ -453,7 +468,8 @@ export async function createServerContext(
   const googleWorker = new GoogleSignInWorker({
     credentialsRepo: repos.credentials,
     auditLogger,
-    sessionPolicy: () => repos.profile.getProfile()?.preferences?.googleSessionPolicy ?? 'keep_session',
+    sessionPolicy: () =>
+      repos.profile.getProfile()?.preferences?.googleSessionPolicy ?? 'keep_session',
     shouldAbort: () => fullRepos.permissions.getActiveGrant().grant.paused,
     gmailOtpReader: async (dom) => (await narrowGmailOtpReader(dom))?.code ?? null,
   });
@@ -614,6 +630,11 @@ export async function createServerContext(
     llm,
     embeddings,
     hooks: {
+      onBeforeDiscovery: async () => {
+        if (gmailClient.isConfigured()) {
+          await replyTracker.syncFromGmail(25);
+        }
+      },
       onJobScored: async (job, _score, resumeId) => {
         if (
           job.status === 'incomplete' ||

@@ -23,7 +23,7 @@ const envSchema = z.object({
   DAILY_APPLICATION_CAP: z.coerce.number().int().min(1).max(100).default(10),
   DAILY_OUTREACH_CAP: z.coerce.number().int().min(0).max(50).default(5),
   APPROVAL_EXPIRY_HOURS: z.coerce.number().int().min(1).max(168).default(48),
-  SCHEDULE_CRON: z.string().default('0 * * * *'),
+  SCHEDULE_CRON: z.string().default('0 12,17,21 * * *'),
 });
 
 export interface DataPaths {

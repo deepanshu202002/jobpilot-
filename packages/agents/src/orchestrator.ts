@@ -45,6 +45,7 @@ export const STARTER_SOURCES_CONFIG: SourcesConfig = {
 };
 
 export interface PipelineStageHooks {
+  onBeforeDiscovery?: (runId: string) => Promise<void>;
   onJobScored?: (job: Job, score: number, resumeId: string | null, runId: string) => Promise<void>;
   onPostScoring?: (runId: string) => Promise<void>;
   onTrack?: (runId: string) => Promise<void>;
@@ -317,6 +318,19 @@ export class PipelineOrchestrator {
         prefs?.scraperActiveHoursStart ?? parseHourEnv(process.env.SCRAPER_ACTIVE_HOURS_START);
       const activeHoursEnd =
         prefs?.scraperActiveHoursEnd ?? parseHourEnv(process.env.SCRAPER_ACTIVE_HOURS_END);
+
+      // Step 1 of pass: run Gmail-first hook (recruiter replies, assessments, job alerts) before boards
+      if (this.deps.hooks?.onBeforeDiscovery) {
+        try {
+          await this.deps.hooks.onBeforeDiscovery(run.id);
+        } catch (err) {
+          log(
+            'warn',
+            'gmail',
+            `Gmail-first pre-discovery check failed: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+      }
 
       const tScoutStart = Date.now();
       const fetchPromise = this.deps.sourceRegistry.fetchEnabled(activeSources, {

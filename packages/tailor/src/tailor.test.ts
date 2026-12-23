@@ -13,7 +13,17 @@ import {
 } from '@jobpilot/db';
 import { LlmService, type ClientFactory } from '@jobpilot/llm';
 import { EmbeddingService, FactRetriever } from '@jobpilot/rag';
-import { TailorService, runEvalSuite, validateTailoredContent } from './index.js';
+import {
+  type BlockResume,
+  TailorService,
+  applyPlan,
+  assertIdenticalResumeText,
+  reorderResumeSectionsForJob,
+  runEvalSuite,
+  validatePlan,
+  validateTailoredContent,
+  verifyBlockResume,
+} from './index.js';
 
 describe('@jobpilot/tailor', () => {
   const facts: ProfileFact[] = [
@@ -300,5 +310,124 @@ describe('@jobpilot/tailor', () => {
     } finally {
       handle.close();
     }
+  });
+
+  it('reorders resume sections to match JD without changing any word or number', () => {
+    const originalResume = [
+      'Ada Lovelace',
+      'ada@example.com | Bengaluru',
+      '',
+      'Education',
+      'B.Tech Computer Science, 2024, CGPA 8.9',
+      '',
+      'Skills',
+      'Python, PyTorch, RAG, FastAPI, Docker',
+      '',
+      'Projects',
+      'Agentic RAG Pipeline: Built hybrid retrieval with 92% recall using Python and FAISS.',
+    ].join('\n');
+
+    const jd = 'Looking for an AI Engineer skilled in RAG, PyTorch, Python, FAISS, and Docker.';
+    const { reorderedText, sectionOrder } = reorderResumeSectionsForJob(originalResume, jd);
+
+    // Header remains at top; JD-matching sections move ahead of Education
+    expect(reorderedText.startsWith('Ada Lovelace')).toBe(true);
+    expect(sectionOrder.indexOf('Projects')).toBeLessThan(sectionOrder.indexOf('Education'));
+    expect(sectionOrder.indexOf('Skills')).toBeLessThan(sectionOrder.indexOf('Education'));
+
+    // Exact text invariant passes on valid reorder
+    expect(() => assertIdenticalResumeText(originalResume, reorderedText)).not.toThrow();
+
+    // Even a 1-number or 1-word change is rejected in code
+    expect(() =>
+      assertIdenticalResumeText(originalResume, reorderedText.replace('92%', '95%')),
+    ).toThrow(/altered/i);
+    expect(() => assertIdenticalResumeText(originalResume, `${reorderedText} Kubernetes`)).toThrow(
+      /changed|altered/i,
+    );
+  });
+
+  it('validates block tailoring plans and rejects invented words/numbers while allowing skill/section reorders', () => {
+    const base: BlockResume = {
+      name: 'ai-engineer',
+      contact: { name: 'Ada Lovelace' },
+      sections: [
+        {
+          id: 's_summary',
+          kind: 'summary',
+          title: 'Summary',
+          locked: true,
+          bullets: [{ id: 'b_sum_1', text: 'AI engineer working on LLMs.' }],
+        },
+        {
+          id: 's_proj',
+          kind: 'projects',
+          title: 'Projects',
+          droppable: true,
+          bullets: [
+            { id: 'b_p1', text: 'Built RAG pipeline with 40% latency reduction.' },
+            { id: 'b_p2', text: 'Shipped FastAPI service.' },
+          ],
+        },
+        {
+          id: 's_skills',
+          kind: 'skills',
+          title: 'Skills',
+          bullets: [],
+          groups: [{ id: 'g_1', label: 'Languages', items: ['Python', 'SQL'] }],
+        },
+        {
+          id: 's_edu',
+          kind: 'education',
+          title: 'Education',
+          locked: true,
+          bullets: [{ id: 'b_edu_1', text: 'B.Tech CS 2024' }],
+        },
+      ],
+    };
+
+    // Valid reorder: keeps 1-bullet summary & 0-bullet skills (Section 3 #8), reorders skills (Section 3 #9)
+    const goodPlan = {
+      section_order: ['s_summary', 's_skills', 's_proj', 's_edu'],
+      drop_sections: [],
+      bullet_order: { s_proj: ['b_p2', 'b_p1'] },
+      drop_bullets: [],
+      skills_order: { g_1: ['SQL', 'Python'] },
+    };
+    expect(validatePlan(goodPlan, base)).toEqual([]);
+    const rendered = applyPlan(base, goodPlan);
+    expect(verifyBlockResume(rendered, base).ok).toBe(true); // Section 3 #10 item-by-item check
+
+    // Section 3 #11: "4" must NOT pass when source only has "40%"
+    const tampered = {
+      ...rendered,
+      sections: rendered.sections.map((s) =>
+        s.id === 's_proj'
+          ? {
+              ...s,
+              bullets: [{ id: 'b_p1', text: 'Built RAG pipeline with 4 latency reduction.' }],
+            }
+          : s,
+      ),
+    };
+    expect(verifyBlockResume(tampered, base).ok).toBe(false);
+
+    // Section 3 #12: locked relative order cannot be reversed, non-droppable cannot be dropped
+    expect(
+      validatePlan(
+        { ...goodPlan, section_order: ['s_edu', 's_skills', 's_proj', 's_summary'] },
+        base,
+      ),
+    ).toContain('locked_order_changed');
+    expect(
+      validatePlan(
+        {
+          ...goodPlan,
+          section_order: ['s_summary', 's_proj', 's_edu'],
+          drop_sections: ['s_skills'],
+        },
+        base,
+      ),
+    ).toContain('dropped_non_droppable:s_skills');
   });
 });

@@ -40,7 +40,19 @@ describe('Phase 6: Assistant Voice Engine', () => {
     const pickedIds: string[] = [];
     for (let i = 0; i < 20; i += 1) {
       const slot = slots[i % slots.length]!;
-      pickedIds.push(pool.pick(slot, { company: 'Swiggy', title: 'AI Engineer', resume: 'ML', seconds: 15, query: 'AI', task: 'scrape', reason: 'timeout', options: '1 or 2', link: '' }).id);
+      pickedIds.push(
+        pool.pick(slot, {
+          company: 'Swiggy',
+          title: 'AI Engineer',
+          resume: 'ML',
+          seconds: 15,
+          query: 'AI',
+          task: 'scrape',
+          reason: 'timeout',
+          options: '1 or 2',
+          link: '',
+        }).id,
+      );
     }
     expect(new Set(pickedIds).size).toBe(20);
   });
@@ -107,7 +119,7 @@ describe('Phase 6: Assistant Voice Engine', () => {
     const dirty = [
       '**Update** for job 1e068f7e-40c6-43e9-bb2f-1744d9b7051b',
       'Preview: http://127.0.0.1:4310/jobs/1e068f7e-40c6-43e9-bb2f-1744d9b7051b#tailored-preview',
-      'Path: C:\\Users\\deepa\\secret.txt',
+      'Path: C:\\Users\\example\\secret.txt',
       'Token: sk-1234567890abcdefghijklmnop',
       'Error: boom\n    at doWork (E:/jobpilot/index.ts:12:5)',
     ].join('\n');
@@ -119,7 +131,7 @@ describe('Phase 6: Assistant Voice Engine', () => {
     );
     expect(res.cleanedText).not.toContain('**');
     expect(res.cleanedText).not.toContain('sk-1234567890');
-    expect(res.cleanedText).not.toContain('C:\\Users\\deepa');
+    expect(res.cleanedText).not.toContain('C:\\Users\\example');
     expect(res.cleanedText).not.toContain('at doWork');
     expect(res.cleanedText).toContain(
       'http://127.0.0.1:4310/jobs/1e068f7e-40c6-43e9-bb2f-1744d9b7051b#tailored-preview',

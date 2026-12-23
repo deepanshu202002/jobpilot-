@@ -40,7 +40,12 @@ function parseIntervalMs(expression: string): number | null {
 export class Scheduler {
   private readonly jobs = new Map<string, SchedulerEntry>();
 
-  schedule(name: string, expression: string, handler: () => Promise<void> | void): void {
+  schedule(
+    name: string,
+    expression: string,
+    handler: () => Promise<void> | void,
+    options?: { timeZone?: string },
+  ): void {
     this.cancel(name);
     const intervalMs = parseIntervalMs(expression);
     if (intervalMs !== null) {
@@ -63,9 +68,13 @@ export class Scheduler {
       return;
     }
 
-    const job = new Cron(expression, { protect: true }, async () => {
-      await handler();
-    });
+    const job = new Cron(
+      expression,
+      { protect: true, ...(options?.timeZone ? { timezone: options.timeZone } : {}) },
+      async () => {
+        await handler();
+      },
+    );
     this.jobs.set(name, {
       expression,
       stop: () => job.stop(),

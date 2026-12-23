@@ -6,13 +6,17 @@ import { describe, expect, it } from 'vitest';
 import { PolicyViolationError, UNTRUSTED_DATA_START } from '@jobpilot/shared';
 import {
   AuditLogger,
+  DEFAULT_EMAIL_SEND_WINDOWS_IST,
   PACING_HARD_FLOORS,
   PolicyGuard,
   RunLock,
   SITE_DAILY_HARD_CAPS,
   Scheduler,
   SecretsVault,
+  computeNextCronRun,
   evaluateTrustPolicy,
+  hashExactText,
+  isInQuietHours,
   redactSecrets,
   sanitizeUntrustedText,
   wrapUntrustedData,
@@ -107,6 +111,85 @@ describe('@jobpilot/core', () => {
         autoApplyEnabled: false,
       }),
     ).toBe('submitted');
+
+    expect(() =>
+      guard.assertNotDuplicateOrDeclined({
+        company: 'Acme',
+        title: 'AI Engineer',
+        alreadySubmitted: true,
+        declined: false,
+      }),
+    ).toThrow(PolicyViolationError);
+
+    expect(() =>
+      guard.assertNotDuplicateOrDeclined({
+        company: 'Acme',
+        title: 'AI Engineer',
+        alreadySubmitted: false,
+        declined: true,
+      }),
+    ).toThrow(PolicyViolationError);
+  });
+
+  it('enforces dual IST email send windows (10-11 and 16-17) and exact-text approval hashes', () => {
+    const guard = new PolicyGuard();
+    const baseOutreach = {
+      mailSendMode: 'send' as const,
+      status: 'approved',
+      approvalHash: 'abc',
+      expectedApprovalHash: 'abc',
+      suppressed: false,
+      companyBlocked: false,
+      contactType: 'application_inbox',
+      eligibleContactTypes: ['application_inbox'],
+      confirmedSensitiveContact: true,
+      attachmentsOk: true,
+      duplicateSent: false,
+      lastSentToDomainAt: null,
+      domainCooldownDays: 0,
+      sentTodayCount: 0,
+      dailyCap: 10,
+      activeHoursStart: null,
+      activeHoursEnd: null,
+      sendWindows: DEFAULT_EMAIL_SEND_WINDOWS_IST,
+      timeZone: 'Asia/Kolkata',
+      body: 'Hello, attached is my resume.',
+    };
+
+    expect(() => guard.assertCanSendOutreach({ ...baseOutreach, currentHour: 10 })).not.toThrow();
+    expect(() => guard.assertCanSendOutreach({ ...baseOutreach, currentHour: 16 })).not.toThrow();
+    expect(() => guard.assertCanSendOutreach({ ...baseOutreach, currentHour: 11 })).toThrow(
+      PolicyViolationError,
+    );
+    expect(() => guard.assertCanSendOutreach({ ...baseOutreach, currentHour: 17 })).toThrow(
+      PolicyViolationError,
+    );
+    expect(() => guard.assertCanSendOutreach({ ...baseOutreach, currentHour: 22 })).toThrow(
+      PolicyViolationError,
+    );
+
+    const exact = 'I have 1 year of production Python and RAG experience.';
+    const hash = hashExactText(exact);
+    expect(() =>
+      guard.assertExactTextApproved({ kind: 'written_answer', text: exact, approvedHash: hash }),
+    ).not.toThrow();
+    expect(() =>
+      guard.assertExactTextApproved({
+        kind: 'written_answer',
+        text: `${exact} `,
+        approvedHash: hash,
+      }),
+    ).toThrow(PolicyViolationError);
+    expect(() =>
+      guard.assertExactTextApproved({ kind: 'written_answer', text: exact, approvedHash: null }),
+    ).toThrow(PolicyViolationError);
+
+    // Quiet hours 23:30 - 08:00 IST (18:10 UTC = 23:40 IST)
+    expect(isInQuietHours(new Date('2026-12-23T18:10:00.000Z'), 'Asia/Kolkata')).toBe(true);
+    expect(
+      isInQuietHours(new Date('2026-12-23T18:10:00.000Z'), 'Asia/Kolkata', 'interview_invite'),
+    ).toBe(false);
+    expect(isInQuietHours(new Date('2026-12-23T06:30:00.000Z'), 'Asia/Kolkata')).toBe(false);
   });
 
   it('sanitizes untrusted text and strips delimiter spoofing', () => {
@@ -140,6 +223,25 @@ describe('@jobpilot/core', () => {
     expect(listed[0]?.cron).toBe('interval:45m');
     expect(listed[0]?.nextRunAt).toBeTruthy();
     scheduler.stopAll();
+
+    // Verify 12:00, 17:00, 21:00 Asia/Kolkata schedule slots
+    // 06:00 UTC == 11:30 IST -> next run must be 12:00 IST (06:30 UTC)
+    const beforeNoonIst = new Date('2026-12-23T06:00:00.000Z');
+    const next12 = computeNextCronRun('0 12,17,21 * * *', 'Asia/Kolkata', beforeNoonIst);
+    expect(next12?.toISOString()).toBe('2026-12-23T06:30:00.000Z');
+
+    const before5pmIst = new Date('2026-12-23T07:00:00.000Z');
+    const next17 = computeNextCronRun('0 12,17,21 * * *', 'Asia/Kolkata', before5pmIst);
+    expect(next17?.toISOString()).toBe('2026-12-23T11:30:00.000Z');
+
+    const before9pmIst = new Date('2026-12-23T12:00:00.000Z');
+    const next21 = computeNextCronRun('0 12,17,21 * * *', 'Asia/Kolkata', before9pmIst);
+    expect(next21?.toISOString()).toBe('2026-12-23T15:30:00.000Z');
+
+    const tzSched = new Scheduler();
+    tzSched.schedule('pipeline', '0 12,17,21 * * *', () => {}, { timeZone: 'Asia/Kolkata' });
+    expect(tzSched.list()[0]?.cron).toBe('0 12,17,21 * * *');
+    tzSched.stopAll();
   });
 
   it('enforces job-only URL rules and pacing floors/daily caps in PolicyGuard', () => {
@@ -209,7 +311,14 @@ describe('@jobpilot/core', () => {
     expect(evaluateTrustPolicy('balanced', 'settings_or_delete').decision).toBe('ask');
 
     // Guarded asks on send/apply/calendar writes
-    expect(evaluateTrustPolicy('guarded', 'apply_verified_ats', { verifiedAts: true, liveMode: true, score: 90, applyThreshold: 75 }).decision).toBe('ask');
+    expect(
+      evaluateTrustPolicy('guarded', 'apply_verified_ats', {
+        verifiedAts: true,
+        liveMode: true,
+        score: 90,
+        applyThreshold: 75,
+      }).decision,
+    ).toBe('ask');
     expect(evaluateTrustPolicy('guarded', 'send_application_inbox').decision).toBe('ask');
     expect(evaluateTrustPolicy('guarded', 'draft_email').decision).toBe('auto');
 

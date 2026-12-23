@@ -15,8 +15,8 @@ import { type BrowserJobScraper, pickRotatedKeyword, randomHumanDelayMs } from '
  * Optional Naukri browser-profile module (OFF by default, opt-in required).
  */
 export class NaukriSource implements JobSource {
-  readonly id = NAUKRI_CONFIG.id;
-  readonly name = NAUKRI_CONFIG.name;
+  readonly id: string;
+  readonly name: string;
   readonly allowedHosts = NAUKRI_CONFIG.allowedHosts;
   private lastStats: SourceRunStats | null = null;
 
@@ -24,7 +24,11 @@ export class NaukriSource implements JobSource {
     private readonly policyGuard: PolicyGuard,
     private readonly scraper?: BrowserJobScraper,
     private readonly isEnabled: () => boolean = () => false,
-  ) {}
+    accountSlot?: { id?: string; name?: string },
+  ) {
+    this.id = accountSlot?.id ?? NAUKRI_CONFIG.id;
+    this.name = accountSlot?.name ?? NAUKRI_CONFIG.name;
+  }
 
   getLastRunStats(): SourceRunStats | null {
     return this.lastStats;
